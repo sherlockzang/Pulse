@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Pulse Updates</title>
+    <description>Pulse macOS Native App Updates</description>
+    <language>zh-Hans</language>
+    <item>
+      <title>Pulse 1.1.0</title>
+      <pubDate>Sat, 19 Dec 2026 12:01:40 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div># Pulse v1.1.0 (Build 2)<br/><br/>- Sparkle 2 在线 HTTPS OTA 更新通道实测版本（验证 `v1.0.0 → v1.1.0` EdDSA 签名更新检测与数据保留）<br/>- 完整保留用户设置、SQLite 历史统计、自定义模型与价格配置、项目归并及订阅配置<br/>- `Bundle Identifier` 保持 `com.pulse.menubar` 不变，默认启用每日自动检查更新</div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v1.1.0/Pulse-1.1.0.zip" length="2224055" type="application/octet-stream" sparkle:edSignature="CFKNRnmlTUqFEcC+lHkVvED6eaIuiHn3dk4jgfNMXB3CdwMRFwN5OdpqfYx0IU/NnGbtiBinE7ei76PHvzHoDg=="/>
+    </item>
+  </channel>
+</rss>
