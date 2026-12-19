@@ -1,0 +1,26 @@
+Pulse — Third-Party Open Source Notices
+======================================
+
+Pulse references design concepts and algorithms from the following MIT-licensed
+open-source projects. Their copyright notices are preserved below:
+
+- AI Token Meter (codex-token-meter)
+  Copyright (c) 2026 prefect12 — MIT License
+  https://github.com/prefect12/codex-token-meter
+
+- AI Usage (ai-usage-menubar)
+  Copyright (c) 2026 Burak Gon — MIT License
+  https://github.com/burakgon/ai-usage-menubar
+  - Upstream OpenUsage — Copyright (c) 2026 Robin Ebers (MIT License)
+  - Upstream CodexBar — Copyright (c) 2026 Peter Steinberger (MIT License)
+
+- TokenTracker
+  Copyright (c) 2026 xiufengsun — MIT License
+  https://github.com/xiufengsun/TokenTracker
+
+- Sparkle 2
+  Copyright (c) 2006–2026 Andy Matuschak and Sparkle Project contributors — MIT License
+  https://github.com/sparkle-project/Sparkle
+
+Note: Pulse does not include any Commons Clause components, Apache-2.0 animation
+frames, third-party brand icons, private databases, or binaries from other apps.

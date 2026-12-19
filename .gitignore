@@ -1,0 +1,18 @@
+# Secrets & signing keys (NEVER commit)
+*.key
+*.pem
+*.p12
+*.mobileprovision
+.env
+.env.*
+
+# Build outputs & staging
+build/
+.build/
+dist/
+DerivedData*/
+
+# External reference repos & vendored third-party binaries
+References/
+Vendor/Sparkle/
+.DS_Store

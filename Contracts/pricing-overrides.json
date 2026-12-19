@@ -1,0 +1,353 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-19",
+  "units": "usd_per_million_tokens",
+  "rules": [
+    {
+      "model": "gpt-6.3-astra",
+      "aliases": ["gpt-6.3 astra", "gpt-6.3-astra-wm", "openai/gpt-6.3-astra"],
+      "inputPerMTok": 8.0,
+      "outputPerMTok": 40.0,
+      "cacheReadPerMTok": 0.4,
+      "cacheWritePerMTok": 10.0,
+      "longContextThresholdInputTokens": 272000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "effectiveDate": "2026-12-13",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/pricing)"
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "aliases": ["gpt-6.2 astra", "gpt-6.2-astra-wm", "openai/gpt-6.2-astra"],
+      "inputPerMTok": 8.0,
+      "outputPerMTok": 40.0,
+      "cacheReadPerMTok": 0.4,
+      "cacheWritePerMTok": 10.0,
+      "longContextThresholdInputTokens": 272000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "effectiveDate": "2026-11-18",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/pricing)"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "aliases": ["gpt-6.2 sol", "gpt-6.2-sol-wm", "openai/gpt-6.2-sol"],
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0,
+      "cacheReadPerMTok": 0.1,
+      "cacheWritePerMTok": 2.5,
+      "longContextThresholdInputTokens": 272000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "effectiveDate": "2026-11-18",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/models/gpt-6.2-sol.md)"
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "aliases": ["gpt-6.1 terra", "gpt-6.1-terra-wm", "openai/gpt-6.1-terra"],
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 5.0,
+      "cacheReadPerMTok": 0.05,
+      "cacheWritePerMTok": 1.25,
+      "longContextThresholdInputTokens": 272000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "effectiveDate": "2026-11-01",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/pricing)"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "aliases": ["gpt-6.1 sol", "gpt-6.1-sol-wm", "openai/gpt-6.1-sol"],
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0,
+      "cacheReadPerMTok": 0.1,
+      "cacheWritePerMTok": 2.5,
+      "effectiveDate": "2026-10-01",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/pricing)"
+    },
+    {
+      "model": "gpt-6-astra",
+      "aliases": ["gpt-6 astra", "gpt-6-astra-wm", "openai/gpt-6-astra"],
+      "inputPerMTok": 10.0,
+      "outputPerMTok": 50.0,
+      "cacheReadPerMTok": 1.0,
+      "cacheWritePerMTok": 12.5,
+      "effectiveDate": "2026-09-01",
+      "source": "OpenAI API Standard (historical)"
+    },
+    {
+      "model": "gpt-6-sol",
+      "aliases": ["gpt-6 sol", "gpt-6-sol-wm", "openai/gpt-6-sol"],
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 2.5,
+      "effectiveDate": "2026-09-01",
+      "source": "OpenAI API Standard (historical)"
+    },
+    {
+      "model": "gpt-6-luna",
+      "aliases": ["gpt-6 luna", "gpt-6-luna-wm", "openai/gpt-6-luna"],
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.5,
+      "cacheReadPerMTok": 0.01,
+      "cacheWritePerMTok": 0.125,
+      "effectiveDate": "2026-09-01",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/pricing)"
+    },
+    {
+      "model": "gpt-5.6-sol",
+      "aliases": ["gpt-5.6 sol", "gpt-5.6", "openai/gpt-5.6-sol"],
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0,
+      "cacheReadPerMTok": 0.4,
+      "cacheWritePerMTok": 5.0,
+      "effectiveDate": "2026-07-01",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/models)"
+    },
+    {
+      "model": "gpt-5.6-terra",
+      "aliases": ["gpt-5.6 terra", "openai/gpt-5.6-terra"],
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 12.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 2.5,
+      "effectiveDate": "2026-07-01",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/models)"
+    },
+    {
+      "model": "gpt-5.6-luna",
+      "aliases": ["gpt-5.6 luna", "openai/gpt-5.6-luna"],
+      "inputPerMTok": 0.2,
+      "outputPerMTok": 1.2,
+      "cacheReadPerMTok": 0.02,
+      "cacheWritePerMTok": 0.25,
+      "effectiveDate": "2026-07-01",
+      "source": "OpenAI API Standard (developers.openai.com/api/docs/models)"
+    },
+    {
+      "model": "gpt-5.4-mini",
+      "aliases": ["gpt-5.4 mini", "openai/gpt-5.4-mini"],
+      "inputPerMTok": 0.75,
+      "outputPerMTok": 4.5,
+      "cacheReadPerMTok": 0.075,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-05-01",
+      "source": "OpenAI API Standard"
+    },
+    {
+      "model": "gpt-5.4",
+      "aliases": ["openai/gpt-5.4"],
+      "inputPerMTok": 2.5,
+      "outputPerMTok": 15.0,
+      "cacheReadPerMTok": 0.25,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-05-01",
+      "source": "OpenAI API Standard"
+    },
+    {
+      "model": "gpt-5.3-codex",
+      "aliases": ["gpt-5.3-codex-spark", "gpt-5.2-codex", "gpt-5.2", "gpt-5-codex"],
+      "inputPerMTok": 1.75,
+      "outputPerMTok": 14.0,
+      "cacheReadPerMTok": 0.175,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-03-01",
+      "source": "OpenAI API Standard"
+    },
+    {
+      "model": "gemini-helium",
+      "aliases": ["gemini-4-helium", "google/gemini-helium", "google/gemini-4-helium"],
+      "inputPerMTok": 1.5,
+      "outputPerMTok": 7.5,
+      "cacheReadPerMTok": 0.075,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-12-19",
+      "source": "Google Gemini API Standard (aistudio.google.com/docs/pricing#gemini-helium; local TokenTracker override incl. gemini-4-helium alias)"
+    },
+    {
+      "model": "gemini-4-neon",
+      "aliases": ["gemini-neon", "google/gemini-4-neon", "google/gemini-neon"],
+      "inputPerMTok": 3.0,
+      "outputPerMTok": 15.0,
+      "cacheReadPerMTok": 0.15,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-11-19",
+      "source": "Google Gemini API Standard (ai.google.dev/gemini-api/docs/pricing)"
+    },
+    {
+      "model": "gemini-4-carbon",
+      "aliases": ["gemini-carbon", "google/gemini-4-carbon", "google/gemini-carbon"],
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0,
+      "cacheReadPerMTok": 0.1,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-11-16",
+      "endDate": "2026-11-30",
+      "source": "Google/Cursor Gemini 4 Carbon introductory rate through 2026-11-30"
+    },
+    {
+      "model": "gemini-4-carbon",
+      "aliases": ["gemini-carbon", "google/gemini-4-carbon", "google/gemini-carbon"],
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-12-01",
+      "source": "Google/Cursor Gemini 4 Carbon standard rate from 2026-12-01"
+    },
+    {
+      "model": "gemini-4-hydrogen",
+      "aliases": ["gemini-hydrogen", "google/gemini-4-hydrogen", "google/gemini-hydrogen"],
+      "inputPerMTok": 1.5,
+      "outputPerMTok": 7.5,
+      "cacheReadPerMTok": 0.075,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-11-16",
+      "source": "Google/Cursor Gemini 4 Hydrogen Standard"
+    },
+    {
+      "model": "gemini-4-argon",
+      "aliases": ["gemini-argon", "google/gemini-4-argon", "google/gemini-argon"],
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-11-16",
+      "source": "Google Gemini 4 Argon Standard (fallback)"
+    },
+    {
+      "model": "claude-opus-5-5",
+      "aliases": ["claude-opus-5.5", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5"],
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 5.0,
+      "effectiveDate": "2026-10-01",
+      "source": "Anthropic Pricing (platform.claude.com/docs/en/about-claude/pricing)"
+    },
+    {
+      "model": "claude-sonnet-5",
+      "aliases": ["anthropic/claude-sonnet-5"],
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 2.5,
+      "effectiveDate": "2026-08-31",
+      "source": "Anthropic Pricing (platform.claude.com/docs/en/about-claude/pricing)"
+    },
+    {
+      "model": "claude-fable-5-1",
+      "aliases": ["claude-fable-5.1", "claude-mythos-5-1", "claude-mythos-5.1", "anthropic/claude-fable-5-1"],
+      "inputPerMTok": 10.0,
+      "outputPerMTok": 50.0,
+      "cacheReadPerMTok": 0.25,
+      "cacheWritePerMTok": 12.5,
+      "effectiveDate": "2026-10-01",
+      "source": "Anthropic Pricing (platform.claude.com/docs/en/about-claude/pricing)"
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "aliases": ["deepseek-flash", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-flash"],
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2,
+      "cacheReadPerMTok": 0.006,
+      "cacheWritePerMTok": 0.3,
+      "deepSeekPeakOffPeak": true,
+      "effectiveDate": "2026-09-10",
+      "source": "DeepSeek API Standard Peak (0.5x off-peak & Beijing weekends)"
+    },
+    {
+      "model": "deepseek-v4-flash",
+      "aliases": ["deepseek-v4-flash-vision-exp", "deepseek/deepseek-v4-flash"],
+      "inputPerMTok": 0.44,
+      "outputPerMTok": 1.32,
+      "cacheReadPerMTok": 0.014,
+      "cacheWritePerMTok": 0.44,
+      "deepSeekPeakOffPeak": true,
+      "effectiveDate": "2026-08-21",
+      "source": "DeepSeek API Standard Peak (0.5x off-peak & Beijing weekends)"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "aliases": ["deepseek/deepseek-v4-pro"],
+      "inputPerMTok": 1.32,
+      "outputPerMTok": 3.96,
+      "cacheReadPerMTok": 0.044,
+      "cacheWritePerMTok": 1.32,
+      "deepSeekPeakOffPeak": true,
+      "effectiveDate": "2026-08-21",
+      "source": "DeepSeek API Standard Peak (0.5x off-peak & Beijing weekends)"
+    },
+    {
+      "model": "deepseek-chat",
+      "aliases": ["deepseek-reasoner", "deepseek/deepseek-chat", "deepseek/deepseek-reasoner"],
+      "inputPerMTok": 0.14,
+      "outputPerMTok": 0.28,
+      "cacheReadPerMTok": 0.0028,
+      "cacheWritePerMTok": 0.14,
+      "effectiveDate": "2026-01-01",
+      "source": "DeepSeek API Legacy Standard"
+    },
+    {
+      "model": "muse-wonder-1.0",
+      "aliases": ["meta/muse-wonder-1.0"],
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0,
+      "cacheReadPerMTok": 0.2,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-11-16",
+      "source": "Meta/Cursor Muse Wonder Standard (dev.meta.ai/models/muse-wonder)"
+    },
+    {
+      "model": "muse-spark-1.3-contributor",
+      "aliases": ["muse-spark-1.2-contributor"],
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.2,
+      "cacheReadPerMTok": 0.002,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-10-31",
+      "source": "LiteLLM/Meta Muse Contributor Paid SKU"
+    },
+    {
+      "model": "muse-spark-1.3-contributor-free",
+      "aliases": ["muse-spark-1.2-contributor-free"],
+      "inputPerMTok": 0.0,
+      "outputPerMTok": 0.0,
+      "cacheReadPerMTok": 0.0,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-10-31",
+      "source": "Muse Contributor Free SKU"
+    },
+    {
+      "model": "glm-5.4",
+      "aliases": ["z-ai/glm-5.4"],
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4,
+      "cacheReadPerMTok": 0.26,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-12-19",
+      "source": "Z.AI Official USD PAYG (docs.z.ai/guides/overview/pricing)"
+    },
+    {
+      "model": "glm-5.3",
+      "aliases": ["glm-5.2", "z-ai/glm-5.3"],
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4,
+      "cacheReadPerMTok": 0.26,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-10-01",
+      "source": "Z.AI Official USD PAYG"
+    },
+    {
+      "model": "glm-5.3-flashx",
+      "aliases": ["glm-5.3-flashx-legal", "z-ai/glm-5.3-flashx"],
+      "inputPerMTok": 0.37,
+      "outputPerMTok": 1.25,
+      "cacheReadPerMTok": 0.075,
+      "cacheWritePerMTok": 0.0,
+      "effectiveDate": "2026-12-19",
+      "source": "Z.AI Official USD PAYG (docs.z.ai/guides/overview/pricing)"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "marketingVersion": "1.0.0",
+  "buildNumber": 1,
+  "bundleIdentifier": "com.pulse.menubar",
+  "githubRepo": "sherlockzang/Pulse",
+  "feedURL": "https://raw.githubusercontent.com/sherlockzang/Pulse/main/appcast.xml",
+  "publicEDKey": "zrA5T/9JKXByN6z/q14k8wbMKRjk78Z4TIKbvLC87Hw="
+}

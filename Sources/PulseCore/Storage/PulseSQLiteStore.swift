@@ -1,0 +1,1081 @@
+import Foundation
+import SQLite3
+
+private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+public enum PulseStorageError: Error, LocalizedError, Sendable {
+    case openFailed(String)
+    case executionFailed(String)
+    case prepareFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .openFailed(let msg): "无法打开本地数据库：\(msg)"
+        case .executionFailed(let msg): "数据库执行失败：\(msg)"
+        case .prepareFailed(let msg): "数据库查询准备失败：\(msg)"
+        }
+    }
+}
+
+public struct ResetBaselineRecord: Equatable, Sendable {
+    public let baselineKey: String
+    public let provider: ProviderID
+    public let accountHash: String
+    public let poolId: String
+    public let windowId: String
+    public let lastUsedPercent: Double?
+    public let lastResetEpoch: Double?
+    public let lastAlertEpoch: Double?
+}
+
+public actor PulseSQLiteStore {
+    private var db: OpaquePointer?
+    public nonisolated let databaseURL: URL
+
+    public init(databaseURL: URL) throws {
+        self.databaseURL = databaseURL
+        let dir = databaseURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let existedBefore = FileManager.default.fileExists(atPath: databaseURL.path)
+        var handle = try Self.openHandle(at: databaseURL)
+
+        if existedBefore && !Self.passesQuickCheck(db: handle) {
+            sqlite3_close(handle)
+            let backupsDir = dir.appendingPathComponent("backups")
+            let corruptStamp = Self.backupTimestamp()
+            let corruptURL = dir.appendingPathComponent("pulse-corrupt-\(corruptStamp).sqlite")
+            try? FileManager.default.moveItem(at: databaseURL, to: corruptURL)
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: databaseURL.path + "-wal"))
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: databaseURL.path + "-shm"))
+
+            if let latestBackup = Self.latestBackupFile(in: backupsDir) {
+                try? FileManager.default.copyItem(at: latestBackup, to: databaseURL)
+            }
+            handle = try Self.openHandle(at: databaseURL)
+        }
+
+        self.db = handle
+        Self.configurePragmas(db: handle)
+
+        let currentVersion = existedBefore ? Self.readSchemaVersion(db: handle) : 0
+        if existedBefore && currentVersion > 0 && currentVersion < Self.targetSchemaVersion {
+            try Self.migrateWithBackup(db: handle, databaseURL: databaseURL, from: currentVersion)
+        } else {
+            try Self.applySchema(db: handle)
+            Self.writeSchemaVersion(db: handle, version: Self.targetSchemaVersion)
+        }
+    }
+
+    public static let targetSchemaVersion = 2
+
+    private static func openHandle(at url: URL) throws -> OpaquePointer {
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(url.path, &handle, flags, nil) == SQLITE_OK, let handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
+            if let handle { sqlite3_close(handle) }
+            throw PulseStorageError.openFailed(msg)
+        }
+        sqlite3_busy_timeout(handle, 5000)
+        return handle
+    }
+
+    private static func configurePragmas(db: OpaquePointer) {
+        let pragmas = [
+            "PRAGMA foreign_keys = ON;",
+            "PRAGMA journal_mode = WAL;",
+            "PRAGMA synchronous = NORMAL;",
+            "PRAGMA cache_size = -1536;", // Cap SQLite page cache at 1.5 MB
+            "PRAGMA temp_store = FILE;",
+            "PRAGMA mmap_size = 0;"
+        ]
+        for sql in pragmas {
+            sqlite3_exec(db, sql, nil, nil, nil)
+        }
+    }
+
+    private static func passesQuickCheck(db: OpaquePointer) -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA quick_check(1);", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return false
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else {
+            return false
+        }
+        return String(cString: ptr).lowercased() == "ok"
+    }
+
+    private static func readSchemaVersion(db: OpaquePointer) -> Int {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM schema_meta WHERE key = 'schema_version' LIMIT 1;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return 0
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else {
+            return 0
+        }
+        return Int(String(cString: ptr)) ?? 0
+    }
+
+    private static func writeSchemaVersion(db: OpaquePointer, version: Int) {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?);", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, "\(version)", -1, sqliteTransient)
+        sqlite3_step(stmt)
+    }
+
+    private static func migrateWithBackup(db: OpaquePointer, databaseURL: URL, from oldVersion: Int) throws {
+        let backupsDir = databaseURL.deletingLastPathComponent().appendingPathComponent("backups")
+        try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+        let backupURL = backupsDir.appendingPathComponent("pulse-v\(oldVersion)-\(Self.backupTimestamp()).sqlite")
+        try Self.performOnlineBackup(from: db, to: backupURL)
+        Self.pruneOldBackups(in: backupsDir, keepLatest: 5)
+
+        var errMsg: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, &errMsg) != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? "unknown"
+            sqlite3_free(errMsg)
+            throw PulseStorageError.executionFailed(msg)
+        }
+        do {
+            if oldVersion < 2 {
+                // Ensure schema tables exist, then remove duplicate quota_snapshots before creating unique index.
+                let dedupSQL = """
+                DELETE FROM quota_snapshots
+                WHERE id NOT IN (
+                    SELECT MAX(id)
+                    FROM quota_snapshots
+                    GROUP BY provider_id, account_hash, pool_id, window_id, captured_at_epoch
+                );
+                """
+                sqlite3_exec(db, dedupSQL, nil, nil, nil)
+                let idxSQL = "CREATE UNIQUE INDEX IF NOT EXISTS idx_quota_unique ON quota_snapshots (provider_id, account_hash, pool_id, window_id, captured_at_epoch);"
+                if sqlite3_exec(db, idxSQL, nil, nil, &errMsg) != SQLITE_OK {
+                    let msg = errMsg.map { String(cString: $0) } ?? "unknown"
+                    sqlite3_free(errMsg)
+                    throw PulseStorageError.executionFailed(msg)
+                }
+            }
+            try Self.applySchema(db: db, stripPragmas: true)
+            Self.writeSchemaVersion(db: db, version: Self.targetSchemaVersion)
+            sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+        } catch {
+            sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+            throw error
+        }
+    }
+
+    private static func performOnlineBackup(from sourceDB: OpaquePointer, to destinationURL: URL) throws {
+        try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var destDB: OpaquePointer?
+        guard sqlite3_open_v2(destinationURL.path, &destDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK, let destDB else {
+            let msg = destDB.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
+            if let destDB { sqlite3_close(destDB) }
+            throw PulseStorageError.openFailed("备份创建失败：\(msg)")
+        }
+        defer { sqlite3_close(destDB) }
+
+        guard let backup = sqlite3_backup_init(destDB, "main", sourceDB, "main") else {
+            throw PulseStorageError.executionFailed("sqlite3_backup_init 失败：\(String(cString: sqlite3_errmsg(destDB)))")
+        }
+        let stepResult = sqlite3_backup_step(backup, -1)
+        let finishResult = sqlite3_backup_finish(backup)
+        if stepResult != SQLITE_DONE || finishResult != SQLITE_OK {
+            throw PulseStorageError.executionFailed("数据库在线备份失败（step=\(stepResult), finish=\(finishResult)）")
+        }
+    }
+
+    private static func backupTimestamp() -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return df.string(from: Date())
+    }
+
+    private static func latestBackupFile(in backupsDir: URL) -> URL? {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: backupsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        return urls
+            .filter { $0.pathExtension == "sqlite" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .first
+    }
+
+    private static func pruneOldBackups(in backupsDir: URL, keepLatest: Int) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: backupsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let sorted = urls
+            .filter { $0.pathExtension == "sqlite" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        if sorted.count > keepLatest {
+            for old in sorted.dropFirst(keepLatest) {
+                try? FileManager.default.removeItem(at: old)
+            }
+        }
+    }
+
+    /// Creates a WAL-safe online snapshot backup of the database.
+    public func backupDatabase(to destinationURL: URL) throws {
+        guard let db else { throw PulseStorageError.openFailed("数据库已关闭") }
+        try Self.performOnlineBackup(from: db, to: destinationURL)
+    }
+
+    /// Releases SQLite page caches (and optionally runs a passive WAL checkpoint).
+    public func releaseMemory(checkpointWAL: Bool = false) {
+        guard let db else { return }
+        if checkpointWAL {
+            sqlite3_exec(db, "PRAGMA wal_checkpoint(PASSIVE);", nil, nil, nil)
+        }
+        sqlite3_db_release_memory(db)
+        sqlite3_release_memory(Int32.max)
+    }
+
+    public func schemaVersion() -> Int {
+        guard let db else { return 0 }
+        return Self.readSchemaVersion(db: db)
+    }
+
+    isolated deinit {
+        if let db {
+            sqlite3_close(db)
+        }
+    }
+
+    public static func defaultDatabaseURL() -> URL {
+        if let override = ProcessInfo.processInfo.environment["PULSE_DB_PATH"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return appSupport.appendingPathComponent("Pulse/pulse.sqlite")
+    }
+
+    private static func applySchema(db: OpaquePointer, stripPragmas: Bool = false) throws {
+        var sql = Self.schemaSQL()
+        if stripPragmas {
+            sql = sql
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("PRAGMA ") }
+                .joined(separator: "\n")
+        }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &errMsg) != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? "unknown"
+            sqlite3_free(errMsg)
+            throw PulseStorageError.executionFailed(msg)
+        }
+    }
+
+    private static func schemaSQL() -> String {
+        let candidates: [URL] = [
+            Bundle.main.url(forResource: "schema", withExtension: "sql"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Contracts/schema.sql"),
+            URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Contracts/schema.sql")
+        ].compactMap { $0 }
+
+        for url in candidates {
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                return text
+            }
+        }
+        return Self.embeddedSchemaSQL
+    }
+
+    private func exec(_ sql: String) throws {
+        guard let db else { throw PulseStorageError.openFailed("数据库已关闭") }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &errMsg) != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? "unknown"
+            sqlite3_free(errMsg)
+            throw PulseStorageError.executionFailed(msg)
+        }
+    }
+
+    private func inTransaction<T>(_ body: () throws -> T) throws -> T {
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            let value = try body()
+            try exec("COMMIT;")
+            return value
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    // MARK: - Usage Events & Cursors
+
+    public func fetchCursor(for filePath: String) throws -> FileCursor? {
+        guard let db else { return nil }
+        let sql = """
+        SELECT file_path, provider_id, dev, ino, byte_offset, file_size, mtime_ns, has_tur,
+               last_total_in, last_total_cached, last_total_out, last_total_reasoning, last_total_all,
+               last_model, last_cwd, last_account_hash, updated_at_epoch
+        FROM file_cursors WHERE file_path = ?;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, filePath)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let provider = ProviderID(rawValue: colText(stmt, 1) ?? "codex") ?? .codex
+        return FileCursor(
+            filePath: colText(stmt, 0) ?? filePath,
+            provider: provider,
+            dev: sqlite3_column_int64(stmt, 2),
+            ino: sqlite3_column_int64(stmt, 3),
+            byteOffset: sqlite3_column_int64(stmt, 4),
+            fileSize: sqlite3_column_int64(stmt, 5),
+            mtimeNs: sqlite3_column_int64(stmt, 6),
+            hasTUR: sqlite3_column_int(stmt, 7) != 0,
+            lastTotalIn: sqlite3_column_int64(stmt, 8),
+            lastTotalCached: sqlite3_column_int64(stmt, 9),
+            lastTotalOut: sqlite3_column_int64(stmt, 10),
+            lastTotalReasoning: sqlite3_column_int64(stmt, 11),
+            lastTotalAll: sqlite3_column_int64(stmt, 12),
+            lastModel: colText(stmt, 13),
+            lastCwd: colText(stmt, 14),
+            lastAccountHash: colText(stmt, 15),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16))
+        )
+    }
+
+    public func upsertUsageEvents(_ events: [UsageEvent], supersedeLegacyTCForSessions sessions: Set<String> = []) throws {
+        guard let db, (!events.isEmpty || !sessions.isEmpty) else { return }
+        try inTransaction {
+            if !sessions.isEmpty {
+                let delSQL = "DELETE FROM usage_events WHERE session_id = ? AND source_kind = 'codex_token_count';"
+                var delStmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, delSQL, -1, &delStmt, nil) == SQLITE_OK, let delStmt else {
+                    throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+                }
+                defer { sqlite3_finalize(delStmt) }
+                for sid in sessions {
+                    sqlite3_reset(delStmt)
+                    bindText(delStmt, 1, sid)
+                    sqlite3_step(delStmt)
+                }
+            }
+
+            let sql = """
+            INSERT OR REPLACE INTO usage_events (
+                event_id, provider_id, account_hash, source_kind, session_id, turn_id,
+                project_path, model_id, timestamp_epoch, local_day, local_hour,
+                input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
+                reasoning_output_tokens, total_tokens, reasoning_included_in_output,
+                actual_cost_usd, is_api_billed
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+
+            for ev in events {
+                sqlite3_reset(stmt)
+                bindText(stmt, 1, ev.eventId)
+                bindText(stmt, 2, ev.provider.rawValue)
+                bindText(stmt, 3, ev.accountHash)
+                bindText(stmt, 4, ev.sourceKind)
+                bindText(stmt, 5, ev.sessionId)
+                bindOptionalText(stmt, 6, ev.turnId)
+                bindOptionalText(stmt, 7, ev.projectPath)
+                bindText(stmt, 8, ev.modelId)
+                sqlite3_bind_double(stmt, 9, ev.timestamp.timeIntervalSince1970)
+                bindText(stmt, 10, ev.localDay)
+                sqlite3_bind_int(stmt, 11, Int32(ev.localHour))
+                sqlite3_bind_int64(stmt, 12, ev.inputTokens)
+                sqlite3_bind_int64(stmt, 13, ev.cachedInputTokens)
+                sqlite3_bind_int64(stmt, 14, ev.cacheWriteTokens)
+                sqlite3_bind_int64(stmt, 15, ev.outputTokens)
+                sqlite3_bind_int64(stmt, 16, ev.reasoningOutputTokens)
+                sqlite3_bind_int64(stmt, 17, ev.totalTokens)
+                sqlite3_bind_int(stmt, 18, ev.reasoningIncludedInOutput ? 1 : 0)
+                if let actual = ev.actualCostUSD {
+                    sqlite3_bind_double(stmt, 19, actual)
+                } else {
+                    sqlite3_bind_null(stmt, 19)
+                }
+                sqlite3_bind_int(stmt, 20, ev.isAPIBilled ? 1 : 0)
+                if sqlite3_step(stmt) != SQLITE_DONE {
+                    throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
+                }
+            }
+        }
+    }
+
+    public func upsertCursor(_ cursor: FileCursor) throws {
+        guard let db else { return }
+        let sql = """
+        INSERT OR REPLACE INTO file_cursors (
+            file_path, provider_id, dev, ino, byte_offset, file_size, mtime_ns, has_tur,
+            last_total_in, last_total_cached, last_total_out, last_total_reasoning, last_total_all,
+            last_model, last_cwd, last_account_hash, updated_at_epoch
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, cursor.filePath)
+        bindText(stmt, 2, cursor.provider.rawValue)
+        sqlite3_bind_int64(stmt, 3, cursor.dev)
+        sqlite3_bind_int64(stmt, 4, cursor.ino)
+        sqlite3_bind_int64(stmt, 5, cursor.byteOffset)
+        sqlite3_bind_int64(stmt, 6, cursor.fileSize)
+        sqlite3_bind_int64(stmt, 7, cursor.mtimeNs)
+        sqlite3_bind_int(stmt, 8, cursor.hasTUR ? 1 : 0)
+        sqlite3_bind_int64(stmt, 9, cursor.lastTotalIn)
+        sqlite3_bind_int64(stmt, 10, cursor.lastTotalCached)
+        sqlite3_bind_int64(stmt, 11, cursor.lastTotalOut)
+        sqlite3_bind_int64(stmt, 12, cursor.lastTotalReasoning)
+        sqlite3_bind_int64(stmt, 13, cursor.lastTotalAll)
+        bindOptionalText(stmt, 14, cursor.lastModel)
+        bindOptionalText(stmt, 15, cursor.lastCwd)
+        bindOptionalText(stmt, 16, cursor.lastAccountHash)
+        sqlite3_bind_double(stmt, 17, cursor.updatedAt.timeIntervalSince1970)
+        if sqlite3_step(stmt) != SQLITE_DONE {
+            throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    public func deleteEvents(forSession sessionId: String, provider: ProviderID) throws {
+        guard let db else { return }
+        let sql = "DELETE FROM usage_events WHERE session_id = ? AND provider_id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, sessionId)
+        bindText(stmt, 2, provider.rawValue)
+        sqlite3_step(stmt)
+    }
+
+    public func fetchUsageEvents(from start: Date, to end: Date, providers: Set<ProviderID>? = nil) throws -> [UsageEvent] {
+        var out: [UsageEvent] = []
+        try streamUsageEvents(from: start, to: end, providers: providers) { ev in
+            out.append(ev)
+        }
+        return out
+    }
+
+    /// Streams usage events row-by-row from SQLite without materializing the full `[UsageEvent]` array in heap.
+    public func streamUsageEvents(
+        from start: Date,
+        to end: Date,
+        providers: Set<ProviderID>? = nil,
+        body: (UsageEvent) -> Void
+    ) throws {
+        guard let db else { return }
+        let sql = """
+        SELECT event_id, provider_id, account_hash, source_kind, session_id, turn_id,
+               project_path, model_id, timestamp_epoch, local_day, local_hour,
+               input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
+               reasoning_output_tokens, total_tokens, reasoning_included_in_output,
+               actual_cost_usd, is_api_billed
+        FROM usage_events
+        WHERE timestamp_epoch >= ? AND timestamp_epoch < ?
+        ORDER BY timestamp_epoch ASC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, start.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 2, end.timeIntervalSince1970)
+
+        var rowCounter = 0
+        var keepGoing = true
+        while keepGoing {
+            autoreleasepool {
+                var batchCount = 0
+                while batchCount < 256 {
+                    if sqlite3_step(stmt) != SQLITE_ROW {
+                        keepGoing = false
+                        break
+                    }
+                    batchCount += 1
+                    rowCounter += 1
+                    guard let pid = ProviderID(rawValue: colText(stmt, 1) ?? "") else { continue }
+                    if let providers, !providers.contains(pid) { continue }
+                    let actual: Double? = sqlite3_column_type(stmt, 18) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 18)
+                    let ev = UsageEvent(
+                        eventId: colText(stmt, 0) ?? "",
+                        provider: pid,
+                        accountHash: colText(stmt, 2) ?? "default",
+                        sourceKind: colText(stmt, 3) ?? "",
+                        sessionId: colText(stmt, 4) ?? "",
+                        turnId: colText(stmt, 5),
+                        projectPath: colText(stmt, 6),
+                        modelId: colText(stmt, 7) ?? "unknown",
+                        timestamp: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8)),
+                        localDay: colText(stmt, 9) ?? "",
+                        localHour: Int(sqlite3_column_int(stmt, 10)),
+                        inputTokens: sqlite3_column_int64(stmt, 11),
+                        cachedInputTokens: sqlite3_column_int64(stmt, 12),
+                        cacheWriteTokens: sqlite3_column_int64(stmt, 13),
+                        outputTokens: sqlite3_column_int64(stmt, 14),
+                        reasoningOutputTokens: sqlite3_column_int64(stmt, 15),
+                        totalTokens: sqlite3_column_int64(stmt, 16),
+                        reasoningIncludedInOutput: sqlite3_column_int(stmt, 17) != 0,
+                        actualCostUSD: actual,
+                        isAPIBilled: sqlite3_column_int(stmt, 19) != 0
+                    )
+                    body(ev)
+                }
+            }
+        }
+        _ = rowCounter
+    }
+
+    public func quotaSnapshotCount() throws -> Int {
+        guard let db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM quota_snapshots;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : 0
+    }
+
+    public func cursorCount() throws -> Int {
+        guard let db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM file_cursors;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : 0
+    }
+
+    public func eventCount() throws -> Int {
+        guard let db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM usage_events;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : 0
+    }
+
+    // MARK: - Quota Snapshots & Health
+
+    public func insertQuotaSnapshots(_ snapshots: [QuotaWindowSnapshot]) throws {
+        guard let db, !snapshots.isEmpty else { return }
+        try inTransaction {
+            let sql = """
+            INSERT OR IGNORE INTO quota_snapshots (
+                provider_id, account_hash, pool_id, pool_name, window_id, window_label,
+                window_minutes, remaining_percent, used_percent, resets_at_epoch, plan_name,
+                credits_remaining, credits_usd, resets_available_count, next_reset_expiry_epoch,
+                source_kind, captured_at_epoch
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            for s in snapshots {
+                sqlite3_reset(stmt)
+                bindText(stmt, 1, s.provider.rawValue)
+                bindText(stmt, 2, s.accountHash)
+                bindText(stmt, 3, s.poolId)
+                bindText(stmt, 4, s.poolName)
+                bindText(stmt, 5, s.windowId)
+                bindText(stmt, 6, s.windowLabel)
+                bindOptionalInt(stmt, 7, s.windowMinutes)
+                bindOptionalDouble(stmt, 8, s.remainingPercent)
+                bindOptionalDouble(stmt, 9, s.usedPercent)
+                bindOptionalDouble(stmt, 10, s.resetsAt?.timeIntervalSince1970)
+                bindOptionalText(stmt, 11, s.planName)
+                bindOptionalDouble(stmt, 12, s.creditsRemaining)
+                bindOptionalDouble(stmt, 13, s.creditsUSD)
+                bindOptionalInt(stmt, 14, s.resetsAvailableCount)
+                bindOptionalDouble(stmt, 15, s.nextResetExpiry?.timeIntervalSince1970)
+                bindText(stmt, 16, s.sourceKind)
+                sqlite3_bind_double(stmt, 17, s.capturedAt.timeIntervalSince1970)
+                if sqlite3_step(stmt) != SQLITE_DONE {
+                    throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
+                }
+            }
+        }
+    }
+
+    public func fetchLatestQuotaSnapshots(for provider: ProviderID? = nil) throws -> [QuotaWindowSnapshot] {
+        guard let db else { return [] }
+        let whereClause = provider != nil ? "WHERE q.provider_id = ?" : ""
+        let sql = """
+        SELECT q.provider_id, q.account_hash, q.pool_id, q.pool_name, q.window_id, q.window_label,
+               q.window_minutes, q.remaining_percent, q.used_percent, q.resets_at_epoch, q.plan_name,
+               q.credits_remaining, q.credits_usd, q.resets_available_count, q.next_reset_expiry_epoch,
+               q.source_kind, q.captured_at_epoch
+        FROM quota_snapshots q
+        INNER JOIN (
+            SELECT provider_id, account_hash, pool_id, window_id, MAX(captured_at_epoch) AS max_ts
+            FROM quota_snapshots
+            GROUP BY provider_id, account_hash, pool_id, window_id
+        ) latest
+        ON q.provider_id = latest.provider_id
+           AND q.account_hash = latest.account_hash
+           AND q.pool_id = latest.pool_id
+           AND q.window_id = latest.window_id
+           AND q.captured_at_epoch = latest.max_ts
+        \(whereClause)
+        ORDER BY q.captured_at_epoch DESC, q.provider_id, q.pool_id, q.window_id;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        if let provider {
+            bindText(stmt, 1, provider.rawValue)
+        }
+        var seen = Set<String>()
+        var out: [QuotaWindowSnapshot] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let pid = ProviderID(rawValue: colText(stmt, 0) ?? "") else { continue }
+            let snap = QuotaWindowSnapshot(
+                provider: pid,
+                accountHash: colText(stmt, 1) ?? "default",
+                poolId: colText(stmt, 2) ?? "default",
+                poolName: colText(stmt, 3) ?? "默认",
+                windowId: colText(stmt, 4) ?? "default",
+                windowLabel: colText(stmt, 5) ?? "窗口",
+                windowMinutes: colOptionalInt(stmt, 6),
+                remainingPercent: colOptionalDouble(stmt, 7),
+                usedPercent: colOptionalDouble(stmt, 8),
+                resetsAt: colOptionalDouble(stmt, 9).map { Date(timeIntervalSince1970: $0) },
+                planName: colText(stmt, 10),
+                creditsRemaining: colOptionalDouble(stmt, 11),
+                creditsUSD: colOptionalDouble(stmt, 12),
+                resetsAvailableCount: colOptionalInt(stmt, 13),
+                nextResetExpiry: colOptionalDouble(stmt, 14).map { Date(timeIntervalSince1970: $0) },
+                sourceKind: colText(stmt, 15) ?? "",
+                capturedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16))
+            )
+            if seen.insert(snap.id).inserted {
+                out.append(snap)
+            }
+        }
+        return out
+    }
+
+    public func upsertHealth(_ record: ProviderHealthRecord) throws {
+        guard let db else { return }
+        let sql = """
+        INSERT OR REPLACE INTO provider_health (
+            provider_id, status, source_label, last_attempt_epoch, last_success_epoch,
+            missed_refreshes, retry_after_epoch, error_message, diagnostics_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, record.provider.rawValue)
+        bindText(stmt, 2, record.status.rawValue)
+        bindText(stmt, 3, record.sourceLabel)
+        bindOptionalDouble(stmt, 4, record.lastAttemptAt?.timeIntervalSince1970)
+        bindOptionalDouble(stmt, 5, record.lastSuccessAt?.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 6, Int32(record.missedRefreshes))
+        bindOptionalDouble(stmt, 7, record.retryAfter?.timeIntervalSince1970)
+        bindOptionalText(stmt, 8, record.errorMessage)
+        bindOptionalText(stmt, 9, record.diagnosticsDetail)
+        sqlite3_step(stmt)
+    }
+
+    public func fetchAllHealth() throws -> [ProviderID: ProviderHealthRecord] {
+        guard let db else { return [:] }
+        let sql = "SELECT provider_id, status, source_label, last_attempt_epoch, last_success_epoch, missed_refreshes, retry_after_epoch, error_message, diagnostics_json FROM provider_health;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [ProviderID: ProviderHealthRecord] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let pid = ProviderID(rawValue: colText(stmt, 0) ?? "") else { continue }
+            out[pid] = ProviderHealthRecord(
+                provider: pid,
+                status: ProviderHealthStatus(rawValue: colText(stmt, 1) ?? "") ?? .disconnected,
+                sourceLabel: colText(stmt, 2) ?? "",
+                lastAttemptAt: colOptionalDouble(stmt, 3).map { Date(timeIntervalSince1970: $0) },
+                lastSuccessAt: colOptionalDouble(stmt, 4).map { Date(timeIntervalSince1970: $0) },
+                missedRefreshes: Int(sqlite3_column_int(stmt, 5)),
+                retryAfter: colOptionalDouble(stmt, 6).map { Date(timeIntervalSince1970: $0) },
+                errorMessage: colText(stmt, 7),
+                diagnosticsDetail: colText(stmt, 8)
+            )
+        }
+        return out
+    }
+
+    // MARK: - Custom Pricing Rules
+
+    public func fetchCustomPricingRules() throws -> [CustomPricingRecord] {
+        guard let db else { return [] }
+        let sql = "SELECT id, provider_id, model_pattern, input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok, effective_date, source_note, updated_at_epoch FROM custom_pricing_rules ORDER BY updated_at_epoch DESC;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [CustomPricingRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(CustomPricingRecord(
+                id: colText(stmt, 0) ?? UUID().uuidString,
+                provider: colText(stmt, 1).flatMap(ProviderID.init(rawValue:)),
+                modelPattern: colText(stmt, 2) ?? "",
+                inputPerMTok: sqlite3_column_double(stmt, 3),
+                outputPerMTok: sqlite3_column_double(stmt, 4),
+                cacheReadPerMTok: sqlite3_column_double(stmt, 5),
+                cacheWritePerMTok: sqlite3_column_double(stmt, 6),
+                effectiveDate: colText(stmt, 7) ?? "",
+                sourceNote: colText(stmt, 8) ?? "",
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
+            ))
+        }
+        return out
+    }
+
+    public func upsertCustomPricingRule(_ rule: CustomPricingRecord) throws {
+        guard let db else { return }
+        let sql = """
+        INSERT OR REPLACE INTO custom_pricing_rules (
+            id, provider_id, model_pattern, input_per_mtok, output_per_mtok,
+            cache_read_per_mtok, cache_write_per_mtok, effective_date, source_note, updated_at_epoch
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, rule.id)
+        bindOptionalText(stmt, 2, rule.provider?.rawValue)
+        bindText(stmt, 3, rule.modelPattern)
+        sqlite3_bind_double(stmt, 4, rule.inputPerMTok)
+        sqlite3_bind_double(stmt, 5, rule.outputPerMTok)
+        sqlite3_bind_double(stmt, 6, rule.cacheReadPerMTok)
+        sqlite3_bind_double(stmt, 7, rule.cacheWritePerMTok)
+        bindText(stmt, 8, rule.effectiveDate)
+        bindText(stmt, 9, rule.sourceNote)
+        sqlite3_bind_double(stmt, 10, rule.updatedAt.timeIntervalSince1970)
+        sqlite3_step(stmt)
+    }
+
+    public func deleteCustomPricingRule(id: String) throws {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "DELETE FROM custom_pricing_rules WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id)
+        sqlite3_step(stmt)
+    }
+
+    // MARK: - Project Groups
+
+    public func fetchProjectGroups() throws -> [ProjectGroup] {
+        guard let db else { return [] }
+        var groups: [ProjectGroup] = []
+        var pathMap: [String: [String]] = [:]
+
+        var pStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT group_id, directory_path FROM project_group_paths ORDER BY directory_path;", -1, &pStmt, nil) == SQLITE_OK, let pStmt {
+            defer { sqlite3_finalize(pStmt) }
+            while sqlite3_step(pStmt) == SQLITE_ROW {
+                if let gid = colText(pStmt, 0), let path = colText(pStmt, 1) {
+                    pathMap[gid, default: []].append(path)
+                }
+            }
+        }
+
+        var gStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT id, display_name, created_at_epoch FROM project_groups ORDER BY display_name;", -1, &gStmt, nil) == SQLITE_OK, let gStmt {
+            defer { sqlite3_finalize(gStmt) }
+            while sqlite3_step(gStmt) == SQLITE_ROW {
+                let id = colText(gStmt, 0) ?? ""
+                groups.append(ProjectGroup(
+                    id: id,
+                    displayName: colText(gStmt, 1) ?? "",
+                    paths: pathMap[id] ?? [],
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(gStmt, 2))
+                ))
+            }
+        }
+        return groups
+    }
+
+    public func upsertProjectGroup(_ group: ProjectGroup) throws {
+        guard let db else { return }
+        try inTransaction {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO project_groups (id, display_name, created_at_epoch) VALUES (?, ?, ?);", -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+            bindText(stmt, 1, group.id)
+            bindText(stmt, 2, group.displayName)
+            sqlite3_bind_double(stmt, 3, group.createdAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+
+            var delStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM project_group_paths WHERE group_id = ?;", -1, &delStmt, nil) == SQLITE_OK, let delStmt {
+                bindText(delStmt, 1, group.id)
+                sqlite3_step(delStmt)
+                sqlite3_finalize(delStmt)
+            }
+
+            var insStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO project_group_paths (group_id, directory_path) VALUES (?, ?);", -1, &insStmt, nil) == SQLITE_OK, let insStmt {
+                for path in group.paths {
+                    sqlite3_reset(insStmt)
+                    bindText(insStmt, 1, group.id)
+                    bindText(insStmt, 2, path)
+                    sqlite3_step(insStmt)
+                }
+                sqlite3_finalize(insStmt)
+            }
+        }
+    }
+
+    public func deleteProjectGroup(id: String) throws {
+        guard let db else { return }
+        try inTransaction {
+            var pStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM project_group_paths WHERE group_id = ?;", -1, &pStmt, nil) == SQLITE_OK, let pStmt {
+                bindText(pStmt, 1, id)
+                sqlite3_step(pStmt)
+                sqlite3_finalize(pStmt)
+            }
+            var gStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM project_groups WHERE id = ?;", -1, &gStmt, nil) == SQLITE_OK, let gStmt {
+                bindText(gStmt, 1, id)
+                sqlite3_step(gStmt)
+                sqlite3_finalize(gStmt)
+            }
+        }
+    }
+
+    // MARK: - Subscriptions
+
+    public func fetchSubscriptions() throws -> [SubscriptionConfig] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT provider_id, plan_name, monthly_amount, currency, billing_day, enabled FROM subscriptions;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [SubscriptionConfig] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let pid = ProviderID(rawValue: colText(stmt, 0) ?? "") else { continue }
+            out.append(SubscriptionConfig(
+                provider: pid,
+                planName: colText(stmt, 1) ?? "",
+                monthlyAmount: sqlite3_column_double(stmt, 2),
+                currency: CurrencyCode(rawValue: colText(stmt, 3) ?? "USD") ?? .USD,
+                billingDay: Int(sqlite3_column_int(stmt, 4)),
+                enabled: sqlite3_column_int(stmt, 5) != 0
+            ))
+        }
+        return out
+    }
+
+    public func upsertSubscription(_ sub: SubscriptionConfig) throws {
+        guard let db else { return }
+        let sql = "INSERT OR REPLACE INTO subscriptions (provider_id, plan_name, monthly_amount, currency, billing_day, enabled) VALUES (?, ?, ?, ?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, sub.provider.rawValue)
+        bindText(stmt, 2, sub.planName)
+        sqlite3_bind_double(stmt, 3, sub.monthlyAmount)
+        bindText(stmt, 4, sub.currency.rawValue)
+        sqlite3_bind_int(stmt, 5, Int32(sub.billingDay))
+        sqlite3_bind_int(stmt, 6, sub.enabled ? 1 : 0)
+        sqlite3_step(stmt)
+    }
+
+    // MARK: - Alert Dedup & Reset Baselines
+
+    public func hasAlertFired(dedupKey: String) throws -> Bool {
+        guard let db else { return false }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT 1 FROM alert_dedup WHERE dedup_key = ? LIMIT 1;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, dedupKey)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
+    public func recordAlertFired(
+        dedupKey: String,
+        provider: ProviderID,
+        accountHash: String,
+        poolId: String,
+        windowId: String,
+        thresholdKind: String,
+        windowResetEpoch: Double?,
+        triggeredAt: Date
+    ) throws {
+        guard let db else { return }
+        let sql = "INSERT OR REPLACE INTO alert_dedup (dedup_key, provider_id, account_hash, pool_id, window_id, threshold_kind, window_reset_epoch, triggered_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, dedupKey)
+        bindText(stmt, 2, provider.rawValue)
+        bindText(stmt, 3, accountHash)
+        bindText(stmt, 4, poolId)
+        bindText(stmt, 5, windowId)
+        bindText(stmt, 6, thresholdKind)
+        bindOptionalDouble(stmt, 7, windowResetEpoch)
+        sqlite3_bind_double(stmt, 8, triggeredAt.timeIntervalSince1970)
+        sqlite3_step(stmt)
+    }
+
+    public func fetchResetBaseline(key: String) throws -> ResetBaselineRecord? {
+        guard let db else { return nil }
+        let sql = "SELECT baseline_key, provider_id, account_hash, pool_id, window_id, last_used_percent, last_reset_epoch, last_alert_epoch FROM reset_baselines WHERE baseline_key = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, key)
+        guard sqlite3_step(stmt) == SQLITE_ROW, let pid = ProviderID(rawValue: colText(stmt, 1) ?? "") else { return nil }
+        return ResetBaselineRecord(
+            baselineKey: colText(stmt, 0) ?? key,
+            provider: pid,
+            accountHash: colText(stmt, 2) ?? "default",
+            poolId: colText(stmt, 3) ?? "default",
+            windowId: colText(stmt, 4) ?? "default",
+            lastUsedPercent: colOptionalDouble(stmt, 5),
+            lastResetEpoch: colOptionalDouble(stmt, 6),
+            lastAlertEpoch: colOptionalDouble(stmt, 7)
+        )
+    }
+
+    public func upsertResetBaseline(_ record: ResetBaselineRecord) throws {
+        guard let db else { return }
+        let sql = "INSERT OR REPLACE INTO reset_baselines (baseline_key, provider_id, account_hash, pool_id, window_id, last_used_percent, last_reset_epoch, last_alert_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, record.baselineKey)
+        bindText(stmt, 2, record.provider.rawValue)
+        bindText(stmt, 3, record.accountHash)
+        bindText(stmt, 4, record.poolId)
+        bindText(stmt, 5, record.windowId)
+        bindOptionalDouble(stmt, 6, record.lastUsedPercent)
+        bindOptionalDouble(stmt, 7, record.lastResetEpoch)
+        bindOptionalDouble(stmt, 8, record.lastAlertEpoch)
+        sqlite3_step(stmt)
+    }
+
+    // MARK: - Clear Pulse Data & Export
+
+    public func clearAllPulseData() throws {
+        try inTransaction {
+            for table in [
+                "quota_snapshots", "provider_health", "usage_events", "file_cursors",
+                "custom_pricing_rules", "project_group_paths", "project_groups",
+                "subscriptions", "alert_dedup", "reset_baselines"
+            ] {
+                try exec("DELETE FROM \(table);")
+            }
+        }
+        try? exec("VACUUM;")
+    }
+
+    public func exportJSON(from start: Date, to end: Date) throws -> Data {
+        let events = try fetchUsageEvents(from: start, to: end)
+        let snapshots = try fetchLatestQuotaSnapshots()
+        let groups = try fetchProjectGroups()
+        let payload = ExportBundle(exportedAt: Date(), usageEvents: events, latestQuotas: snapshots, projectGroups: groups)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(payload)
+    }
+
+    public func exportCSV(from start: Date, to end: Date) throws -> Data {
+        let events = try fetchUsageEvents(from: start, to: end)
+        var lines = ["event_id,provider,account_hash,local_day,local_hour,model,project_path,input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens,total_tokens,actual_cost_usd"]
+        for ev in events {
+            let escapedPath = (ev.projectPath ?? "").replacingOccurrences(of: "\"", with: "\"\"")
+            let actualStr = ev.actualCostUSD.map { String(format: "%.6f", $0) } ?? ""
+            lines.append("\(ev.eventId),\(ev.provider.rawValue),\(ev.accountHash),\(ev.localDay),\(ev.localHour),\(ev.modelId),\"\(escapedPath)\",\(ev.inputTokens),\(ev.cachedInputTokens),\(ev.outputTokens),\(ev.reasoningOutputTokens),\(ev.totalTokens),\(actualStr)")
+        }
+        return Data(lines.joined(separator: "\n").utf8)
+    }
+
+    // MARK: - Helpers
+
+    private func bindText(_ stmt: OpaquePointer, _ idx: Int32, _ value: String) {
+        sqlite3_bind_text(stmt, idx, value, -1, sqliteTransient)
+    }
+
+    private func bindOptionalText(_ stmt: OpaquePointer, _ idx: Int32, _ value: String?) {
+        if let value {
+            sqlite3_bind_text(stmt, idx, value, -1, sqliteTransient)
+        } else {
+            sqlite3_bind_null(stmt, idx)
+        }
+    }
+
+    private func bindOptionalDouble(_ stmt: OpaquePointer, _ idx: Int32, _ value: Double?) {
+        if let value {
+            sqlite3_bind_double(stmt, idx, value)
+        } else {
+            sqlite3_bind_null(stmt, idx)
+        }
+    }
+
+    private func bindOptionalInt(_ stmt: OpaquePointer, _ idx: Int32, _ value: Int?) {
+        if let value {
+            sqlite3_bind_int64(stmt, idx, Int64(value))
+        } else {
+            sqlite3_bind_null(stmt, idx)
+        }
+    }
+
+    private func colText(_ stmt: OpaquePointer, _ idx: Int32) -> String? {
+        guard let ptr = sqlite3_column_text(stmt, idx) else { return nil }
+        return String(cString: ptr)
+    }
+
+    private func colOptionalDouble(_ stmt: OpaquePointer, _ idx: Int32) -> Double? {
+        sqlite3_column_type(stmt, idx) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, idx)
+    }
+
+    private func colOptionalInt(_ stmt: OpaquePointer, _ idx: Int32) -> Int? {
+        sqlite3_column_type(stmt, idx) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, idx))
+    }
+
+    private struct ExportBundle: Codable {
+        let exportedAt: Date
+        let usageEvents: [UsageEvent]
+        let latestQuotas: [QuotaWindowSnapshot]
+        let projectGroups: [ProjectGroup]
+    }
+
+    private static let embeddedSchemaSQL = """
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS quota_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, pool_name TEXT NOT NULL, window_id TEXT NOT NULL, window_label TEXT NOT NULL, window_minutes INTEGER, remaining_percent REAL, used_percent REAL, resets_at_epoch REAL, plan_name TEXT, credits_remaining REAL, credits_usd REAL, resets_available_count INTEGER, next_reset_expiry_epoch REAL, source_kind TEXT NOT NULL, captured_at_epoch REAL NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_quota_unique ON quota_snapshots (provider_id, account_hash, pool_id, window_id, captured_at_epoch);
+    CREATE TABLE IF NOT EXISTS provider_health (provider_id TEXT PRIMARY KEY, status TEXT NOT NULL, source_label TEXT NOT NULL, last_attempt_epoch REAL, last_success_epoch REAL, missed_refreshes INTEGER NOT NULL DEFAULT 0, retry_after_epoch REAL, error_message TEXT, diagnostics_json TEXT);
+    CREATE TABLE IF NOT EXISTS usage_events (event_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, source_kind TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT, project_path TEXT, model_id TEXT NOT NULL, timestamp_epoch REAL NOT NULL, local_day TEXT NOT NULL, local_hour INTEGER NOT NULL, input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL, reasoning_output_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL, reasoning_included_in_output INTEGER NOT NULL DEFAULT 1, actual_cost_usd REAL, is_api_billed INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS file_cursors (file_path TEXT PRIMARY KEY, provider_id TEXT NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, file_size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, has_tur INTEGER NOT NULL DEFAULT 0, last_total_in INTEGER NOT NULL DEFAULT 0, last_total_cached INTEGER NOT NULL DEFAULT 0, last_total_out INTEGER NOT NULL DEFAULT 0, last_total_reasoning INTEGER NOT NULL DEFAULT 0, last_total_all INTEGER NOT NULL DEFAULT 0, last_model TEXT, last_cwd TEXT, last_account_hash TEXT, updated_at_epoch REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS custom_pricing_rules (id TEXT PRIMARY KEY, provider_id TEXT, model_pattern TEXT NOT NULL, input_per_mtok REAL NOT NULL, output_per_mtok REAL NOT NULL, cache_read_per_mtok REAL NOT NULL, cache_write_per_mtok REAL NOT NULL DEFAULT 0, effective_date TEXT NOT NULL, source_note TEXT NOT NULL, updated_at_epoch REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS project_groups (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, created_at_epoch REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS project_group_paths (group_id TEXT NOT NULL, directory_path TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS subscriptions (provider_id TEXT PRIMARY KEY, plan_name TEXT NOT NULL, monthly_amount REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'USD', billing_day INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS alert_dedup (dedup_key TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, window_id TEXT NOT NULL, threshold_kind TEXT NOT NULL, window_reset_epoch REAL, triggered_at_epoch REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS reset_baselines (baseline_key TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, window_id TEXT NOT NULL, last_used_percent REAL, last_reset_epoch REAL, last_alert_epoch REAL);
+    """
+}
