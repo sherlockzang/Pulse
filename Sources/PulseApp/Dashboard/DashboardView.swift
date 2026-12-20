@@ -123,10 +123,18 @@ final class DashboardUIState {
 
     func openSessions() {
         sessionSearchQuery = ""
+        sessionModel = nil
         sessionCompanyFilter = nil
         selectedSessionId = nil
         activePage = .sessions
     }
+    var sessionModel: String?
+    var projectLimit = 0
+    var projectSort = "Token"
+    let trendDetail = TrendDetailState()
+    let dayDetail = DayDetailState()
+    var showTrend = false
+    var showDay = false
     var sessionSearchQuery: String = ""
     var sessionSortMode: SessionSortMode = .recent
     var sessionCompanyFilter: ModelCompany? = nil
@@ -212,12 +220,34 @@ struct DashboardView: View {
         .frame(minWidth: 1020, minHeight: 660)
         .background(PulseTheme.canvasBackground(for: colorScheme))
         .ignoresSafeArea(.container, edges: .top)
-        .onChange(of: appState.selectedRangePreset) { _, _ in ui.resetPagination() }
-        .onChange(of: appState.customStartDate) { _, _ in ui.resetPagination() }
-        .onChange(of: appState.customEndDate) { _, _ in ui.resetPagination() }
+        .onChange(of: appState.selectedRangePreset) { _, _ in
+            ui.resetPagination()
+            appState.rangeHeatmap = true
+        }
+        .onChange(of: appState.activeReport.endDate) { _, _ in
+            if appState.rangeHeatmap && appState.dayRange(ui.inspectDate) == nil {
+                ui.inspectDate = appState.heatmapAnchor
+            }
+        }
+        .onChange(of: appState.customStartDate) { _, _ in ui.resetPagination(); appState.rangeHeatmap = true }
+        .onChange(of: appState.customEndDate) { _, _ in ui.resetPagination(); appState.rangeHeatmap = true }
         .onChange(of: appState.selectedProviderFilter) { _, _ in ui.resetPagination() }
         .onChange(of: appState.projectSearchQuery) { _, _ in ui.resetPagination() }
-        .onChange(of: appState.heatmapCells) { _, cells in
+        .onChange(of: appState.selectedCompany) { _, company in
+            if company != nil { ui.sessionCompanyFilter = nil }
+            else if ui.expandedCardKey?.hasPrefix("company:") == true { ui.expandedCardKey = nil }
+            ui.resetPagination()
+        }
+        .onChange(of: appState.selectedProject?.id) { _, _ in ui.resetPagination() }
+        .sheet(isPresented: $ui.showTrend) {
+            TrendInspector(appState: appState, ui: ui, state: ui.trendDetail)
+                .onDisappear { ui.trendDetail.series = nil }
+        }
+        .sheet(isPresented: $ui.showDay) {
+            DayInspector(appState: appState, ui: ui, state: ui.dayDetail)
+                .onDisappear { ui.dayDetail.report = nil; ui.dayDetail.loading = true }
+        }
+        .onChange(of: appState.visibleDays) { _, cells in
             if let selected = ui.selectedHeatmapDay {
                 ui.selectedHeatmapDay = cells.first { $0.day == selected.day }
             }
@@ -255,8 +285,7 @@ struct DashboardView: View {
                 inspectSessions: {
                     ui.inspectingProject = nil
                     ui.openSessions()
-                    appState.projectSearchQuery = ""
-                    appState.selectedProject = proj
+                    appState.selectedProject = proj.choice
                     Task { await appState.reloadReports(refreshData: false) }
                 },
                 periodTotalTokens: appState.activeReport.cost.totalTokens,
@@ -279,7 +308,7 @@ struct DashboardView: View {
     }
 
     @ViewBuilder private var drilldownBanner: some View {
-        let parts = [appState.selectedProject?.displayName ?? "", appState.projectSearchQuery, appState.selectedBucketId ?? ""].filter { !$0.isEmpty }
+        let parts = [appState.selectedCompany?.displayName ?? "", appState.selectedProject?.displayName ?? "", appState.projectSearchQuery, appState.selectedBucketId ?? ""].filter { !$0.isEmpty }
         if !parts.isEmpty {
             HStack {
                 Label(parts.joined(separator: " · "), systemImage: "line.3.horizontal.decrease.circle").lineLimit(1)
@@ -639,7 +668,7 @@ struct DashboardView: View {
         for pid in appState.providersWithData {
             guard let state = appState.quotaStates[pid], !state.hasRefreshIssue else { continue }
             for w in state.displayWindows {
-                if let rem = w.remainingPercent, (w.resetsAt ?? .distantFuture) > now, rem <= 20 || w.isAtRisk(now: now) {
+                if let rem = w.remainingPercent, (w.resetsAt ?? .distantFuture) > now, rem <= 20 || appState.forecast(w, now: now) != nil {
                     count += 1
                 }
             }
@@ -652,39 +681,21 @@ struct DashboardView: View {
     }
 
     private var isPeriodAtLatest: Bool {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        switch appState.selectedRangePreset {
-        case .today, .days7, .days30, .days90, .hours24, .all:
-            return true
-        case .custom:
-            return cal.startOfDay(for: appState.customEndDate) >= today
-        }
+        appState.selectedRangePreset != .custom || appState.customEndDate >= PulseDateHelpers.dateRange(for: .today).end
     }
 
     private func stepPeriod(direction: Int) {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        let current = PulseDateHelpers.dateRange(
-            for: appState.selectedRangePreset,
-            customStart: appState.customStartDate,
-            customEnd: appState.customEndDate
-        )
-        let spanDays = max(1, cal.dateComponents([.day], from: current.start, to: current.end).day ?? 1)
-        let currentEndInclusive = cal.date(byAdding: .day, value: -1, to: current.end) ?? today
-        var newStart = cal.date(byAdding: .day, value: direction * spanDays, to: current.start) ?? current.start
-        var newEnd = cal.date(byAdding: .day, value: direction * spanDays, to: currentEndInclusive) ?? currentEndInclusive
-        if newEnd > today {
-            let overflow = cal.dateComponents([.day], from: today, to: newEnd).day ?? 0
-            newEnd = today
-            newStart = cal.date(byAdding: .day, value: -overflow, to: newStart) ?? newStart
+        let current = appState.reportRange
+        let limit = PulseDateHelpers.dateRange(for: .today).end
+        let fullDays = cal.startOfDay(for: current.start) == current.start && cal.startOfDay(for: current.end) == current.end
+        let days = cal.dateComponents([.day], from: current.start, to: current.end).day ?? 1
+        func shift(_ d: Date, _ n: Int) -> Date {
+            if fullDays, let moved = cal.date(byAdding: .day, value: n * days, to: d) { return moved }
+            return d.addingTimeInterval(Double(n) * current.end.timeIntervalSince(current.start))
         }
-        if newStart > newEnd { newStart = newEnd }
-        appState.customStartDate = newStart
-        appState.customEndDate = newEnd
-        appState.selectedRangePreset = .custom
-        appState.selectedBucketId = nil
-        Task { await appState.reloadReports(refreshData: false) }
+        let end = min(limit, shift(current.end, direction))
+        appState.selectInterval(DateInterval(start: shift(end, -1), end: end))
     }
 
     // MARK: - Page 1: 总览 (Pixel-Aligned Apple-Grade Bento Canvas)
@@ -727,13 +738,13 @@ struct DashboardView: View {
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 14) {
-                Text(PulseDateHelpers.formatCompactTokens(cost.totalTokens, unitStyle: unit))
-                    .font(.system(size: unit == .full ? 31 : 46, weight: .bold, design: .rounded))
+                Text(report.eventCount == 0 ? "暂无记录" : PulseDateHelpers.formatCompactTokens(cost.totalTokens, unitStyle: unit))
+                    .font(.system(size: report.eventCount == 0 ? 25 : unit == .full ? 31 : 46, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.54)
-                    .help("\(cost.totalTokens.formatted()) Token")
+                    .help(report.eventCount == 0 ? "当前范围没有可用的本地记录" : "\(cost.totalTokens.formatted()) Token")
 
                 Button {
                     ui.costSheetGroupMode = ui.heroGroupMode
@@ -867,7 +878,7 @@ struct DashboardView: View {
     }
 
     private var callSummary: some View {
-                Text("\(appState.activeReport.eventCount) 次调用 · \(appState.activeReport.models.count) 个模型")
+                Text(appState.activeReport.eventCount == 0 ? "请调整日期或筛选条件" : "\(appState.activeReport.eventCount) 次调用 · \(appState.activeReport.models.count) 个模型")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -875,12 +886,12 @@ struct DashboardView: View {
     private func usageMetric(_ title: String, _ tokens: Int64) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(PulseDateHelpers.formatCompactTokens(tokens, unitStyle: appState.preferences.tokenUnitStyle))
+            Text(appState.activeReport.eventCount == 0 ? "—" : PulseDateHelpers.formatCompactTokens(tokens, unitStyle: appState.preferences.tokenUnitStyle))
                 .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help("\(title) · \(tokens.formatted()) Token")
+        .help(appState.activeReport.eventCount == 0 ? "暂无记录" : "\(title) · \(tokens.formatted()) Token")
     }
 
     private var lifetimeOverviewCard: some View {
@@ -970,6 +981,13 @@ struct DashboardView: View {
         .padding(.vertical, 8)
     }
 
+    private func modelEstimate(_ models: [ModelSummary], amount: Double) -> String {
+        guard models.contains(where: { $0.isPriced }) else { return "未定价" }
+        let currency = appState.preferences.currency
+        return (models.contains(where: { !$0.isPriced }) ? "≥" : "") +
+            PulseDateHelpers.formatCurrency(amount, currency: currency, rateFromUSD: appState.exchangeRates[currency])
+    }
+
     private var distributionCardsSection: some View {
         let baseReport = appState.unfilteredRangeReport.models.isEmpty ? appState.activeReport : appState.unfilteredRangeReport
         let toolShares = baseReport.providerShares
@@ -984,10 +1002,23 @@ struct DashboardView: View {
             HStack(spacing: 10) {
                 Text("用量分布")
                     .font(.subheadline.weight(.semibold))
-                Text(ui.heroGroupMode == .byTool ? "选择工具以筛选本期用量" : "选择公司查看跨工具明细")
+                Text("同一时段与项目 · 点击工具或公司组合筛选")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button("重置筛选") {
+                    ui.expandedCardKey = nil
+                    ui.projectLimit = 0
+                    ui.projectSort = "Token"
+                    ui.sessionModel = nil
+                    ui.sessionSearchQuery = ""
+                    ui.sessionCompanyFilter = nil
+                    appState.clearDrilldown()
+                    appState.rangeHeatmap = true
+                    appState.selectedProviderFilter = nil
+                    appState.selectedRangePreset = .days30
+                    Task { await appState.reloadReports(refreshData: false) }
+                }.buttonStyle(.link).font(.caption)
                 Picker("分组维度", selection: $ui.heroGroupMode) {
                     ForEach(HeroGroupMode.allCases) { m in
                         Text(m.rawValue).tag(m)
@@ -999,10 +1030,6 @@ struct DashboardView: View {
                 .onChange(of: ui.heroGroupMode) { _, _ in
                     ui.expandedCardKey = nil
                     ui.showAllDrawerModels = false
-                    if appState.selectedProviderFilter != nil {
-                        appState.selectedProviderFilter = nil
-                        Task { await appState.reloadReports(refreshData: false) }
-                    }
                 }
             }
             .padding(.horizontal, 2)
@@ -1012,7 +1039,7 @@ struct DashboardView: View {
                 spacing: 12
             ) {
                 let allExpanded = ui.expandedCardKey == "all"
-                let allSelected = (ui.heroGroupMode == .byTool ? appState.selectedProviderFilter == nil : allExpanded)
+                let allSelected = appState.selectedProviderFilter == nil && appState.selectedCompany == nil
                 shareCard(
                     cardID: "all",
                     isSelected: allSelected || allExpanded,
@@ -1028,7 +1055,8 @@ struct DashboardView: View {
                 ) {
                     ui.showAllDrawerModels = false
                     ui.expandedCardKey = allExpanded ? nil : "all"
-                    if appState.selectedProviderFilter != nil {
+                    if appState.selectedProviderFilter != nil || appState.selectedCompany != nil {
+                        appState.selectedCompany = nil
                         appState.selectedProviderFilter = nil
                         appState.selectedBucketId = nil
                         Task { await appState.reloadReports(refreshData: false) }
@@ -1048,7 +1076,7 @@ struct DashboardView: View {
                             percent: item.share * 100.0,
                             subtitle: "\(modelCount) 个模型",
                             trailingBadge: primaryQuotaBadge(for: item.provider),
-                            trailingCaption: PulseDateHelpers.formatCurrency(item.estimatedUSD, currency: cur, rateFromUSD: rate),
+                            trailingCaption: modelEstimate(baseReport.models.filter { $0.provider == item.provider }, amount: item.estimatedUSD),
                             provider: item.provider,
                             company: nil,
                             isExpanded: isExp
@@ -1071,19 +1099,21 @@ struct DashboardView: View {
                         let isExp = ui.expandedCardKey == key
                         shareCard(
                             cardID: key,
-                            isSelected: isExp,
+                            isSelected: isExp || appState.selectedCompany == item.company,
                             tint: PulseTheme.companyColor(item.company),
                             title: item.company.displayName,
                             percent: item.share * 100.0,
                             subtitle: "\(item.models.count) 个模型",
                             trailingBadge: item.hasUnpricedModels ? ("含未定价", PulseTheme.warmAmber) : nil,
-                            trailingCaption: PulseDateHelpers.formatCurrency(item.estimatedUSD, currency: cur, rateFromUSD: rate),
+                            trailingCaption: modelEstimate(item.models, amount: item.estimatedUSD),
                             provider: nil,
                             company: item.company,
                             isExpanded: isExp
                         ) {
                             ui.showAllDrawerModels = false
                             ui.expandedCardKey = isExp ? nil : key
+                            appState.selectedCompany = isExp ? nil : item.company
+                            Task { await appState.reloadReports(refreshData: false) }
                         }
                     }
                 }
@@ -1204,11 +1234,18 @@ struct DashboardView: View {
         return ("余 \(PulseDateHelpers.percentNumber(rem))%", color)
     }
 
+    private var zoomButton: some View {
+        Button { ui.showTrend = true } label: {
+            Label("放大分析", systemImage: "arrow.up.left.and.arrow.down.right")
+        }.controlSize(.small)
+    }
+
     private var overviewTrendCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("使用趋势").font(.subheadline.weight(.semibold))
                 Spacer()
+                zoomButton
                 Button("完整时段  →") { ui.activePage = .activity }.buttonStyle(.link).font(.caption)
             }
             UsageTrend(appState: appState, ui: ui, report: appState.activeReport, compact: true)
@@ -1220,19 +1257,20 @@ struct DashboardView: View {
     private var compactHeatmapCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("近 15 周热力图").font(.subheadline.weight(.semibold))
+                Text("15 周热力图").font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(localUTCOffsetString).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                HeatmapScope(appState: appState)
             }
-            PulseCalendarGrid(cells: appState.heatmapCells, selectedDay: $ui.selectedHeatmapDay,
-                              unitStyle: appState.preferences.tokenUnitStyle, weeks: 15) { date in
+            PulseCalendarGrid(cells: appState.visibleDays, selectedDay: $ui.selectedHeatmapDay,
+                              unitStyle: appState.preferences.tokenUnitStyle, weeks: 15, anchor: appState.heatmapAnchor) { date in
                 ui.inspectDate = date
+                ui.showDay = true
             }
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 if let day = ui.selectedHeatmapDay {
                     Text(day.day).monospacedDigit()
-                    Text(PulseDateHelpers.formatCompactTokens(day.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
+                    Text(day.eventCount == 0 ? "无记录" : PulseDateHelpers.formatCompactTokens(day.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
                         .foregroundStyle(.secondary).monospacedDigit()
                     Spacer()
                     Button("按小时查看  →") { ui.inspectDate = day.date; ui.activePage = .activity }.buttonStyle(.link)
@@ -1272,7 +1310,7 @@ struct DashboardView: View {
                 Spacer()
 
                 if ui.lowerTab == .daily {
-                    Text("点击任意行回溯当日 24h")
+                    Text("点击任意行查看时段详情")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -1325,10 +1363,11 @@ struct DashboardView: View {
                     let frac = min(1.0, max(0.02, Double(b.totalTokens) / Double(maxTok)))
                     Button {
                         ui.inspectDate = b.startDate
-                        ui.activePage = .activity
+                        appState.rangeHeatmap = true
+                        ui.showDay = true
                     } label: {
                         HStack(spacing: 8) {
-                            Text(b.id)
+                            Text(String(b.id.prefix(16))).help(intervalLabel(max(b.startDate, appState.activeReport.startDate), min(appState.activeReport.endDate, (b.isHourly ? TrendScale.hour : .day).interval(for: b.startDate).end)))
                                 .font(.caption.monospaced())
                                 .frame(width: 120, alignment: .leading)
                             VStack(alignment: .trailing, spacing: 2.5) {
@@ -1555,6 +1594,16 @@ struct DashboardView: View {
     }
 
     private var projectsBreakdownSection: some View {
+        let ranked = appState.activeReport.projects.sorted { a, b in
+            switch ui.projectSort {
+            case "API 估价": return a.estimatedAPIEquivalentUSD > b.estimatedAPIEquivalentUSD
+            case "会话数": return a.sessionCount > b.sessionCount
+            case "活跃天数": return a.activeDays > b.activeDays
+            case "名称": return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
+            default: return a.totalTokens > b.totalTokens
+            }
+        }
+        let projects = ui.projectLimit == 0 ? ranked : Array(ranked.prefix(ui.projectLimit))
         let unit = appState.preferences.tokenUnitStyle
         let cur = appState.preferences.currency
         let rate = appState.exchangeRates[cur]
@@ -1575,6 +1624,13 @@ struct DashboardView: View {
 
                 Spacer()
 
+                Picker("显示", selection: $ui.projectLimit) {
+                    Text("全部 \(ranked.count) 项").tag(0)
+                    ForEach([3, 5, 10, 20], id: \.self) { n in Text("前 \(n) 名").tag(n) }
+                }.labelsHidden().frame(width: 105).onChange(of: ui.projectLimit) { ui.projectPage = 0 }
+                Picker("排序", selection: $ui.projectSort) {
+                    ForEach(["Token", "API 估价", "会话数", "活跃天数", "名称"], id: \.self) { Text($0) }
+                }.frame(width: 152).onChange(of: ui.projectSort) { ui.projectPage = 0 }
                 Button {
                     ui.editingGroup = nil
                     ui.groupEditorState = GroupEditorState(existing: nil)
@@ -1595,7 +1651,7 @@ struct DashboardView: View {
                     Text("项目").frame(maxWidth: .infinity, alignment: .leading)
                     Text("总计").frame(width: 82, alignment: .trailing)
                     Text("API").frame(width: 82, alignment: .trailing).help("按模型单价估算的 API 费用")
-                    Text("缓存命中").frame(width: 72, alignment: .trailing)
+                    Text(ui.projectSort == "活跃天数" ? "活跃天数" : "缓存命中").frame(width: 72, alignment: .trailing)
                     Text("会话").frame(width: 56, alignment: .trailing)
                 }
                 .font(.caption.weight(.semibold))
@@ -1603,72 +1659,82 @@ struct DashboardView: View {
                 .padding(.horizontal, 8)
                 PulseHairline(horizontalInset: 8)
 
-                detailPager(appState.activeReport.projects.count, page: $ui.projectPage)
-                ForEach(detailSlice(appState.activeReport.projects, page: ui.projectPage)) { p in
+                detailPager(projects.count, page: $ui.projectPage)
+                ForEach(detailSlice(projects, page: ui.projectPage)) { p in
                     let hoverKey = "proj:\(p.id)"
                     let isHovered = ui.hoveredRowID == hoverKey
-                    let matchingGroup = appState.projectGroups.first { $0.id == p.id || $0.displayName == p.displayName }
+                    let matchingGroup = appState.projectGroups.first { "group:\($0.id)" == p.id }
 
-                    Button {
-                        ui.inspectingProject = p
-                    } label: {
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(p.displayName)
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    if matchingGroup != nil {
-                                        Text("项目组")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(Color.accentColor)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    HStack(spacing: 4) {
+                        Button {
+                            ui.inspectingProject = p
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(p.displayName)
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                        if matchingGroup != nil {
+                                            Text("项目组")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(Color.accentColor)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                        }
+                                    }
+                                    if let first = p.paths.first {
+                                        Text(first)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
                                     }
                                 }
-                                if let first = p.paths.first {
-                                    Text(first)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(PulseDateHelpers.formatCompactTokens(p.totalTokens, unitStyle: unit))
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .frame(width: 82, alignment: .trailing)
+                                Text(p.costLabel(currency: cur, rate: rate))
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 82, alignment: .trailing)
+                                let denom = p.freshInputTokens + p.cachedInputTokens + p.cacheWriteTokens
+                                let hitRate = denom > 0 ? Double(p.cachedInputTokens) / Double(denom) : 0
+                                Text(ui.projectSort == "活跃天数" ? "\(p.activeDays) 天" : (denom > 0 ? String(format: "%.0f%%", hitRate * 100) : "—"))
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 72, alignment: .trailing)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(PulseDateHelpers.formatCompactTokens(p.totalTokens, unitStyle: unit))
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .frame(width: 82, alignment: .trailing)
-                            Text(PulseDateHelpers.formatCurrency(p.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate))
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 82, alignment: .trailing)
-                            let denom = p.freshInputTokens + p.cachedInputTokens + p.cacheWriteTokens
-                            let hitRate = denom > 0 ? Double(p.cachedInputTokens) / Double(denom) : 0
-                            Text(String(format: "%.0f%%", hitRate * 100))
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 72, alignment: .trailing)
-                            Text("\(p.sessionCount)")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 56, alignment: .trailing)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 8)
-                        .background(isHovered ? PulseTheme.hoverFill(for: colorScheme) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        Button("\(p.sessionCount) ↗") {
+                            ui.openSessions()
+                            appState.selectedProject = p.choice
+                            Task { await appState.reloadReports(refreshData: false) }
+                        }
+                        .font(.caption.monospacedDigit()).buttonStyle(.link)
+                        .frame(width: 60, alignment: .trailing)
+                        .help("查看该项目在当前时段的会话")
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .background(isHovered ? PulseTheme.hoverFill(for: colorScheme) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                     .onHover { hovering in
                         if hovering { ui.hoveredRowID = hoverKey }
                         else if ui.hoveredRowID == hoverKey { ui.hoveredRowID = nil }
                     }
                     .contextMenu {
+                        Button("筛选项目会话") {
+                            ui.openSessions()
+                            appState.selectedProject = p.choice
+                            Task { await appState.reloadReports(refreshData: false) }
+                        }
                         Button("查看项目详情") { ui.inspectingProject = p }
                         if let first = p.paths.first {
                             Button("在访达中显示") {
@@ -1897,6 +1963,8 @@ struct DashboardView: View {
                     Button("设置数据源") { appState.settingsDestination = .sources; openSettings() }
                         .controlSize(.small)
                 }
+            } else if pid == .customCredits {
+                GatewayRows(windows: windows, compact: false)
             } else {
                 ForEach(Array(windows.quotaRows.enumerated()), id: \.offset) { _, row in
                     if row.count == 2 {
@@ -1940,11 +2008,11 @@ struct DashboardView: View {
         let currency = appState.preferences.currency
         let price = today?.estimateText(currency: currency, rate: appState.exchangeRates[currency]) ?? "—"
         return HStack(spacing: 10) {
-            borderlessStat(value: PulseDateHelpers.formatCompactTokens(today?.totalTokens ?? 0, unitStyle: unit), label: "今日 Token")
+            borderlessStat(value: today.map { PulseDateHelpers.formatCompactTokens($0.totalTokens, unitStyle: unit) } ?? "—", label: "今日 Token")
             Divider().opacity(0.4).frame(height: 30)
             borderlessStat(value: price, label: "今日 API")
             Divider().opacity(0.4).frame(height: 30)
-            borderlessStat(value: PulseDateHelpers.formatCompactTokens(recent?.tokens ?? 0, unitStyle: unit), label: "近 30 天 · \(recent?.sessions ?? 0) 个会话")
+            borderlessStat(value: recent.map { PulseDateHelpers.formatCompactTokens($0.tokens, unitStyle: unit) } ?? "—", label: recent.map { "近 30 天 · \($0.sessions) 个会话" } ?? "近 30 天无记录")
         }
     }
 
@@ -1973,7 +2041,12 @@ struct DashboardView: View {
     }
 
     private func quotaWindowTile(_ w: QuotaWindowSnapshot) -> some View {
-        let now = Date()
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            quotaContent(w, now: context.date)
+        }
+    }
+
+    private func quotaContent(_ w: QuotaWindowSnapshot, now: Date) -> some View {
         let remainingMode = appState.preferences.valueMode == .remaining
         let period = w.windowMinutes == 300 ? "5 小时" : (w.windowMinutes == 10_080 ? "周额度" : w.windowLabel)
         let title = w.poolId == "codex" && w.provider == .codex ? period : "\(w.displayPoolName) · \(period)"
@@ -1981,7 +2054,7 @@ struct DashboardView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85).help(title)
                 if let rem = w.remainingPercent {
-                    let badge = PulseTheme.quotaStatusBadge(remainingPercent: rem, isAtRisk: w.isAtRisk(now: now))
+                    let badge = PulseTheme.quotaStatusBadge(remainingPercent: rem, isAtRisk: appState.forecast(w, now: now) != nil)
                     Text(badge.text)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(badge.color)
@@ -2023,8 +2096,8 @@ struct DashboardView: View {
                     Label("暂无重置时间", systemImage: "clock")
                 }
                 Spacer(minLength: 0)
-                if let exhaust = w.projectedExhaustion(), let reset = w.resetsAt, exhaust < reset {
-                    Label("预计 \(CompactCountdown.text(until: exhaust, from: now) ?? "很快") 用完", systemImage: "hourglass")
+                if let exhaust = appState.forecast(w, now: now), let reset = w.resetsAt, exhaust < reset {
+                    Label("估算 \(CompactCountdown.text(until: exhaust, from: now) ?? "很快") 用完", systemImage: "hourglass")
                         .foregroundStyle(PulseTheme.warmAmber)
                 } else if w.usedPercent == nil {
                     Text(PulseTheme.localizedQuotaSource(w.sourceKind))
@@ -2032,6 +2105,16 @@ struct DashboardView: View {
             }
             .lineLimit(1).minimumScaleFactor(0.85)
             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if let used = w.usedPercent, used > 0, used < 100, w.resetsAt != nil {
+                if let pace = appState.pace(w, now: now) {
+                    Text("近 \(Int(pace.span / 60)) 分钟 · \(pace.samples) 个样本 · \(pace.pointsPerHour.formatted(.number.precision(.fractionLength(1)))) 百分点/小时")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        .help("同一账号、额度池与周期，按首末采样之差估算。仅显示早于重置的预计用尽时间。")
+                } else {
+                    Text("暂无估算 · 需联网、近期有效样本和持续消耗")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.vertical, 11).padding(.horizontal, 13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2046,7 +2129,9 @@ struct DashboardView: View {
         let cur = appState.preferences.currency
         let rate = appState.exchangeRates[cur]
         let filtered = filteredSessions
-        let companies = appState.unfilteredRangeReport.companyShares().map(\.company)
+        let selectedCompany = appState.selectedCompany ?? ui.sessionCompanyFilter
+        var companies = appState.unfilteredRangeReport.companyShares().map(\.company)
+        if let selectedCompany, !companies.contains(selectedCompany) { companies.insert(selectedCompany, at: 0) }
         let activeSession = filtered.first(where: { $0.id == ui.selectedSessionId }) ?? filtered.first
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -2068,6 +2153,7 @@ struct DashboardView: View {
                     .frame(width: 240)
                 }
 
+                SessionFilters(appState: appState, ui: ui, count: filtered.count)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         providerFilterChip(title: "全部工具", active: appState.selectedProviderFilter == nil, provider: nil) {
@@ -2083,12 +2169,20 @@ struct DashboardView: View {
 
                         if !companies.isEmpty {
                             Divider().frame(height: 16).padding(.horizontal, 4)
-                            filterChip(title: "全部公司", active: ui.sessionCompanyFilter == nil, company: nil) {
+                            filterChip(title: "全部公司", active: selectedCompany == nil, company: nil) {
                                 ui.sessionCompanyFilter = nil
+                                if appState.selectedCompany != nil {
+                                    appState.selectedCompany = nil
+                                    Task { await appState.reloadReports(refreshData: false) }
+                                }
                             }
                             ForEach(companies) { c in
-                                filterChip(title: c.displayName, active: ui.sessionCompanyFilter == c, company: c) {
-                                    ui.sessionCompanyFilter = (ui.sessionCompanyFilter == c) ? nil : c
+                                filterChip(title: c.displayName, active: selectedCompany == c, company: c) {
+                                    ui.sessionCompanyFilter = selectedCompany == c ? nil : c
+                                    if appState.selectedCompany != nil {
+                                        appState.selectedCompany = nil
+                                        Task { await appState.reloadReports(refreshData: false) }
+                                    }
                                 }
                             }
                         }
@@ -2223,20 +2317,8 @@ struct DashboardView: View {
     }
 
     private var filteredSessions: [SessionSummary] {
-        let q = ui.sessionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = appState.activeReport.sessions.filter { s in
-            if let cf = ui.sessionCompanyFilter {
-                if ModelCompany.resolve(modelId: s.primaryModel, fallbackProvider: s.provider) != cf && !s.modelsUsed.contains(where: { ModelCompany.resolve(modelId: $0.modelId, fallbackProvider: s.provider) == cf }) {
-                    return false
-                }
-            }
-            guard !q.isEmpty else { return true }
-            return s.projectDisplayName.lowercased().contains(q)
-                || (s.projectPath?.lowercased().contains(q) ?? false)
-                || s.primaryModel.lowercased().contains(q)
-                || s.modelsUsed.contains { $0.modelId.lowercased().contains(q) }
-                || s.provider.displayName.lowercased().contains(q)
-                || s.sessionId.lowercased().contains(q)
+        let base = appState.activeReport.sessions.filter {
+            $0.matches(model: ui.sessionModel, company: appState.selectedCompany ?? ui.sessionCompanyFilter, query: ui.sessionSearchQuery)
         }
         return base.sorted { a, b in
             switch ui.sessionSortMode {
@@ -2254,6 +2336,7 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("按模型查看趋势").font(.headline)
+                    zoomButton
                     Spacer()
                     Text(formattedRangeSubtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -2570,10 +2653,7 @@ struct DashboardView: View {
             Divider().frame(height: 16).padding(.horizontal, 3)
 
             Button {
-                let range = PulseDateHelpers.dateRange(for: appState.selectedRangePreset,
-                    customStart: appState.customStartDate, customEnd: appState.customEndDate)
-                ui.draftStart = appState.selectedRangePreset == .all ? appState.heatmapCells.first(where: { $0.totalTokens > 0 })?.date ?? Date() : range.start
-                ui.draftEnd = min(Date(), range.end.addingTimeInterval(-1))
+                ui.prepareRange(appState)
                 ui.showCustomRangePopover.toggle()
             } label: {
                 HStack(spacing: 4) {
@@ -2620,64 +2700,8 @@ struct DashboardView: View {
 
     private var customRangePopoverContent: some View {
         let now = Date()
-        let range = PulseDateHelpers.dateRange(
-            for: .custom,
-            customStart: ui.draftStart,
-            customEnd: ui.draftEnd
-        )
-        let days = max(1, Calendar.current.dateComponents([.day], from: range.start, to: range.end).day ?? 1)
-
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("自定义时间范围")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("共 \(days) 天 · \(range.isHourly ? "按小时" : "按天")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
-            }
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("开始日期").font(.caption2).foregroundStyle(.secondary)
-                    DatePicker("开始日期", selection: $ui.draftStart, in: ...now, displayedComponents: .date)
-                        .labelsHidden()
-                        .datePickerStyle(.compact)
-                        .onChange(of: ui.draftStart) { _, newStart in
-                            if newStart > ui.draftEnd {
-                                ui.draftEnd = newStart
-                            }
-                        }
-                }
-
-                Text("至")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 14)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("结束日期").font(.caption2).foregroundStyle(.secondary)
-                    DatePicker("结束日期", selection: $ui.draftEnd, in: ...now, displayedComponents: .date)
-                        .labelsHidden()
-                        .datePickerStyle(.compact)
-                        .onChange(of: ui.draftEnd) { _, newEnd in
-                            if newEnd < ui.draftStart {
-                                ui.draftStart = newEnd
-                            }
-                        }
-                }
-            }
-
-            HStack {
-                Spacer()
-                Button("取消") { ui.showCustomRangePopover = false }.keyboardShortcut(.cancelAction)
-                Button("应用") { applyCustomRange(start: ui.draftStart, end: ui.draftEnd) }
-                    .keyboardShortcut(.defaultAction)
-            }
+            RangeEditor(appState: appState, ui: ui) { ui.showCustomRangePopover = false }
             PulseHairline()
 
             VStack(alignment: .leading, spacing: 6) {
@@ -2733,7 +2757,7 @@ struct DashboardView: View {
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 390)
     }
 
     private func quickRangeChip(_ title: String, action: @escaping () -> Void) -> some View {
@@ -2782,12 +2806,13 @@ struct DashboardView: View {
     }
 
     private var shortDateRangePillTitle: String {
+        if appState.selectedRangePreset == .custom { return "自定义时段" }
         if appState.selectedRangePreset == .all { return "全部记录" }
         if appState.selectedRangePreset == .hours24 { return "过去 24 小时" }
         let range = PulseDateHelpers.dateRange(
             for: appState.selectedRangePreset,
             customStart: appState.customStartDate,
-            customEnd: appState.customEndDate
+            customEnd: appState.customEndDate, exclusiveEnd: true
         )
         let df = DateFormatter()
         df.dateFormat = Calendar.current.isDate(range.start, equalTo: range.end.addingTimeInterval(-1), toGranularity: .year) ? "M月d日" : "yy/M/d"
@@ -2799,12 +2824,13 @@ struct DashboardView: View {
     }
 
     private var formattedRangeSubtitle: String {
+        if appState.selectedRangePreset == .custom { return intervalLabel(appState.reportRange.start, appState.reportRange.end) }
         if appState.selectedRangePreset == .all { return appState.lifetimeStats.firstUsedDay.map { "自 \($0) 起" } ?? "全部记录" }
         if appState.selectedRangePreset == .hours24 { return "过去 24 小时" }
         let range = PulseDateHelpers.dateRange(
             for: appState.selectedRangePreset,
             customStart: appState.customStartDate,
-            customEnd: appState.customEndDate
+            customEnd: appState.customEndDate, exclusiveEnd: true
         )
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd"
@@ -2815,7 +2841,7 @@ struct DashboardView: View {
 
     private func applyCustomRange(start: Date, end: Date) {
         appState.customStartDate = start
-        appState.customEndDate = end
+        appState.customEndDate = Calendar.current.dateInterval(of: .day, for: end)?.end ?? end
         appState.selectedRangePreset = .custom
         appState.selectedBucketId = nil
         ui.showCustomRangePopover = false
@@ -2893,7 +2919,7 @@ private struct ProjectDetailSheet: View {
                 stat("总 Token", PulseDateHelpers.formatCompactTokens(project.totalTokens, unitStyle: unitStyle))
                 stat("周期占比", String(format: "%.1f%%", periodTotalTokens > 0 ? (Double(project.totalTokens) / Double(periodTotalTokens) * 100) : 0))
                 stat("会话 / 活跃天", "\(project.sessionCount) / \(project.activeDays)")
-                stat("API", PulseDateHelpers.formatCurrency(project.estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: exchangeRate))
+                stat("API", project.costLabel(currency: currency, rate: exchangeRate))
             }
 
             VStack(alignment: .leading, spacing: 6) {

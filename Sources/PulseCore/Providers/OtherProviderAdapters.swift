@@ -367,13 +367,23 @@ public struct CustomCreditsGatewayConfig: Sendable {
     public let dailyLimit: Double?
     public let weeklyLimit: Double?
     public let monthlyLimit: Double?
+    public let deriveLimits: Bool
+    public let weekStart: Int
+    public let monthStart: Int
+    public let timeZone: TimeZone
 
-    public init(baseURL: String, displayName: String = "自定义积分网关", dailyLimit: Double? = nil, weeklyLimit: Double? = nil, monthlyLimit: Double? = nil) {
+    public init(baseURL: String, displayName: String = "自定义积分网关", dailyLimit: Double? = nil, weeklyLimit: Double? = nil, monthlyLimit: Double? = nil,
+                deriveLimits: Bool = false, weekStart: Int = 2, monthStart: Int = 1,
+                timeZone: TimeZone = TimeZone(secondsFromGMT: 28800)!) {
         self.baseURL = baseURL
         self.displayName = displayName
         self.dailyLimit = dailyLimit
         self.weeklyLimit = weeklyLimit
         self.monthlyLimit = monthlyLimit
+        self.deriveLimits = deriveLimits
+        self.weekStart = (1...7).contains(weekStart) ? weekStart : 2
+        self.monthStart = (1...28).contains(monthStart) ? monthStart : 1
+        self.timeZone = timeZone
     }
 }
 
@@ -403,34 +413,34 @@ public struct CustomCreditsProviderAdapter: ProviderAdapter {
               let url = URL(string: "\(base)/v1/usage/by-model?window=today") else {
             return ProviderFetchResult(provider: .customCredits, status: .disconnected, sourceLabel: cfg.displayName, errorMessage: "请在 设置 → 数据源 配置网关地址与 API Key")
         }
+        let headers = ["Authorization": "Bearer \(apiKey)", "Accept": "application/json"]
+        let label = cfg.displayName + " · " + cfg.timeZone.identifier
+        guard [cfg.dailyLimit, cfg.weeklyLimit, cfg.monthlyLimit].compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+            return ProviderFetchResult(provider: .customCredits, status: .disconnected, sourceLabel: label, errorMessage: "预算须为非负数字或留空")
+        }
         do {
-            let resp = try await http.send(PulseHTTPRequest(method: "GET", url: url, headers: ["Authorization": "Bearer \(apiKey)", "Accept": "application/json"]))
-            guard (200..<300).contains(resp.statusCode),
-                  let root = (try? JSONSerialization.jsonObject(with: resp.body)) as? [String: Any] else {
-                return ProviderFetchResult(provider: .customCredits, status: .stale, sourceLabel: cfg.displayName, errorMessage: "HTTP \(resp.statusCode)")
+            let resp = try await http.send(PulseHTTPRequest(url: url, headers: headers))
+            guard (200..<300).contains(resp.statusCode) else {
+                return ProviderFetchResult(provider: .customCredits, status: .stale, sourceLabel: label, errorMessage: "网关连接失败 · HTTP \(resp.statusCode)")
             }
-            let used = (root["total_credit"] as? NSNumber)?.doubleValue ?? (root["totalCredit"] as? NSNumber)?.doubleValue ?? 0
-            let limit = cfg.dailyLimit ?? (root["limit"] as? NSNumber)?.doubleValue
-            let usedPct = limit.flatMap { $0 > 0 ? min(max((used / $0) * 100.0, 0), 100) : nil }
-            let win = QuotaWindowSnapshot(
-                provider: .customCredits,
-                accountHash: PulseCrypto.anonymousHash(apiKey),
-                poolId: "gateway",
-                poolName: cfg.displayName,
-                windowId: "session",
-                windowLabel: "今日积分",
-                usedPercent: usedPct,
-                creditsRemaining: limit.map { max(0, $0 - used) },
-                sourceKind: "custom_credits_gateway",
-                capturedAt: now,
-                billingKind: limit != nil ? "bounded_spend" : "unbounded_spend",
-                billingUsed: used,
-                billingLimit: limit,
-                billingCurrency: "USD"
-            )
-            return ProviderFetchResult(provider: .customCredits, status: .normal, sourceLabel: cfg.displayName, windows: [win])
+            guard let root = try? JSONSerialization.jsonObject(with: resp.body) as? [String: Any],
+                  root["mock"] as? Bool != true,
+                  root["window"] == nil || root["window"] as? String == "today" else {
+                return ProviderFetchResult(provider: .customCredits, status: .stale, sourceLabel: label, errorMessage: "无法确认网关返回的今日用量")
+            }
+            let today = GatewayBudget.today(root)
+            var history: [String: Double] = [:]
+            if cfg.weeklyLimit != nil || cfg.monthlyLimit != nil || (cfg.deriveLimits && cfg.dailyLimit != nil),
+               let historyURL = URL(string: "\(base)/v1/usage/daily-credit?days=31"),
+               let response = try? await http.send(PulseHTTPRequest(url: historyURL, headers: headers)),
+               (200..<300).contains(response.statusCode) {
+                history = GatewayBudget.history(response.body)
+            }
+            let windows = GatewayBudget.windows(config: cfg, now: now, account: PulseCrypto.anonymousHash(base + "|" + apiKey),
+                today: today, reportedLimit: GatewayBudget.amount(root["limit"]), history: history)
+            return ProviderFetchResult(provider: .customCredits, status: .normal, sourceLabel: label, windows: windows)
         } catch {
-            return ProviderFetchResult(provider: .customCredits, status: .stale, sourceLabel: cfg.displayName, errorMessage: error.localizedDescription)
+            return ProviderFetchResult(provider: .customCredits, status: .stale, sourceLabel: label, errorMessage: "网关连接失败 · " + error.localizedDescription)
         }
     }
 }

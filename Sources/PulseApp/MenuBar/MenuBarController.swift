@@ -576,7 +576,7 @@ final class MenuBarController: NSObject {
                         valueText: "\(PulseDateHelpers.percentNumber(pct))",
                         suffix: "%",
                         isStale: isStale,
-                        isAtRisk: !isStale && w.isAtRisk(now: now)
+                        isAtRisk: !isStale && appState.forecast(w, now: now) != nil
                     ))
                 }
             }
@@ -661,7 +661,7 @@ final class MenuBarController: NSObject {
                 valueText: "\(PulseDateHelpers.percentNumber(pct))",
                 suffix: "%",
                 isStale: isStale,
-                isAtRisk: !isStale && w.isAtRisk(now: now)
+                isAtRisk: !isStale && appState.forecast(w, now: now) != nil
             )
         }
     }
@@ -690,7 +690,7 @@ final class MenuBarController: NSObject {
                 }
             } else if let w = appState.primaryWindow(for: pid),
                let pct = (appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
-                let risk = appState.quotaStates[pid]?.requiresConfirmation(at: Date()) == true ? "（缓存，待确认）" : (w.isAtRisk() ? "（预计重置前用完）" : "")
+                let risk = appState.quotaStates[pid]?.requiresConfirmation(at: Date()) == true ? "（缓存，待确认）" : (appState.forecast(w) != nil ? "（预计重置前用完）" : "")
                 chunks.append("\(pid.displayName) \(modeText) \(PulseDateHelpers.percentNumber(pct))%\(risk)")
             } else if let tok = appState.todaySummary.byProvider[pid]?.totalTokens, tok > 0 {
                 chunks.append("\(pid.displayName) 今日 \(PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle))")

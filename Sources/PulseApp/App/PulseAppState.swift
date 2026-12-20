@@ -113,6 +113,24 @@ public final class PulsePreferences {
     public var customGatewayName: String {
         didSet { defaults.set(customGatewayName, forKey: "customCredits.displayName") }
     }
+    public var customGatewayWeeklyLimit: String {
+        didSet { defaults.set(customGatewayWeeklyLimit, forKey: "customCredits.weeklyLimit") }
+    }
+    public var customGatewayMonthlyLimit: String {
+        didSet { defaults.set(customGatewayMonthlyLimit, forKey: "customCredits.monthlyLimit") }
+    }
+    public var gatewayDerive: Bool {
+        didSet { defaults.set(gatewayDerive, forKey: "customCredits.derive") }
+    }
+    public var gatewayWeekStart: Int {
+        didSet { defaults.set(gatewayWeekStart, forKey: "customCredits.weekStart") }
+    }
+    public var gatewayMonthStart: Int {
+        didSet { defaults.set(gatewayMonthStart, forKey: "customCredits.monthStart") }
+    }
+    public var gatewayLocalTime: Bool {
+        didSet { defaults.set(gatewayLocalTime, forKey: "customCredits.localTime") }
+    }
     public var customGatewayDailyLimit: String {
         didSet { defaults.set(customGatewayDailyLimit, forKey: "customCredits.dailyLimit") }
     }
@@ -212,6 +230,12 @@ public final class PulsePreferences {
         self.sharingEnabled = defaults.bool(forKey: "sharing.usageJSON.enabled")
         self.customGatewayURL = defaults.string(forKey: "customCredits.baseURL") ?? ""
         self.customGatewayName = defaults.string(forKey: "customCredits.displayName") ?? "自定义积分网关"
+        self.customGatewayWeeklyLimit = defaults.string(forKey: "customCredits.weeklyLimit") ?? ""
+        self.customGatewayMonthlyLimit = defaults.string(forKey: "customCredits.monthlyLimit") ?? ""
+        self.gatewayDerive = defaults.bool(forKey: "customCredits.derive")
+        self.gatewayWeekStart = defaults.object(forKey: "customCredits.weekStart") as? Int ?? 2
+        self.gatewayMonthStart = defaults.object(forKey: "customCredits.monthStart") as? Int ?? 1
+        self.gatewayLocalTime = defaults.bool(forKey: "customCredits.localTime")
         self.customGatewayDailyLimit = defaults.string(forKey: "customCredits.dailyLimit") ?? ""
 
         if let data = defaults.data(forKey: "alerts.config"),
@@ -235,6 +259,19 @@ public final class PulseAppState {
     public let httpClient = URLSessionHTTPClient()
     public let serviceStatusClient: ServiceStatusClient
     public var updater: PulseUpdateManager
+
+    private var quotaPaces: [String: QuotaPace] = [:]
+
+    func pace(_ w: QuotaWindowSnapshot, now: Date = Date()) -> QuotaPace? {
+        let state = w.provider == .codex ? codexStates[w.accountHash] ?? quotaStates[w.provider] : quotaStates[w.provider]
+        guard isOnline, let state, !state.hasRefreshIssue, let pace = quotaPaces[w.id],
+              pace.window == w, pace.isFresh(at: now) else { return nil }
+        return pace
+    }
+
+    func forecast(_ w: QuotaWindowSnapshot, now: Date = Date()) -> Date? {
+        pace(w, now: now)?.exhaustion(at: now)
+    }
 
     public private(set) var quotaStates: [ProviderID: ProviderQuotaState] = [:]
     public private(set) var todaySummary: TodayMenuSummary = .empty
@@ -280,10 +317,38 @@ public final class PulseAppState {
     public var projectSearchQuery: String = ""
     var pricingDraft: String?
     var settingsDestination: SettingsSection?
-    public var selectedProject: ProjectSummary?
-    private var heatmapProvider: ProviderID?
+    public var selectedProject: ProjectChoice?
+    public var selectedCompany: ModelCompany?
+    var rangeHeatmap = true
+    var heatmapAnchor: Date {
+        guard rangeHeatmap, selectedRangePreset == .custom, activeReport.endDate > activeReport.startDate else { return Date() }
+        return min(Date(), activeReport.endDate.addingTimeInterval(-1))
+    }
+    var visibleDays: [DailyHeatmapCell] {
+        let cal = Calendar.current
+        let anchor = cal.startOfDay(for: heatmapAnchor)
+        let count = 364 + (cal.component(.weekday, from: anchor) + 5) % 7
+        let first = cal.date(byAdding: .day, value: -count, to: anchor) ?? anchor
+        return (rangeHeatmap ? activeReport.days : heatmapCells).filter { $0.date >= first && $0.date <= anchor }
+    }
+    private var heatmapSelection: UsageSelection?
+    var currentSelection: UsageSelection {
+        UsageSelection(provider: selectedProviderFilter, query: projectSearchQuery, projectID: selectedProject?.id,
+                       company: selectedCompany, calendar: .current)
+    }
+    var reportRange: (start: Date, end: Date, isHourly: Bool) {
+        PulseDateHelpers.dateRange(for: selectedRangePreset, customStart: customStartDate, customEnd: customEndDate, exclusiveEnd: true)
+    }
+    func selectInterval(_ range: DateInterval) {
+        customStartDate = range.start
+        customEndDate = range.end
+        selectedRangePreset = .custom
+        selectedBucketId = nil
+        Task { await reloadReports(refreshData: false) }
+    }
     public func clearDrilldown() {
         selectedProject = nil
+        selectedCompany = nil
         selectedBucketId = nil
         projectSearchQuery = ""
     }
@@ -328,10 +393,17 @@ public final class PulseAppState {
         }
         let gatewayConfigReader: @Sendable () -> CustomCreditsGatewayConfig = {
             let d = UserDefaults.standard
+            func amount(_ key: String) -> Double? {
+                let value = (d.string(forKey: "customCredits." + key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.isEmpty ? nil : Double(value) ?? .nan
+            }
             return CustomCreditsGatewayConfig(
                 baseURL: d.string(forKey: "customCredits.baseURL") ?? "",
                 displayName: d.string(forKey: "customCredits.displayName") ?? "自定义积分网关",
-                dailyLimit: Double(d.string(forKey: "customCredits.dailyLimit") ?? "")
+                dailyLimit: amount("dailyLimit"), weeklyLimit: amount("weeklyLimit"), monthlyLimit: amount("monthlyLimit"),
+                deriveLimits: d.bool(forKey: "customCredits.derive"),
+                weekStart: d.integer(forKey: "customCredits.weekStart"), monthStart: d.integer(forKey: "customCredits.monthStart"),
+                timeZone: d.bool(forKey: "customCredits.localTime") ? .current : TimeZone(secondsFromGMT: 28800)!
             )
         }
 
@@ -447,6 +519,15 @@ public final class PulseAppState {
             }
         }
 
+        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.selectedBucketId = nil
+                await self.reloadReports()
+                await self.refreshWidgetSnapshot()
+            }
+        }
+
         // Low-power recursive FSEvents watcher covering Codex, Antigravity, DSH, Claude, Gemini CLI
         let home = FileManager.default.homeDirectoryForCurrentUser
         var watchRoots = CodexJSONLParser.defaultSessionRoots(home: home)
@@ -553,7 +634,7 @@ public final class PulseAppState {
                     }
                 }
                 let h = healthMap[p] ?? ProviderHealthRecord(provider: p, status: p == .doubao ? .unsupported : .disconnected, sourceLabel: p.displayName)
-                quotaStates[p] = ProviderQuotaState(provider: p, health: h, windows: grouped[p] ?? [])
+                quotaStates[p] = ProviderQuotaState(provider: p, health: h, windows: p == .customCredits ? [] : grouped[p] ?? [])
             }
             dbCursorCount = (try? await store.cursorCount()) ?? 0
             dbEventCount = (try? await store.eventCount()) ?? 0
@@ -667,10 +748,20 @@ public final class PulseAppState {
                 codexDirectory = .init()
                 activeCodexID = nil
             }
-            let windowsToShow = result.status == .normal || !result.windows.isEmpty
+            let windowsToShow = provider == .customCredits || result.status == .normal || !result.windows.isEmpty
                 ? result.windows : (quotaStates[provider]?.windows ?? [])
             quotaStates[provider] = ProviderQuotaState(provider: provider, health: health, windows: windowsToShow)
         }
+
+        var measured: [String: QuotaPace] = [:]
+        let sources = provider == .codex && !codexStates.isEmpty
+            ? Array(codexStates.values) : [quotaStates[provider]].compactMap { $0 }
+        for state in sources where !state.hasRefreshIssue {
+            for w in state.displayWindows where w.usedPercent != nil {
+                measured[w.id] = await store.quotaPace(for: w)
+            }
+        }
+        quotaPaces = quotaPaces.filter { $0.value.window.provider != provider }.merging(measured) { _, new in new }
 
         let current = quotaStates[provider]
         let actual = current?.displayWindows ?? []
@@ -687,8 +778,8 @@ public final class PulseAppState {
             )
             // Optional predictive burn-rate alerts
             if preferences.alertsConfig.enabled && preferences.alertsConfig.predictiveBurnRateEnabled {
-                for w in actual where w.isAtRisk(now: now) {
-                    if let exhaust = w.projectedExhaustion(),
+                for w in actual {
+                    if let exhaust = forecast(w, now: now),
                        let cd = CompactCountdown.text(until: exhaust, from: now) {
                         let key = "burn:\(w.id):\(Int(w.resetsAt?.timeIntervalSince1970 ?? 0))"
                         if ((try? await store.hasAlertFired(dedupKey: key)) ?? false) == false {
@@ -806,22 +897,13 @@ public final class PulseAppState {
                     self.lifetimeStats = life
                 }
             }
-            if self.overviewNeedsRefresh || self.heatmapProvider != self.selectedProviderFilter {
-                let provider = self.selectedProviderFilter
-                let start = Calendar.current.date(byAdding: .day, value: -370, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-                if let cells = try? await self.store.fetchDailyTotals(since: start, provider: provider) {
-                    guard !Task.isCancelled, self.isDashboardVisible else { return }
-                    self.heatmapProvider = provider
-                    self.heatmapCells = cells
-                    self.overviewNeedsRefresh = false
-                }
+            if self.overviewNeedsRefresh || self.heatmapSelection != self.currentSelection {
+                await self.refreshHeatmap()
+                guard !Task.isCancelled, self.isDashboardVisible else { return }
+                self.overviewNeedsRefresh = false
             }
 
-            let activeRange = PulseDateHelpers.dateRange(
-                for: self.selectedRangePreset,
-                customStart: self.customStartDate,
-                customEnd: self.customEndDate
-            )
+            let activeRange = self.reportRange
             if let report = try? await engine.buildReport(
                 store: self.store,
                 startDate: activeRange.start,
@@ -833,16 +915,17 @@ public final class PulseAppState {
                 projectSearchQuery: self.projectSearchQuery,
                 projectID: self.selectedProject?.id,
                 providerFilter: self.selectedProviderFilter,
+                company: self.selectedCompany,
                 currencyRatesFromUSD: self.exchangeRates
             ) {
                 guard !Task.isCancelled, self.isDashboardVisible else { return }
                 self.activeReport = report
-                if self.selectedProviderFilter == nil {
+                if self.selectedProviderFilter == nil && self.selectedCompany == nil {
                     self.unfilteredRangeReport = report
                 }
             }
             guard self.isDashboardVisible, !Task.isCancelled else { return }
-            if self.selectedProviderFilter != nil,
+            if self.selectedProviderFilter != nil || self.selectedCompany != nil,
                let full = try? await engine.buildReport(
                 store: self.store,
                 startDate: activeRange.start,
@@ -865,8 +948,12 @@ public final class PulseAppState {
 
     public func refreshHeatmap() async {
         let start = Calendar.current.date(byAdding: .day, value: -370, to: Date()) ?? Date()
-        let cells = try? await store.fetchDailyTotals(since: Calendar.current.startOfDay(for: start), provider: selectedProviderFilter)
+        let filter = currentSelection
+        let scoped = filter.company != nil || !filter.query.isEmpty || filter.projectID != nil
+        let cells = try? await store.fetchDailyTotals(since: Calendar.current.startOfDay(for: start), provider: selectedProviderFilter,
+                                                    selection: scoped ? filter : nil, groups: projectGroups)
         guard isDashboardVisible, !Task.isCancelled, let cells else { return }
+        heatmapSelection = filter
         heatmapCells = cells
     }
 
@@ -1074,8 +1161,8 @@ public final class PulseAppState {
     }
 
     public func exportData(format: ExportFormat, to url: URL, sessionIDs: Set<String>? = nil) async throws {
-        let selection = UsageSelection(provider: selectedProviderFilter, bucketID: selectedBucketId, query: projectSearchQuery, projectID: selectedProject?.id, sessionIDs: sessionIDs)
-        let range = PulseDateHelpers.dateRange(for: selectedRangePreset, customStart: customStartDate, customEnd: customEndDate)
+        let selection = UsageSelection(provider: selectedProviderFilter, bucketID: selectedBucketId, query: projectSearchQuery, projectID: selectedProject?.id, sessionIDs: sessionIDs, company: selectedCompany, calendar: .current)
+        let range = (start: activeReport.startDate, end: activeReport.endDate)
         let data: Data
         switch format {
         case .json:
@@ -1138,7 +1225,7 @@ public final class PulseAppState {
                         remainingPercent: w.remainingPercent,
                         usedPercent: w.usedPercent,
                         resetsAt: w.resetsAt,
-                        runsOutAt: w.projectedExhaustion(),
+                        runsOutAt: forecast(w),
                         creditsRemaining: w.creditsRemaining,
                         creditsUSD: w.creditsUSD,
                         resetsAvailableCount: w.resetsAvailableCount
@@ -1210,7 +1297,7 @@ public final class PulseAppState {
                     usedPercent: used,
                     resetsAt: w.resetsAt,
                     isStale: stale,
-                    isAtRisk: !stale && w.isAtRisk(now: now)
+                    isAtRisk: !stale && forecast(w, now: now) != nil
                 )
             }
             for (w, item) in zip(sortedWindows, entries) {

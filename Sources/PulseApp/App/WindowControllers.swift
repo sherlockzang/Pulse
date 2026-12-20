@@ -26,6 +26,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
             if clearFilter || providerFilter != nil {
                 dashboardUI?.sessionSearchQuery = ""
                 dashboardUI?.sessionCompanyFilter = nil
+                dashboardUI?.sessionModel = nil
                 dashboardUI?.expandedCardKey = nil
             }
             if clearFilter {

@@ -244,6 +244,24 @@ public enum ProviderHealthStatus: String, Codable, Sendable {
 
 // MARK: - Quota Models (strictly separate from usage events)
 
+public struct QuotaPace: Equatable, Sendable {
+    public let window: QuotaWindowSnapshot
+    public let samples: Int
+    public let span: TimeInterval
+    public let change: Double
+    public var pointsPerHour: Double { change * 3600 / span }
+    public func isFresh(at now: Date) -> Bool {
+        let age = now.timeIntervalSince(window.capturedAt)
+        return age >= 0 && age <= 900 && (window.resetsAt ?? .distantPast) > now
+    }
+    public func exhaustion(at now: Date) -> Date? {
+        guard isFresh(at: now), let remaining = window.remainingPercent, let reset = window.resetsAt,
+              remaining > 0, pointsPerHour.isFinite, pointsPerHour > 0 else { return nil }
+        let end = window.capturedAt.addingTimeInterval(remaining * 3600 / pointsPerHour)
+        return end > now && end < reset ? end : nil
+    }
+}
+
 public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
     public var id: String { "\(provider.rawValue):\(accountHash):\(poolId):\(windowId)" }
 
@@ -361,7 +379,7 @@ public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var isEmptyPool: Bool {
-        remainingPercent == nil && usedPercent == nil && creditsRemaining == nil && creditsUSD == nil && billingUsed == nil
+        !(provider == .customCredits && billingCurrency == "Credit") && remainingPercent == nil && usedPercent == nil && creditsRemaining == nil && creditsUSD == nil && billingUsed == nil
     }
 
     /// Even-pace expected fraction used (0...1) at the given moment.
@@ -377,6 +395,7 @@ public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
     /// only for windows <= 24h, once >= 10% elapsed, and 0 < usedPercent < 100.
     /// Returns nil when quota lasts past reset.
     public func projectedExhaustion(measuredAt: Date? = nil) -> Date? {
+        guard provider != .customCredits else { return nil }
         let measured = measuredAt ?? capturedAt
         guard let start = startsAt,
               let reset = resetsAt,
@@ -524,8 +543,8 @@ public struct UsageEvent: Codable, Equatable, Identifiable, Sendable {
     public let projectPath: String?
     public let modelId: String
     public let timestamp: Date
-    public let localDay: String   // YYYY-MM-DD in local calendar
-    public let localHour: Int     // 0...23 in local calendar
+    public internal(set) var localDay: String   // YYYY-MM-DD in local calendar
+    public internal(set) var localHour: Int     // 0...23 in local calendar
     public let inputTokens: Int64
     public let cachedInputTokens: Int64
     public let cacheWriteTokens: Int64
@@ -1345,7 +1364,27 @@ public struct ModelSummary: Equatable, Identifiable, Sendable {
     }
 }
 
+/// A selector only needs an identity and a label. It should never carry stale usage totals.
+public struct ProjectChoice: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let displayName: String
+    public var menuLabel: String {
+        id.hasPrefix("path:") ? String(id.dropFirst("path:".count)) : displayName
+    }
+    init(id: String, displayName: String) {
+        self.id = id
+        self.displayName = displayName
+    }
+}
+
 public struct ProjectSummary: Equatable, Identifiable, Sendable {
+    public var choice: ProjectChoice { ProjectChoice(id: id, displayName: displayName) }
+    public let unpricedEvents: Int
+    public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
+        guard unpricedEvents < eventCount else { return "未定价" }
+        return (unpricedEvents > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
+    }
+
     public let id: String
     public let displayName: String
     public let paths: [String]
@@ -1377,8 +1416,10 @@ public struct ProjectSummary: Equatable, Identifiable, Sendable {
         cacheWriteTokens: Int64 = 0,
         reasoningTokens: Int64 = 0,
         sessionCount: Int = 0,
-        activeDays: Int = 0
+        activeDays: Int = 0,
+        unpricedEvents: Int = 0
     ) {
+        self.unpricedEvents = unpricedEvents
         self.id = id
         self.displayName = displayName
         self.paths = paths
@@ -1625,6 +1666,9 @@ public struct LifetimeOverviewStats: Equatable, Sendable {
 }
 
 public struct AnalyticsReport: Equatable, Sendable {
+    public internal(set) var projectOptions: [ProjectChoice] = []
+    public internal(set) var days: [DailyHeatmapCell] = []
+    public internal(set) var trendSamples: [Date: TrendSample] = [:]
     public let startDate: Date
     public let endDate: Date
     public let isHourly: Bool
@@ -1969,6 +2013,7 @@ public enum PulseDateHelpers {
         for preset: TimeRangePreset,
         customStart: Date? = nil,
         customEnd: Date? = nil,
+        exclusiveEnd: Bool = false,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> (start: Date, end: Date, isHourly: Bool) {
@@ -1993,6 +2038,9 @@ public enum PulseDateHelpers {
             let start = Date(timeIntervalSince1970: 1_577_836_800) // 2020-01-01
             return (start, endOfToday, false)
         case .custom:
+            if exclusiveEnd, let start = customStart, let end = customEnd {
+                return (start, max(start, end), end.timeIntervalSince(start) <= 48 * 3600)
+            }
             let s = calendar.startOfDay(for: customStart ?? startOfToday)
             let rawEnd = calendar.startOfDay(for: customEnd ?? startOfToday)
             let e = calendar.date(byAdding: .day, value: 1, to: max(s, rawEnd)) ?? endOfToday
@@ -2083,6 +2131,7 @@ public enum PulseDateHelpers {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "zh_Hans_CN")
         fmt.calendar = calendar
+        fmt.timeZone = calendar.timeZone
         if calendar.isDate(date, inSameDayAs: now) {
             fmt.dateFormat = "HH:mm"
         } else {

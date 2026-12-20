@@ -98,6 +98,7 @@ public struct AnalyticsEngine: Sendable {
         projectSearchQuery: String = "",
         projectID: String? = nil,
         providerFilter: ProviderID? = nil,
+        company: ModelCompany? = nil,
         currencyRatesFromUSD: [CurrencyCode: Double] = [:]
     ) async throws -> AnalyticsReport {
         var acc = Accumulator(
@@ -112,6 +113,7 @@ public struct AnalyticsEngine: Sendable {
             projectSearchQuery: projectSearchQuery,
             projectID: projectID,
             providerFilter: providerFilter,
+            company: company,
             currencyRatesFromUSD: currencyRatesFromUSD
         )
         let providers: Set<ProviderID>? = providerFilter.map { [$0] }
@@ -145,6 +147,7 @@ public struct AnalyticsEngine: Sendable {
         projectSearchQuery: String = "",
         projectID: String? = nil,
         providerFilter: ProviderID? = nil,
+        company: ModelCompany? = nil,
         currencyRatesFromUSD: [CurrencyCode: Double] = [:]
     ) -> AnalyticsReport {
         var acc = Accumulator(
@@ -159,6 +162,7 @@ public struct AnalyticsEngine: Sendable {
             projectSearchQuery: projectSearchQuery,
             projectID: projectID,
             providerFilter: providerFilter,
+            company: company,
             currencyRatesFromUSD: currencyRatesFromUSD
         )
         for ev in events {
@@ -181,11 +185,14 @@ public struct AnalyticsEngine: Sendable {
         let providerFilter: ProviderID?
         let currencyRatesFromUSD: [CurrencyCode: Double]
 
+        var activity = ActivityDays()
+        var trendSamples: [Date: TrendSample] = [:]
         var bucketMap: [String: BucketAcc] = [:]
         var bucketModelTokens: [String: [String: Int64]] = [:]
         var modelMap: [String: ModelAcc] = [:]
         var providerMap: [ProviderID: (total: Int64, usd: Double, count: Int)] = [:]
         var projectMap: [String: ProjectAcc] = [:]
+        var projectOptions: [String: ProjectChoice] = [:]
         var sessionMap: [String: SessionAcc] = [:]
         var effortMap: [String: EffortAcc] = [:]
         var activeDaySet = Set<String>()
@@ -223,6 +230,7 @@ public struct AnalyticsEngine: Sendable {
             projectSearchQuery: String,
             projectID: String?,
             providerFilter: ProviderID?,
+            company: ModelCompany?,
             currencyRatesFromUSD: [CurrencyCode: Double]
         ) {
             self.pricing = pricing
@@ -237,7 +245,7 @@ public struct AnalyticsEngine: Sendable {
             self.pathToGroup = map
             self.subscriptions = subscriptions.filter { providerFilter == nil || $0.provider == providerFilter }
             self.selectedBucketId = selectedBucketId
-            self.selection = UsageSelection(bucketID: selectedBucketId, query: projectSearchQuery, projectID: projectID)
+            self.selection = UsageSelection(bucketID: selectedBucketId, query: projectSearchQuery, projectID: projectID, company: company, calendar: calendar)
             self.providerFilter = providerFilter
             self.currencyRatesFromUSD = currencyRatesFromUSD
 
@@ -252,17 +260,6 @@ public struct AnalyticsEngine: Sendable {
         }
 
         mutating func ingest(_ ev: UsageEvent) {
-            totalEventsSeen += 1
-            let bucketKey = isHourly
-                ? String(format: "%@ %02d:00", ev.localDay, ev.localHour)
-                : ev.localDay
-            let bucketLabel = isHourly
-                ? String(format: "%02d时", ev.localHour)
-                : String(ev.localDay.suffix(5))
-            let bucketStart = isHourly
-                ? startOfHour(for: ev.timestamp)
-                : calendar.startOfDay(for: ev.timestamp)
-
             let priced = pricing.estimateCost(for: ev)
 
             if let cycle = cycleRanges[ev.provider], ev.timestamp >= cycle.start && ev.timestamp < cycle.end && priced.isPriced {
@@ -292,7 +289,22 @@ public struct AnalyticsEngine: Sendable {
                 isUnclassified = true
             }
 
-            guard selection.includes(ev, group: resolvedGroup) else { return }
+            guard ev.timestamp >= startDate, ev.timestamp < endDate, selection.matchesScope(ev) else { return }
+            // Keep the menu current even when a selected project has no events in the new range.
+            if projectOptions[projectKey] == nil {
+                projectOptions[projectKey] = ProjectChoice(id: projectKey, displayName: projectName)
+            }
+            guard selection.matchesProject(ev, group: resolvedGroup) else { return }
+            totalEventsSeen += 1
+            let day = PulseDateHelpers.localDayString(from: ev.timestamp, calendar: calendar)
+            let hour = calendar.component(.hour, from: ev.timestamp)
+            let bucketStart = isHourly ? calendar.dateInterval(of: .hour, for: ev.timestamp)?.start ?? ev.timestamp
+                                       : calendar.startOfDay(for: ev.timestamp)
+            let bucketKey = isHourly ? day + String(format: " %02d:00", hour) + "@" + String(Int(bucketStart.timeIntervalSince1970)) : day
+            let bucketLabel = isHourly ? String(format: "%02d时", hour) : String(day.suffix(5))
+            activity.add(day: calendar.startOfDay(for: ev.timestamp), provider: ev.provider, tokens: ev.totalTokens)
+            let slot = TrendSample.halfHour(ev.timestamp, calendar: calendar)
+            trendSamples[slot, default: TrendSample()].add(event: ev, price: priced.isPriced ? priced.estimatedUSD : nil)
 
             var b = bucketMap[bucketKey] ?? BucketAcc(id: bucketKey, label: bucketLabel, startDate: bucketStart)
             b.total += ev.totalTokens
@@ -317,9 +329,9 @@ public struct AnalyticsEngine: Sendable {
             overallCacheWrite += ev.cacheWriteTokens
             overallOut += ev.outputTokens
             overallReasoning += ev.reasoningOutputTokens
-            activeDaySet.insert(ev.localDay)
-            if ev.localHour >= 0 && ev.localHour < 24 {
-                hourly24[ev.localHour] += ev.totalTokens
+            activeDaySet.insert(day)
+            if hour >= 0 && hour < 24 {
+                hourly24[hour] += ev.totalTokens
             }
             let calWd = calendar.component(.weekday, from: ev.timestamp) // 1=Sun..7=Sat
             let monIdx = (calWd + 5) % 7 // 0=Mon..6=Sun
@@ -399,11 +411,11 @@ public struct AnalyticsEngine: Sendable {
             p.count += 1
             p.turns += ev.turnCount
             p.compactions += ev.compactionCount
-            p.sessions.insert(ev.sessionId)
-            p.activeDays.insert(ev.localDay)
+            p.sessions.insert("\(ev.provider.rawValue):\(ev.sessionId)")
+            p.activeDays.insert(day)
             if priced.isPriced {
                 p.estimatedUSD += priced.estimatedUSD
-            }
+            } else { p.unpriced += 1 }
             projectMap[projectKey] = p
 
             // Session summary
@@ -564,7 +576,8 @@ public struct AnalyticsEngine: Sendable {
                         cacheWriteTokens: $0.cacheWrite,
                         reasoningTokens: $0.reasoning,
                         sessionCount: $0.sessions.count,
-                        activeDays: $0.activeDays.count
+                        activeDays: $0.activeDays.count,
+                        unpricedEvents: $0.unpriced
                     )
                 }
 
@@ -721,7 +734,7 @@ public struct AnalyticsEngine: Sendable {
                 cacheSavingsUSD: overallCacheSavingsUSD
             )
 
-            return AnalyticsReport(
+            var report = AnalyticsReport(
                 startDate: startDate,
                 endDate: endDate,
                 isHourly: isHourly,
@@ -750,11 +763,13 @@ public struct AnalyticsEngine: Sendable {
                 sessionPerf: perf,
                 modelIdCoverage: overallTotal > 0 ? Double(knownModelTokens) / Double(overallTotal) : 1.0
             )
-        }
-
-        private func startOfHour(for date: Date) -> Date {
-            let comps = calendar.dateComponents([.year, .month, .day, .hour], from: date)
-            return calendar.date(from: comps) ?? date
+            report.projectOptions = projectOptions.values.sorted {
+                let order = $0.displayName.localizedStandardCompare($1.displayName)
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+            report.days = activity.cells(calendar: calendar)
+            report.trendSamples = trendSamples
+            return report
         }
 
         private static func percentile(_ sorted: [Int64], _ p: Double) -> Int64 {
@@ -775,6 +790,7 @@ public struct AnalyticsEngine: Sendable {
             let df = DateFormatter()
             df.locale = Locale(identifier: "en_US_POSIX")
             df.calendar = calendar
+            df.timeZone = calendar.timeZone
             df.dateFormat = "yyyy-MM-dd"
             let dates = daySet.compactMap { df.date(from: $0) }.sorted()
             guard !dates.isEmpty else { return (0, 0) }
@@ -849,6 +865,7 @@ public struct AnalyticsEngine: Sendable {
     }
 
     private struct ProjectAcc {
+        var unpriced = 0
         let id: String
         let displayName: String
         let isUnclassified: Bool
@@ -1084,15 +1101,19 @@ public struct AnalyticsEngine: Sendable {
 
 /// A shared predicate for totals, time buckets and exports. Exact projects use
 /// their group/path ID so two folders with the same display name stay distinct.
-public struct UsageSelection: Sendable {
+public struct UsageSelection: Sendable, Equatable {
     public let provider: ProviderID?
     public let bucketID: String?
     public let query: String
     public let projectID: String?
     public let sessionIDs: Set<String>?
+    public let company: ModelCompany?
+    let calendar: Calendar?
 
     public init(provider: ProviderID? = nil, bucketID: String? = nil, query: String = "",
-                projectID: String? = nil, sessionIDs: Set<String>? = nil) {
+                projectID: String? = nil, sessionIDs: Set<String>? = nil, company: ModelCompany? = nil, calendar: Calendar? = nil) {
+        self.company = company
+        self.calendar = calendar
         self.provider = provider
         self.bucketID = bucketID
         self.query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1101,10 +1122,26 @@ public struct UsageSelection: Sendable {
     }
 
     public func includes(_ event: UsageEvent, group: ProjectGroup?) -> Bool {
+        matchesScope(event) && matchesProject(event, group: group)
+    }
+
+    func matchesScope(_ event: UsageEvent) -> Bool {
         if let provider, event.provider != provider { return false }
-        if let bucketID, bucketID != event.localDay,
-           bucketID != String(format: "%@ %02d:00", event.localDay, event.localHour) { return false }
+        if let company, ModelCompany.resolve(modelId: event.modelId, fallbackProvider: event.provider) != company { return false }
+        if let bucketID {
+            let day = calendar.map { PulseDateHelpers.localDayString(from: event.timestamp, calendar: $0) } ?? event.localDay
+            let hour = calendar?.component(.hour, from: event.timestamp) ?? event.localHour
+            let key = String(format: "%@ %02d:00", day, hour)
+            if bucketID != day && bucketID != key {
+                guard let instant = (calendar ?? .current).dateInterval(of: .hour, for: event.timestamp)?.start,
+                      bucketID == key + "@" + String(Int(instant.timeIntervalSince1970)) else { return false }
+            }
+        }
         if let sessionIDs, !sessionIDs.contains("\(event.provider.rawValue):\(event.sessionId)") { return false }
+        return true
+    }
+
+    func matchesProject(_ event: UsageEvent, group: ProjectGroup?) -> Bool {
         if projectID == nil && query.isEmpty { return true }
         let path = event.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let key = group.map { "group:\($0.id)" } ?? (path.isEmpty ? "__unclassified__" : "path:\(path)")

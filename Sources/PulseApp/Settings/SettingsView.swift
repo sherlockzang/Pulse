@@ -454,7 +454,23 @@ struct SettingsView: View {
             Section("自定义积分网关") {
                 TextField("网关名称", text: $appState.preferences.customGatewayName)
                 TextField("网关 Base URL（如 https://gateway.example.com）", text: $appState.preferences.customGatewayURL)
-                TextField("每日限额（可选）", text: $appState.preferences.customGatewayDailyLimit)
+                TextField("每日预算 · Credit", text: $appState.preferences.customGatewayDailyLimit)
+                TextField("每周预算 · Credit", text: $appState.preferences.customGatewayWeeklyLimit)
+                TextField("每月预算 · Credit", text: $appState.preferences.customGatewayMonthlyLimit)
+                Toggle("周 / 月留空时按手动日预算 × 周期天数推算", isOn: $appState.preferences.gatewayDerive)
+                Picker("每周起点", selection: $appState.preferences.gatewayWeekStart) {
+                    ForEach([2,3,4,5,6,7,1], id: \.self) { i in
+                        Text(["周日","周一","周二","周三","周四","周五","周六"][i-1]).tag(i)
+                    }
+                }
+                Stepper("每月 \(appState.preferences.gatewayMonthStart) 日开始", value: $appState.preferences.gatewayMonthStart, in: 1...28)
+                Picker("网关结算时区", selection: $appState.preferences.gatewayLocalTime) {
+                    Text("UTC+8").tag(false)
+                    Text("本机 · \(TimeZone.current.identifier)").tag(true)
+                }
+                Text("可留空，0 表示零预算。请匹配网关的自然日时区。周、月需要逐日积分，缺失时不推测。计入手动预算的积分与 API 估价独立。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("刷新预算") { Task { await appState.refreshProvider(.customCredits) } }
                 APIKeyRow(label: "网关 API Key", account: "customCredits.apiKey", appState: appState, row: ui.apiKeyRow(for: "customCredits.apiKey", saved: appState.keychain.readSecret(account: "customCredits.apiKey") != nil))
             }
             Section("API Key（存入 macOS 钥匙串）") {

@@ -6,6 +6,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.0.0</title>
+      <pubDate>Sun, 20 Dec 2026 04:35:28 +0000</pubDate>
+      <sparkle:version>20</sparkle:version>
+      <sparkle:shortVersionString>3.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.0.0</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.0.0 · 用量、会话与限额</strong></p>
+        <ul>
+          <li>点击热力图日期查看小时用量和模型占比。放大趋势，可从月、日下钻到 30 分钟，固定峰值并查看会话。</li>
+          <li>按本机时间设置起止时刻，包含开始、不含结束。项目可排序并直达会话，支持项目、模型和关键词组合筛选。</li>
+          <li>Gemini 5 小时额度优先显示重置时间，预测另列。自定义积分网关支持日、周、月预算和结算周期。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li>Open any heatmap day, pin a peak and zoom down to half-hour activity. Inspect model shares and matching sessions.</li>
+          <li>Rank projects and combine time, provider, company, project, model and keyword filters.</li>
+          <li>See Gemini resets alongside estimates. Set daily, weekly and monthly budgets for your existing Credit gateway.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.0.0/Pulse-3.0.0.zip" length="4120690" type="application/octet-stream" sparkle:edSignature="iIbxU3/ZX5ZhoOhe6psRDcx3KUXi0mnmiAmhJMIKbeQpYws8xIfkI13sA98xDws7mWcm6E+YIV+qQTrcTDeUBg=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 2.7.0</title>
       <pubDate>Sun, 20 Dec 2026 02:11:08 GMT</pubDate>
       <sparkle:version>19</sparkle:version>
@@ -27,7 +51,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </ul>
         <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
       </div>]]></description>
-      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v2.7.0/Pulse-2.7.0.zip" length="3928583" type="application/octet-stream" sparkle:edSignature="l2bW9CIwjhPzXBljVE/JNzeBtYmsx309O+Y/TbPFdI4fFnV1HH0ahwACEyJmAfWbAyLgfVQJKKEVoRjCeIkpBw=="/>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v2.7.0/Pulse-2.7.0.zip" length="3928583" type="application/octet-stream" sparkle:edSignature="l2bW9CIwjhPzXBljVE/JNzeBtYmsx309O+Y/TbPFdI4fFnV1HH0ahwACEyJmAfWbAyLgfVQJKKEVoRjCeIkpBw=="></enclosure>
     </item>
     <item>
       <title>Pulse 2.6.2</title>
@@ -64,6 +88,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: UV5psu2PzRd0Ph77vMOhqyDOLKsH4IL8wDaGJureEXnCvH19uiL1Pi74o9DV32zq2XMk2jbSKEYSHphrP1rPBg==
-length: 4995
+edSignature: zg5RZrQAUjgazn24Hve4reuhKahFvI50Kn4IgsSW0SwO0VHv844VbB3rIs1+Y70VHVO2P5pDwe1wNh47Cc4lDQ==
+length: 6825
 -->

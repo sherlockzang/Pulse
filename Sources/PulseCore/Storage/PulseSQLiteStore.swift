@@ -561,6 +561,7 @@ public actor PulseSQLiteStore {
         var rowCounter = 0
         var keepGoing = true
         while keepGoing {
+            try Task.checkCancellation()
             autoreleasepool {
                 var batchCount = 0
                 while batchCount < 256 {
@@ -611,65 +612,42 @@ public actor PulseSQLiteStore {
 
     // MARK: - Fast SQL Aggregations (Heatmap & Cross-Fork DSH Owners)
 
-    /// Fast constant-RAM SQL `GROUP BY local_day, provider_id` for the 53-week contribution heatmap.
-    public func fetchDailyTotals(since startDate: Date, calendar: Calendar = .current, provider: ProviderID? = nil) throws -> [DailyHeatmapCell] {
+    /// Recompute day boundaries from timestamps, including after a system time-zone change.
+    public func fetchDailyTotals(since startDate: Date, calendar: Calendar = .current, provider: ProviderID? = nil,
+                                 selection: UsageSelection? = nil, groups: [ProjectGroup] = []) throws -> [DailyHeatmapCell] {
         guard let db else { return [] }
-        let sql = """
-        SELECT local_day, provider_id, SUM(total_tokens), COUNT(*)
-        FROM usage_events
-        WHERE timestamp_epoch >= ?
-        GROUP BY local_day, provider_id
-        ORDER BY local_day ASC;
-        """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, startDate.timeIntervalSince1970)
-
-        var byDay: [String: (total: Int64, count: Int, providers: [ProviderID: Int64])] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let day = colText(stmt, 0) else { continue }
-            let pid = colText(stmt, 1).flatMap(ProviderID.init(rawValue:))
-            if let provider, pid != provider { continue }
-            let sumTokens = sqlite3_column_int64(stmt, 2)
-            let cnt = Int(sqlite3_column_int(stmt, 3))
-            var entry = byDay[day] ?? (0, 0, [:])
-            entry.total += sumTokens
-            entry.count += cnt
-            if let pid {
-                entry.providers[pid, default: 0] += sumTokens
+        var activity = ActivityDays()
+        var interval: DateInterval?
+        func record(_ date: Date, _ pid: ProviderID, _ tokens: Int64) {
+            if interval.map({ date >= $0.end || date < $0.start }) ?? true {
+                interval = calendar.dateInterval(of: .day, for: date)
             }
-            byDay[day] = entry
+            activity.add(day: interval?.start ?? calendar.startOfDay(for: date), provider: pid, tokens: tokens)
         }
-
-        let maxTokens = byDay.values.map(\.total).max() ?? 0
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.calendar = calendar
-        df.dateFormat = "yyyy-MM-dd"
-
-        return byDay.keys.sorted().compactMap { day in
-            guard let entry = byDay[day], let date = df.date(from: day) else { return nil }
-            let level: Int
-            if entry.total <= 0 || maxTokens <= 0 {
-                level = 0
-            } else {
-                let ratio = Double(entry.total) / Double(maxTokens)
-                if ratio >= 0.65 { level = 4 }
-                else if ratio >= 0.35 { level = 3 }
-                else if ratio >= 0.15 { level = 2 }
-                else { level = 1 }
+        if let selection {
+            var lookup: [String: ProjectGroup] = [:]
+            for group in groups { for path in group.paths { lookup[path] = group } }
+            try streamUsageEvents(from: startDate, to: .distantFuture, providers: provider.map { [$0] }) { event in
+                let path = event.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if selection.includes(event, group: lookup[path]) {
+                    activity.add(day: calendar.startOfDay(for: event.timestamp), provider: event.provider, tokens: event.totalTokens)
+                }
             }
-            return DailyHeatmapCell(
-                day: day,
-                date: date,
-                totalTokens: entry.total,
-                estimatedUSD: 0,
-                eventCount: entry.count,
-                providerTotals: entry.providers,
-                level: level
-            )
+        } else {
+            var stmt: OpaquePointer?
+            let sql = "SELECT timestamp_epoch, provider_id, total_tokens FROM usage_events WHERE timestamp_epoch >= ? ORDER BY timestamp_epoch"
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_double(stmt, 1, startDate.timeIntervalSince1970)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                try Task.checkCancellation()
+                guard let pid = colText(stmt, 1).flatMap(ProviderID.init(rawValue:)), provider == nil || pid == provider else { continue }
+                record(Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0)), pid, sqlite3_column_int64(stmt, 2))
+            }
         }
+        return activity.cells(calendar: calendar)
     }
 
     /// Fast constant-RAM SQL summary for popover local-log fallback cards (e.g. DSH / Antigravity / Gemini CLI).
@@ -720,9 +698,7 @@ public actor PulseSQLiteStore {
             COALESCE(SUM(CASE WHEN timestamp_epoch >= ? THEN total_tokens ELSE 0 END), 0),
             COALESCE(SUM(total_tokens), 0),
             COUNT(*),
-            COUNT(DISTINCT session_id),
-            MIN(local_day),
-            COUNT(DISTINCT local_day)
+            COUNT(DISTINCT provider_id || ':' || session_id)
         FROM usage_events;
         """
         var tokens7d: Int64 = 0
@@ -744,8 +720,21 @@ public actor PulseSQLiteStore {
                 allTokens = sqlite3_column_int64(stmt, 2)
                 totalEvents = Int(sqlite3_column_int(stmt, 3))
                 totalSessions = Int(sqlite3_column_int(stmt, 4))
-                firstUsedDay = colText(stmt, 5)
-                activeDays = Int(sqlite3_column_int(stmt, 6))
+            }
+        }
+
+        // Stored local_day belongs to the time zone of ingestion.
+        var stamps: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT timestamp_epoch FROM usage_events ORDER BY timestamp_epoch", -1, &stamps, nil) == SQLITE_OK, let stamps {
+            defer { sqlite3_finalize(stamps) }
+            var next = Date.distantPast
+            while sqlite3_step(stamps) == SQLITE_ROW {
+                let date = Date(timeIntervalSince1970: sqlite3_column_double(stamps, 0))
+                guard date >= next else { continue }
+                try Task.checkCancellation()
+                if firstUsedDay == nil { firstUsedDay = PulseDateHelpers.localDayString(from: date, calendar: calendar) }
+                activeDays += 1
+                next = calendar.dateInterval(of: .day, for: date)?.end ?? date
             }
         }
 
@@ -912,6 +901,46 @@ public actor PulseSQLiteStore {
                 }
             }
         }
+    }
+
+    /// Read only samples from this account, pool, source and reset cycle.
+    public func quotaPace(for window: QuotaWindowSnapshot) -> QuotaPace? {
+        guard let db, window.provider != .customCredits,
+              let reset = window.resetsAt, let used = window.usedPercent, used > 0, used < 100,
+              let start = window.startsAt, start < window.capturedAt, reset > window.capturedAt else { return nil }
+        let sql = """
+        SELECT captured_at_epoch, used_percent, resets_at_epoch, source_kind
+        FROM quota_snapshots
+        WHERE provider_id = ? AND account_hash = ? AND pool_id = ? AND window_id = ?
+        AND captured_at_epoch >= ? AND captured_at_epoch < ?
+        ORDER BY captured_at_epoch DESC LIMIT 240;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        for (i, value) in [window.provider.rawValue, window.accountHash, window.poolId, window.windowId].enumerated() {
+            bindText(stmt, Int32(i + 1), value)
+        }
+        let last = window.capturedAt.timeIntervalSince1970
+        sqlite3_bind_double(stmt, 5, max(start.timeIntervalSince1970, last - 3600))
+        sqlite3_bind_double(stmt, 6, last)
+        var earliest = last, low = used, changes = 0, samples = 1
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let at = sqlite3_column_double(stmt, 0)
+            guard let previous = colOptionalDouble(stmt, 1), previous <= low, previous >= 0,
+                  let epoch = colOptionalDouble(stmt, 2), abs(epoch - reset.timeIntervalSince1970) <= 60,
+                  colText(stmt, 3) == window.sourceKind, earliest - at <= 1200 else { break }
+            if previous < low {
+                if changes == 0 && last - earliest > 900 { return nil }
+                changes += 1
+            }
+            earliest = at
+            low = previous
+            samples += 1
+        }
+        let elapsed = last - earliest
+        guard changes >= 2, elapsed >= 600 else { return nil }
+        return QuotaPace(window: window, samples: samples, span: elapsed, change: used - low)
     }
 
     public func fetchLatestQuotaSnapshots(for provider: ProviderID? = nil, sourceKind: String? = nil) throws -> [QuotaWindowSnapshot] {
@@ -1364,6 +1393,12 @@ public actor PulseSQLiteStore {
         return try fetchUsageEvents(from: start, to: end, providers: providers).filter { event in
             let path = event.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return selection.includes(event, group: groups[path])
+        }.map { event in
+            guard let calendar = selection.calendar else { return event }
+            var copy = event
+            copy.localDay = PulseDateHelpers.localDayString(from: event.timestamp, calendar: calendar)
+            copy.localHour = calendar.component(.hour, from: event.timestamp)
+            return copy
         }
     }
 

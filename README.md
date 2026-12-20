@@ -33,6 +33,14 @@ Click the menu bar icon to check your remaining Codex (multi-account supported) 
 | 费用 · Costs | 对比 API 估算、实际账单和订阅月费。金额前的 `≥` 表示只计入已定价的用量。 | Compare API estimates, recorded charges, and subscriptions. A `≥` marks a lower bound when some usage lacks pricing. |
 | 小组件 · Widgets | 六款桌面小组件，涵盖今日用量、配额、模型排行和活跃热力图。 | Six desktop widgets cover daily usage, quotas, model rankings, and activity. |
 
+## 3.0 用量分析 · Usage analytics
+
+在「总览」点击热力格查看模型占比和每小时用量，或打开「放大分析」，从月、日一路查看到 30 分钟。点击项目的会话数查看匹配记录。时间范围按本机时区计算，包含开始、不含结束。费用为 API 估价，缺少记录时不补零。
+
+Select a heatmap day for its hourly and model breakdown, zoom from months to half hours, or select a project's session count. Local time ranges include the start and exclude the end. Costs are API estimates. Missing observations stay unknown.
+
+[3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
+
 ## 多账号 · Multiple accounts
 
 Pulse 可读取标准 Codex 登录和 AI Switcher 中已连接的桌面账号。相同账号只显示一次。点击菜单栏的账号行查看明细、编辑备注或固定账号。退出后该账号自动隐藏，重新登录后恢复备注。只改变 Pulse 的显示，不切换 Codex 登录。「今日用量」仍按工具汇总。
@@ -43,7 +51,7 @@ Pulse recognizes the default Codex login and connected AI Switcher desktop profi
 
 - **首次安装 · First install**　从 [Releases](https://github.com/sherlockzang/Pulse/releases/latest) 下载 DMG，打开后将 Pulse 拖至「应用程序」。<br>Download the DMG, open it, and drag Pulse to Applications.
 - **已有用户 · Existing users**　在「设置 → 软件更新」检查更新，下载后选择安装并重新启动。<br>Open **Settings → Software Update** in Pulse, check for updates, then install and relaunch.
-- **签名 · Signing**　2.7.0 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 2.7.0 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+- **签名 · Signing**　3.0.0 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.0.0 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
 
 ## 数据来源 · Data sources
 

@@ -162,6 +162,7 @@ struct PopoverView: View {
                             } label: {
                                 ProviderCardView(
                                     todayMode: todayMode,
+                                    appState: appState,
                                     state: state,
                                     todaySummary: appState.todaySummary.byProvider[provider],
                                     recent30d: appState.recent30dByProvider[provider],
@@ -207,16 +208,19 @@ struct PopoverView: View {
             }.foregroundStyle(.secondary)
             if !todayMode && (today != nil || recent != nil) {
                 HStack {
-                    Text("今日  \(PulseDateHelpers.formatCompactTokens(today?.totalTokens ?? 0, unitStyle: unit))")
+                    Text(today.map { "今日  " + PulseDateHelpers.formatCompactTokens($0.totalTokens, unitStyle: unit) } ?? "今日无记录")
                     Spacer()
-                    Text("30 天  \(PulseDateHelpers.formatCompactTokens(recent?.tokens ?? 0, unitStyle: unit))")
+                    Text(recent.map { "30 天  " + PulseDateHelpers.formatCompactTokens($0.tokens, unitStyle: unit) } ?? "30 天无记录")
                     Spacer()
-                    Text("\(recent?.sessions ?? 0) 个会话")
+                    if let recent { Text("\(recent.sessions) 个会话") }
                 }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
             ForEach(state.displayWindows.filter { $0.resetsAt != nil }) { w in
                 HStack {
-                    Text(w.displayPoolName + " · " + w.windowLabel).lineLimit(1)
+                    Text(w.displayPoolName + " · " + (w.windowMinutes == 300 ? "5 小时" : w.windowLabel)).lineLimit(1)
+                    if let remaining = w.remainingPercent {
+                        Text("剩余 " + quotaPercentage(remaining)).monospacedDigit()
+                    }
                     Spacer()
                     Text("重置 " + PulseDateHelpers.formatLocalClock(w.resetsAt)).monospacedDigit()
                 }
@@ -228,12 +232,17 @@ struct PopoverView: View {
                 Button("刷新") { Task { await appState.refreshProvider(pid) } }
                     .disabled(appState.isRefreshing || appState.refreshingProviders.contains(pid))
                 Button("复制摘要") {
-                    let amount = (today?.totalTokens ?? 0).formatted()
+                    let amount = today?.totalTokens.formatted() ?? "—"
                     let lines = state.displayWindows.compactMap { w -> String? in
+                        if w.provider == .customCredits {
+                            let used = w.billingUsed?.formatted() ?? "未知"
+                            let left = w.creditsRemaining?.formatted() ?? "未知"
+                            return "\(w.windowLabel) · 已用 \(used) · 剩余 \(left) Credit · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))"
+                        }
                         guard let remaining = w.remainingPercent else { return nil }
                         return "\(w.displayPoolName) \(w.windowLabel) · 剩余 \(PulseDateHelpers.percentNumber(remaining))% · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))"
                     }
-                    var rows = ["\(pid.displayName) · 今日 \(amount) Token · \(today?.eventCount ?? 0) 次调用"]
+                    var rows = [today == nil ? "\(pid.displayName) · 今日暂无记录" : "\(pid.displayName) · 今日 \(amount) Token · \(today?.eventCount ?? 0) 次调用"]
                     if !lines.isEmpty && state.requiresConfirmation(at: Date()) { rows.append("历史快照，等待刷新确认") }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString((rows + lines).joined(separator: "\n"), forType: .string)
@@ -385,6 +394,7 @@ struct PopoverView: View {
 
 private struct ProviderCardView: View {
     let todayMode: Bool
+    let appState: PulseAppState
     let state: ProviderQuotaState
     let todaySummary: ProviderTodaySummary?
     let recent30d: (tokens: Int64, sessions: Int)?
@@ -411,8 +421,11 @@ private struct ProviderCardView: View {
                     Text("暂无本地用量记录").font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 14).padding(.bottom, 12)
                 }
+            } else if state.provider == .customCredits && !state.displayWindows.isEmpty {
+                GatewayRows(windows: state.displayWindows, compact: true)
+                    .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !pctWindows.isEmpty {
-                QuotaGrid(windows: pctWindows, valueMode: valueMode)
+                QuotaGrid(windows: pctWindows, valueMode: valueMode, appState: appState)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
 
@@ -555,13 +568,14 @@ private struct ProviderCardView: View {
 struct QuotaGrid: View {
     let windows: [QuotaWindowSnapshot]
     let valueMode: UsageValueMode
+    let appState: PulseAppState
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                HStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.element.id) { colIndex, window in
-                        QuotaTile(window: window, valueMode: valueMode)
+                        QuotaTile(window: window, valueMode: valueMode, appState: appState)
                         if colIndex == 0, row.count == 2 {
                             Color(nsColor: .separatorColor)
                                 .opacity(0.42)
@@ -585,6 +599,7 @@ struct QuotaGrid: View {
 private struct QuotaTile: View {
     let window: QuotaWindowSnapshot
     let valueMode: UsageValueMode
+    let appState: PulseAppState
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -643,31 +658,21 @@ private struct QuotaTile: View {
     @ViewBuilder
     private func timingLine(now: Date) -> some View {
         if let reset = window.resetsAt {
-            let resetText = CompactCountdown.text(until: reset, from: now).map { "重置 \($0)" } ?? "已到重置时间，待确认"
-            if now < reset, let exhaustion = window.projectedExhaustion() {
-                let outText = "预计 \(CompactCountdown.text(until: exhaustion, from: now) ?? "很快") 用完"
-                HStack(spacing: 4) {
-                    Image(systemName: "hourglass")
+            let resetText = CompactCountdown.text(until: reset, from: now).map {
+                window.windowMinutes == 300 ? "重置 \(PulseDateHelpers.formatLocalClock(reset)) · \($0)" : "重置 \($0)"
+            } ?? "已到重置时间，待确认"
+            VStack(alignment: .leading, spacing: 2) {
+                Label(resetText, systemImage: "clock")
+                    .help(reset.formatted())
+                if now < reset, let exhaustion = appState.forecast(window, now: now), exhaustion > now,
+                   let duration = CompactCountdown.text(until: exhaustion, from: now) {
+                    Label("估算 \(duration) 后用完", systemImage: "hourglass")
                         .foregroundStyle(UsagePalette.warning)
-                    ViewThatFits(in: .horizontal) {
-                        Text("\(outText) · \(resetText)")
-                        Text(outText)
-                    }
-                    .foregroundStyle(.secondary)
+                        .help("按本周期最近一小时内的有效采样估算，详见实时配额")
                 }
-                .font(.caption2)
-                .lineLimit(1)
-            } else {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock")
-                        .foregroundStyle(.tertiary)
-                    Text(resetText)
-                        .help(reset.formatted())
-                        .foregroundStyle(.secondary)
-                }
-                .font(.caption2)
-                .lineLimit(1)
             }
+            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.8)
         } else if window.provider == .antigravity {
             Label("暂无重置时间", systemImage: "clock")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)

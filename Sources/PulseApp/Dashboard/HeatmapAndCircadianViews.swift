@@ -20,14 +20,9 @@ struct HeatmapAndCircadianView: View {
                 content
             }
         }
-        .task {
-            if appState.heatmapCells.isEmpty {
-                await appState.refreshHeatmap()
-            }
-        }
-        .task(id: "\(dayKey.timeIntervalSince1970)-\(appState.selectedProviderFilter?.rawValue ?? "all")-\(appState.lastUpdatedAt?.timeIntervalSince1970 ?? 0)-\(appState.projectSearchQuery)-\(appState.selectedProject?.id ?? "")") {
+        .task(id: DayRequest(appState, dayKey)) {
             ui.hourlyEventsReport = nil
-            ui.selectedHeatmapDay = appState.heatmapCells.first { Calendar.current.isDate($0.date, inSameDayAs: dayKey) }
+            ui.selectedHeatmapDay = appState.visibleDays.first { Calendar.current.isDate($0.date, inSameDayAs: dayKey) }
             await loadDayHourly(for: dayKey)
         }
     }
@@ -36,7 +31,7 @@ struct HeatmapAndCircadianView: View {
         let unit = appState.preferences.tokenUnitStyle
         let cur = appState.preferences.currency
         let rate = appState.exchangeRates[cur]
-        let streak = PulseCalendarGrid.streak(appState.heatmapCells)
+        let streak = PulseCalendarGrid.streak(appState.visibleDays)
         let isToday = Calendar.current.isDateInToday(ui.inspectDate)
 
         return LazyVStack(alignment: .leading, spacing: 14) {
@@ -45,12 +40,10 @@ struct HeatmapAndCircadianView: View {
                 HStack(spacing: 10) {
                     Label("53 周活跃热力图", systemImage: "square.grid.3x3.fill")
                         .font(.headline)
-                    Text("按工具统计 · 点击一天查看小时分布")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    HeatmapScope(appState: appState)
                     Spacer()
                     HStack(spacing: 14) {
-                        Label("活跃 \(appState.heatmapCells.count) 天", systemImage: "flame")
+                        Label("活跃 \(appState.visibleDays.count) 天", systemImage: "flame")
                         Label("连续 \(streak.current) 天", systemImage: "bolt.fill")
                         Label("最长 \(streak.longest) 天", systemImage: "trophy")
                     }
@@ -59,14 +52,15 @@ struct HeatmapAndCircadianView: View {
                 }
 
                 PulseCalendarGrid(
-                    cells: appState.heatmapCells,
+                    cells: appState.visibleDays,
                     selectedDay: $ui.selectedHeatmapDay,
-                    unitStyle: unit, weeks: 53
+                    unitStyle: unit, weeks: 53, anchor: appState.heatmapAnchor
                 ) { pickedDate in
                     ui.inspectDate = pickedDate
+                    ui.showDay = true
                 }
 
-                if let cell = ui.selectedHeatmapDay {
+                if let cell = ui.selectedHeatmapDay, cell.eventCount > 0 {
                     PulseHairline()
                     HStack(spacing: 12) {
                         Text(cell.day)
@@ -142,7 +136,7 @@ struct HeatmapAndCircadianView: View {
                 if let r = ui.hourlyEventsReport, !r.buckets.isEmpty {
                     UsageTrend(appState: appState, ui: ui, report: r, singleDay: true)
                 } else {
-                    ContentUnavailableView("当日暂无用量记录", systemImage: "clock", description: Text("点击上方热力图或切换日期查看小时级分布。"))
+                    ContentUnavailableView("当日暂无用量记录", systemImage: "clock", description: Text(appState.dayRange(ui.inspectDate) == nil ? "日期在筛选范围外，请选择完整周历或切换日期。" : "点击上方热力图或切换日期查看小时级分布。"))
                         .frame(height: 140)
                 }
             }
@@ -224,22 +218,7 @@ struct HeatmapAndCircadianView: View {
     }
 
     private func loadDayHourly(for date: Date) async {
-        let cal = Calendar.current
-        let start = cal.startOfDay(for: date)
-        let end = cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        let engine = AnalyticsEngine(pricing: appState.pricingEngine)
-        let result = try? await engine.buildReport(
-            store: appState.store,
-            startDate: start,
-            endDate: end,
-            isHourly: true,
-            projectGroups: appState.projectGroups,
-            subscriptions: [],
-            projectSearchQuery: appState.projectSearchQuery,
-            projectID: appState.selectedProject?.id,
-            providerFilter: appState.selectedProviderFilter,
-            currencyRatesFromUSD: appState.exchangeRates
-        )
+        let result = try? await appState.dayReport(date)
         guard !Task.isCancelled else { return }
         ui.hourlyEventsReport = result
         ui.hoveredHourlyLabel = nil
@@ -269,6 +248,7 @@ struct UsageTrend: View {
     }
 
     private func bins(_ series: [String]) -> [Bin] {
+        guard !report.buckets.isEmpty else { return [] }
         let cal = Calendar.current
         let hourly = report.isHourly
         let first = appState.selectedRangePreset == .all && !singleDay ? report.buckets.first?.startDate ?? report.startDate : report.startDate
@@ -277,23 +257,24 @@ struct UsageTrend: View {
         let step = hourly ? 1 : max(1, Int(ceil(Double(span) / 90)))
         var data = [Bin]()
         let byKey = Dictionary(grouping: report.stackedByModel, by: \.bucketId)
-        var seen = Set<String>()
-        while date < report.endDate && data.count < 120 {
+        let byStart = Dictionary(grouping: report.buckets, by: \.startDate)
+        let formatter = DateFormatter()
+        formatter.dateFormat = hourly ? "MM-dd HH:mm Z" : "yyyy-MM-dd"
+        while date < report.endDate {
             let start = date
-            let dayKey = PulseDateHelpers.localDayString(from: date)
-            let key = hourly ? dayKey + String(format: " %02d:00", cal.component(.hour, from: date)) : dayKey
-            let label = hourly ? String(key.suffix(5)) : String(key.suffix(5)).replacingOccurrences(of: "-", with: "/")
+            let key = formatter.string(from: max(date, report.startDate))
+            let label = hourly ? String(key.dropLast(6).suffix(5)) : String(key.suffix(5))
             var values = Array(repeating: Int64.zero, count: series.count)
             for _ in 0..<step where date < report.endDate {
-                let lookup = hourly ? key : PulseDateHelpers.localDayString(from: date)
-                if seen.insert(lookup).inserted {
-                    for seg in byKey[lookup] ?? [] {
+                for bucket in byStart[date] ?? [] {
+                    for seg in byKey[bucket.id] ?? [] {
                         if let i = series.firstIndex(of: seg.seriesKey) { values[i] += seg.tokens }
                     }
                 }
-                date = cal.date(byAdding: hourly ? .hour : .day, value: 1, to: date) ?? report.endDate
+                let next = cal.dateInterval(of: hourly ? .hour : .day, for: date)?.end ?? report.endDate
+                date = next > date ? next : report.endDate
             }
-            data.append(Bin(start: start, end: min(report.endDate, date), label: label, key: key, values: values))
+            data.append(Bin(start: max(start, report.startDate), end: min(report.endDate, date), label: label, key: key, values: values))
         }
         return data
     }
@@ -301,22 +282,9 @@ struct UsageTrend: View {
     private func color(_ i: Int) -> Color { PulseTheme.chartPalette[i % PulseTheme.chartPalette.count] }
     private func open(_ bin: Bin) {
         guard bin.total > 0 else { return }
-        if singleDay {
-            appState.customStartDate = bin.start
-            appState.customEndDate = bin.start
-            appState.selectedRangePreset = .custom
-        }
-        let last = bin.end.addingTimeInterval(-1)
-        if !report.isHourly && !Calendar.current.isDate(last, inSameDayAs: bin.start) {
-            appState.customStartDate = bin.start
-            appState.customEndDate = last
-            appState.selectedRangePreset = .custom
-            appState.selectedBucketId = nil
-        } else {
-            appState.selectedBucketId = bin.key
-        }
+        ui.showDay = false
         ui.openSessions()
-        Task { await appState.reloadReports(refreshData: false) }
+        appState.selectInterval(DateInterval(start: bin.start, end: bin.end))
     }
 
     var body: some View {
@@ -357,7 +325,7 @@ struct UsageTrend: View {
                             Text("– " + PulseDateHelpers.localDayString(from: bin.end.addingTimeInterval(-1)))
                         }
                         Spacer()
-                        Text(PulseDateHelpers.formatCompactTokens(bin.total, unitStyle: appState.preferences.tokenUnitStyle) + " Token").bold()
+                        Text(bin.total == 0 ? "无正用量记录" : PulseDateHelpers.formatCompactTokens(bin.total, unitStyle: appState.preferences.tokenUnitStyle) + " Token").bold()
                     } else {
                         Text(report.isHourly ? "按小时" : "按日期")
                         Spacer()
@@ -377,12 +345,14 @@ struct UsageTrend: View {
     }
 }
 
-private struct PulseBars: NSViewRepresentable {
+struct PulseBars: NSViewRepresentable {
     let labels: [String]
     let values: [[Int64]]
     let palette: [Color]
     let unit: TokenUnitStyle
     var detailKeys: [String] = []
+    var pinned: Int? = nil
+    var pickAction = "打开会话"
     var onHighlight: ((Int?) -> Void)?
     var onPick: ((Int) -> Void)?
     func makeNSView(context: Context) -> PulseBarPlot { PulseBarPlot() }
@@ -396,7 +366,7 @@ private struct PulseBars: NSViewRepresentable {
 }
 
 /// Bounded backing store, hit testing by bin index. No per-sample hosting view.
-private final class PulseBarPlot: NSView {
+final class PulseBarPlot: NSView {
     private var names = [String]()
     private var keys = [String]()
     private var values = [[Int64]]()
@@ -405,6 +375,7 @@ private final class PulseBarPlot: NSView {
     var onHighlight: ((Int?) -> Void)?
     var onPick: ((Int) -> Void)?
     private var index: Int?
+    private var pinned: Int?
     private var tracking: NSTrackingArea?
     private var inset: CGFloat { 51 }
     private var span: CGFloat { max(1, bounds.width - inset) }
@@ -414,6 +385,7 @@ private final class PulseBarPlot: NSView {
     func configure(_ data: PulseBars) {
         onHighlight = data.onHighlight
         onPick = data.onPick
+        if pinned != data.pinned { pinned = data.pinned; needsDisplay = true }
         if names != data.labels || keys != data.detailKeys || values != data.values || unit != data.unit || colors.isEmpty {
             if keys != data.detailKeys || names != data.labels { index = nil }
             names = data.labels
@@ -424,7 +396,7 @@ private final class PulseBarPlot: NSView {
             needsDisplay = true
             setAccessibilityElement(true)
             setAccessibilityRole(.group)
-            setAccessibilityLabel("Token 趋势，方向键选择时段" + (onPick == nil ? "" : "，回车打开会话"))
+            setAccessibilityLabel("Token 趋势，方向键选择时段" + (onPick == nil ? "" : "，回车" + data.pickAction))
         }
     }
     override func updateTrackingAreas() {
@@ -486,6 +458,7 @@ private final class PulseBarPlot: NSView {
             NSColor.secondaryLabelColor.withAlphaComponent(0.3).setStroke()
             line.stroke()
         }
+        let focus = pinned ?? index
         let bw = min(42, max(1,pitch*0.73))
         for (i, bins) in values.enumerated() {
             let x = inset + pitch * (CGFloat(i)+0.5) - bw/2
@@ -499,13 +472,14 @@ private final class PulseBarPlot: NSView {
             var y = h+8
             for (j,value) in bins.enumerated() where value > 0 {
                 let height = barHeight * CGFloat(Double(value)/Double(total))
-                colors[j % colors.count].withAlphaComponent(index == nil || index == i ? 0.97 : 0.44).setFill()
+                colors[j % colors.count].withAlphaComponent(focus == nil || focus == i ? 0.97 : 0.44).setFill()
                 NSRect(x:x,y:y-height,width:bw,height:height).fill()
                 y -= height
             }
             NSGraphicsContext.restoreGraphicsState()
         }
-        let count = min(names.count,max(2,Int(span/54)))
+        let width = names.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 44
+        let count = min(names.count,max(2,Int(span/max(54,width + 14))))
         for j in 0..<count {
             let i = Int((Double(j)/Double(max(1,count-1))*Double(names.count-1)).rounded())
             let label = names[i] as NSString
@@ -529,6 +503,7 @@ struct PulseCalendarGrid: View {
     @Binding var selectedDay: DailyHeatmapCell?
     let unitStyle: TokenUnitStyle
     let weeks: Int
+    let anchor: Date
     let pickedDate: (Date) -> Void
     @Environment(\.colorScheme) var scheme
 
@@ -547,7 +522,7 @@ struct PulseCalendarGrid: View {
 
     var body: some View {
         let selected = selectedDay?.day
-        CalendarSurface(cells: cells, weeks: weeks, selected: selected, dark: scheme == .dark, unit: unitStyle) { cell in
+        CalendarSurface(cells: cells, weeks: weeks, anchor: anchor, selected: selected, dark: scheme == .dark, unit: unitStyle) { cell in
             selectedDay = cell
             pickedDate(cell.date)
         }
@@ -561,6 +536,7 @@ struct PulseCalendarGrid: View {
 private struct CalendarSurface: NSViewRepresentable {
     let cells: [DailyHeatmapCell]
     let weeks: Int
+    let anchor: Date
     let selected: String?
     let dark: Bool
     let unit: TokenUnitStyle
@@ -568,7 +544,7 @@ private struct CalendarSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> CalendarDaysView { CalendarDaysView() }
     func updateNSView(_ view: CalendarDaysView, context: Context) {
         view.onChoose = choose
-        view.configure(cells, weeks: weeks, selected: selected, dark: dark, unit: unit)
+        view.configure(cells, weeks: weeks, anchor: anchor, selected: selected, dark: dark, unit: unit)
     }
     static func dismantleNSView(_ view: CalendarDaysView, coordinator: ()) { view.onChoose = nil }
 }
@@ -594,9 +570,9 @@ private final class CalendarDaysView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    func configure(_ cells: [DailyHeatmapCell], weeks: Int, selected: String?, dark: Bool, unit: TokenUnitStyle) {
+    func configure(_ cells: [DailyHeatmapCell], weeks: Int, anchor: Date, selected: String?, dark: Bool, unit: TokenUnitStyle) {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
+        let today = cal.startOfDay(for: anchor)
         if colors.isEmpty || self.dark != dark {
             self.dark = dark
             colors = (0..<5).map { NSColor(PulseTheme.emeraldHeatmap(level: $0, scheme: dark ? .dark : .light)) }
@@ -650,7 +626,7 @@ private final class CalendarDaysView: NSView {
         setAccessibilityValue(index.map { describe(days[$0]) })
     }
     private func describe(_ cell: DailyHeatmapCell) -> String {
-        "\(cell.day)   \(PulseDateHelpers.formatCompactTokens(cell.totalTokens, unitStyle: unit)) Token"
+        cell.eventCount == 0 ? "\(cell.day)   无记录" : "\(cell.day)   \(PulseDateHelpers.formatCompactTokens(cell.totalTokens, unitStyle: unit)) Token"
     }
     override func mouseMoved(with event: NSEvent) { highlight(index(event)) }
     override func mouseExited(with event: NSEvent) { highlight(nil) }

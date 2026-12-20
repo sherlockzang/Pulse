@@ -253,7 +253,7 @@ private struct CodexQuickRow: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
                     if !main.isEmpty {
-                        QuotaGrid(windows: main, valueMode: appState.preferences.valueMode)
+                        QuotaGrid(windows: main, valueMode: appState.preferences.valueMode, appState: appState)
                     }
                     if state.requiresConfirmation(at: Date()) || main.isEmpty {
                         Label(state.health.errorMessage ?? (main.isEmpty ? "尚无额度记录" : "上次同步 · 等待更新"),
@@ -267,7 +267,7 @@ private struct CodexQuickRow: View {
             .accessibilityHint(ui.expanded ? "收起账号详情" : "展开邮箱、到期明细和账号设置")
             if ui.expanded {
                 if !extra.isEmpty {
-                    QuotaGrid(windows: extra, valueMode: appState.preferences.valueMode)
+                    QuotaGrid(windows: extra, valueMode: appState.preferences.valueMode, appState: appState)
                 }
                 if let billing = state.windows.first(where: { ($0.creditsRemaining ?? 0) > 0 || $0.billingUsed != nil }) {
                     BillingRow(window: billing, valueMode: appState.preferences.valueMode, currency: appState.preferences.currency,
