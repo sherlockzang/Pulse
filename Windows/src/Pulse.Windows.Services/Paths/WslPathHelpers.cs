@@ -11,7 +11,7 @@ public static class WslPathHelpers
     {
         if (rawUtf16Output.Length == 0) return [];
         // wsl.exe -l -v emits UTF-16LE (often with BOM and NUL padding)
-        var text = System.Text.Encoding.Unicode.GetString(rawUtf16Output)
+        var text = global::System.Text.Encoding.Unicode.GetString(rawUtf16Output)
             .Replace("\0", "")
             .TrimStart('\uFEFF');
 
