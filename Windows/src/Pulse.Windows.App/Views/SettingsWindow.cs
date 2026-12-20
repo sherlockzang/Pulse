@@ -25,20 +25,25 @@ public sealed class SettingsWindow : Window
 {
     private readonly PulseAppState _state;
     private readonly FloatingWidgetManager _floating;
+    private readonly Action _onThemeChanged;
     private readonly NavigationView _nav;
     private readonly ContentPresenter _host = new();
+    private readonly Action<PulseUpdateStatus> _onUpdateStatusChanged;
     private string _section = "general";
     private string? _pricingDraft;
+    private bool _isClosed;
 
-    public SettingsWindow(PulseAppState state, FloatingWidgetManager floating, string? initialSection = null)
+    public SettingsWindow(PulseAppState state, FloatingWidgetManager floating, string? initialSection = null, Action? onThemeChanged = null)
     {
         _state = state;
         _floating = floating;
-        if (!string.IsNullOrEmpty(initialSection))
+        _onThemeChanged = onThemeChanged ?? ApplyTheme;
+        _onUpdateStatusChanged = _ =>
         {
-            if (initialSection.StartsWith("pricing:")) { _section = "pricing"; _pricingDraft = initialSection["pricing:".Length..]; }
-            else _section = initialSection;
-        }
+            if (!_isClosed && _section == "updates")
+                DispatcherQueue.TryEnqueue(Render);
+        };
+        ParseSection(initialSection);
 
         Title = "Pulse 设置";
         SystemBackdrop = new MicaBackdrop();
@@ -68,9 +73,53 @@ public sealed class SettingsWindow : Window
         };
 
         Content = _nav;
-        foreach (var o in _nav.MenuItems)
-            if (o is NavigationViewItem i && i.Tag is string t && t == _section) { _nav.SelectedItem = i; break; }
+        ApplyTheme();
+        SelectNavItem(_section);
+        _state.Updater.StatusChanged += _onUpdateStatusChanged;
+        Closed += (_, _) =>
+        {
+            _isClosed = true;
+            _state.Updater.StatusChanged -= _onUpdateStatusChanged;
+        };
         Render();
+    }
+
+    public void ApplyTheme()
+    {
+        if (Content is FrameworkElement fe)
+        {
+            fe.RequestedTheme = _state.Preferences.AppearanceEnum switch
+            {
+                AppAppearanceMode.Light => ElementTheme.Light,
+                AppAppearanceMode.Dark => ElementTheme.Dark,
+                _ => ElementTheme.Default
+            };
+        }
+    }
+
+    public void NavigateTo(string? section)
+    {
+        ParseSection(section);
+        SelectNavItem(_section);
+        Render();
+    }
+
+    private void ParseSection(string? initialSection)
+    {
+        if (string.IsNullOrEmpty(initialSection)) return;
+        if (initialSection.StartsWith("pricing:"))
+        {
+            _section = "pricing";
+            var draft = initialSection["pricing:".Length..];
+            _pricingDraft = string.IsNullOrEmpty(draft) ? null : draft;
+        }
+        else _section = initialSection;
+    }
+
+    private void SelectNavItem(string tag)
+    {
+        foreach (var o in _nav.MenuItems)
+            if (o is NavigationViewItem i && i.Tag is string t && t == tag) { _nav.SelectedItem = i; break; }
     }
 
     private void Render()
@@ -116,6 +165,7 @@ public sealed class SettingsWindow : Window
         {
             _state.Preferences.AppearanceMode = themeBox.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" };
             _state.SavePreferences();
+            _onThemeChanged();
         };
         p.Children.Add(themeBox);
 
@@ -183,6 +233,24 @@ public sealed class SettingsWindow : Window
             FontSize = 12, Opacity = 0.72, TextWrapping = TextWrapping.Wrap
         });
 
+        var winWidgetsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var regBtn = new Button { Content = "注册 Windows 11 系统小组件" };
+        var regStatus = new TextBlock { FontSize = 11, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+        regBtn.Click += (_, _) =>
+        {
+            try
+            {
+                var script = Path.Combine(AppContext.BaseDirectory, "register-win11-widgets.ps1");
+                if (!File.Exists(script)) { regStatus.Text = "未找到 register-win11-widgets.ps1（便携版请从发布包运行）"; return; }
+                global::System.Diagnostics.Process.Start(new global::System.Diagnostics.ProcessStartInfo("pwsh.exe", $"-ExecutionPolicy Bypass -File \"{script}\"") { UseShellExecute = true });
+                regStatus.Text = "已启动注册脚本…";
+            }
+            catch (Exception ex) { regStatus.Text = $"启动失败：{ex.Message}"; }
+        };
+        winWidgetsRow.Children.Add(regBtn);
+        winWidgetsRow.Children.Add(regStatus);
+        p.Children.Add(winWidgetsRow);
+
         var masterToggle = new ToggleSwitch { Header = "启用桌面悬浮小组件（默认关闭）", IsOn = _state.Preferences.FloatingWidgetsEnabled };
         masterToggle.Toggled += (_, _) =>
         {
@@ -208,12 +276,17 @@ public sealed class SettingsWindow : Window
             var sz = new ComboBox { ItemsSource = new[] { "小", "中", "大" }, SelectedIndex = cfg.Size switch { "medium" => 1, "large" => 2, _ => 0 }, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
             sz.SelectionChanged += (_, _) =>
             {
-                cfg.Size = sz.SelectedIndex switch { 1 => "medium", 2 => "large", _ => "small" };
+                (cfg.Size, cfg.Width, cfg.Height) = sz.SelectedIndex switch
+                {
+                    1 => ("medium", 340, 190),
+                    2 => ("large", 380, 320),
+                    _ => ("small", 190, 165)
+                };
                 _state.SavePreferences(); _floating.SyncWithPreferences();
             };
 
             var op = new Slider { Minimum = 0.45, Maximum = 1.0, StepFrequency = 0.05, Value = cfg.Opacity, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
-            op.ValueChanged += (_, _) => { cfg.Opacity = op.Value; _state.SavePreferences(); _floating.SyncWithPreferences(); };
+            op.ValueChanged += (_, _) => { cfg.Opacity = op.Value; _state.Preferences.Save(); _floating.SyncWithPreferences(); };
 
             var lk = new CheckBox { Content = "锁定位置", IsChecked = cfg.Locked, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
             lk.Click += (_, _) => { cfg.Locked = lk.IsChecked == true; _state.SavePreferences(); _floating.SyncWithPreferences(); };
@@ -248,7 +321,7 @@ public sealed class SettingsWindow : Window
         p.Children.Add(wslBox);
 
         var agyWatch = new TextBox { Header = "Antigravity 持续读取额度 JSON 文件（可选）", Text = _state.Preferences.AntigravityWatchFile, PlaceholderText = @"例如：C:\Users\you\.gemini\antigravity-usage.json" };
-        agyWatch.TextChanged += (_, _) => { _state.Preferences.AntigravityWatchFile = agyWatch.Text.Trim(); _state.Preferences.Save(); };
+        agyWatch.LostFocus += (_, _) => { _state.Preferences.AntigravityWatchFile = agyWatch.Text.Trim(); _state.Preferences.Save(); };
         p.Children.Add(agyWatch);
 
         p.Children.Add(new TextBlock { Text = "安全凭据（存入 Windows 凭据管理器 / DPAPI，禁止明文落盘）", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
@@ -286,14 +359,18 @@ public sealed class SettingsWindow : Window
         var saveBtn = new Button { Content = "保存自定义价格" };
         saveBtn.Click += async (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(modelBox.Text)) return;
-            double.TryParse(inBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var i);
-            double.TryParse(outBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var o);
-            double.TryParse(crBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var c);
-            var rec = new CustomPricingRecord($"custom:{modelBox.Text.Trim().ToLowerInvariant()}", null, modelBox.Text.Trim(), i, o, c, 0, DateTime.UtcNow.ToString("yyyy-MM-dd"), "用户自定义", DateTimeOffset.UtcNow);
-            await _state.Store.UpsertCustomPricingRuleAsync(rec);
-            await _state.LoadCachedStateAsync();
-            Render();
+            try
+            {
+                if (string.IsNullOrWhiteSpace(modelBox.Text)) return;
+                double.TryParse(inBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var i);
+                double.TryParse(outBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var o);
+                double.TryParse(crBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var c);
+                var rec = new CustomPricingRecord($"custom:{modelBox.Text.Trim().ToLowerInvariant()}", null, modelBox.Text.Trim(), Math.Max(0, i), Math.Max(0, o), Math.Max(0, c), 0, DateTime.UtcNow.ToString("yyyy-MM-dd"), "用户自定义", DateTimeOffset.UtcNow);
+                await _state.Store.UpsertCustomPricingRuleAsync(rec);
+                await _state.LoadCachedStateAsync();
+                Render();
+            }
+            catch { }
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         row.Children.Add(inBox); row.Children.Add(outBox); row.Children.Add(crBox);
@@ -304,6 +381,26 @@ public sealed class SettingsWindow : Window
         p.Children.Add(syncOr);
 
         p.Children.Add(new TextBlock { Text = $"内置规则 {_state.Pricing.BuiltInRules.Count} 条 · 自定义规则 {_state.CustomPricingRules.Count} 条 · OpenRouter {_state.Pricing.OpenRouterRules.Count} 条", FontSize = 12, Opacity = 0.72 });
+
+        foreach (var cr in _state.CustomPricingRules)
+        {
+            var crRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            crRow.Children.Add(new TextBlock { Text = $"{cr.ModelPattern} · 入 ${cr.InputPerMTok} / 出 ${cr.OutputPerMTok} / 缓 ${cr.CacheReadPerMTok}", FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+            var del = new Button { Content = "删除", FontSize = 11 };
+            var ruleId = cr.Id;
+            del.Click += async (_, _) =>
+            {
+                try
+                {
+                    await _state.Store.DeleteCustomPricingRuleAsync(ruleId);
+                    await _state.LoadCachedStateAsync();
+                    Render();
+                }
+                catch { }
+            };
+            crRow.Children.Add(del);
+            p.Children.Add(crRow);
+        }
         return p;
     }
 
@@ -342,16 +439,18 @@ public sealed class SettingsWindow : Window
 
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var chk = new Button { Content = s.IsChecking ? "检查中…" : "立即检查更新", IsEnabled = !s.IsChecking };
-        chk.Click += async (_, _) => { await u.CheckForUpdatesAsync(manual: true); Render(); };
+        chk.Click += async (_, _) => { try { await u.CheckForUpdatesAsync(manual: true); } catch { } Render(); };
         btnRow.Children.Add(chk);
 
         if (!string.IsNullOrEmpty(s.AvailableVersion))
         {
-            var dl = new Button { Content = s.IsDownloading ? $"下载中 {s.DownloadProgressPercent}%" : $"下载并验证 v{s.AvailableVersion}" };
-            dl.Click += async (_, _) => { await u.DownloadUpdateAsync(); Render(); };
-            var inst = new Button { Content = "安装并重启", IsEnabled = s.DownloadProgressPercent >= 100 };
+            var dl = new Button { Content = s.IsDownloading ? $"下载中 {s.DownloadProgressPercent}%" : $"下载并验证 v{s.AvailableVersion}", IsEnabled = !s.IsDownloading };
+            dl.Click += async (_, _) => { try { await u.DownloadUpdateAsync(); } catch { } Render(); };
+            var inst = new Button { Content = "安装并重启", IsEnabled = !s.IsDownloading && s.DownloadProgressPercent >= 100 };
             inst.Click += (_, _) => u.InstallAndRestart();
-            btnRow.Children.Add(dl); btnRow.Children.Add(inst);
+            var skip = new Button { Content = "跳过此版本" };
+            skip.Click += (_, _) => { u.SkipCurrentAvailable(); _state.Preferences.UpdateSkippedVersion = u.SkippedVersion; _state.SavePreferences(); Render(); };
+            btnRow.Children.Add(dl); btnRow.Children.Add(inst); btnRow.Children.Add(skip);
         }
         p.Children.Add(btnRow);
 
@@ -364,8 +463,23 @@ public sealed class SettingsWindow : Window
         };
         p.Children.Add(ch);
 
+        var launchChk = new ToggleSwitch { Header = "启动时检查更新", IsOn = _state.Preferences.UpdateCheckOnLaunch };
+        launchChk.Toggled += (_, _) => { _state.Preferences.UpdateCheckOnLaunch = launchChk.IsOn; u.CheckOnLaunch = launchChk.IsOn; _state.SavePreferences(); };
+        var autoChk = new ToggleSwitch { Header = "定期后台自动检查（默认每 24 小时）", IsOn = _state.Preferences.UpdateAutoCheck };
+        autoChk.Toggled += (_, _) => { _state.Preferences.UpdateAutoCheck = autoChk.IsOn; u.AutoCheckEnabled = autoChk.IsOn; _state.SavePreferences(); };
+        var autoDl = new ToggleSwitch { Header = "发现新版本后自动在后台下载并校验", IsOn = _state.Preferences.UpdateAutoDownload };
+        autoDl.Toggled += (_, _) => { _state.Preferences.UpdateAutoDownload = autoDl.IsOn; u.AutoDownload = autoDl.IsOn; _state.SavePreferences(); };
+        p.Children.Add(launchChk); p.Children.Add(autoChk); p.Children.Add(autoDl);
+
+        if (!string.IsNullOrEmpty(_state.Preferences.UpdateSkippedVersion))
+        {
+            var resetSkip = new Button { Content = $"重置已跳过的版本（v{_state.Preferences.UpdateSkippedVersion}）" };
+            resetSkip.Click += (_, _) => { u.ResetSkippedVersion(); _state.Preferences.UpdateSkippedVersion = null; _state.SavePreferences(); Render(); };
+            p.Children.Add(resetSkip);
+        }
+
         var feed = new TextBox { Header = "自定义 HTTPS 更新源（可选，留空使用 GitHub Releases）", Text = _state.Preferences.UpdateCustomFeedUrl };
-        feed.TextChanged += (_, _) => { _state.Preferences.UpdateCustomFeedUrl = feed.Text.Trim(); u.CustomFeedUrl = feed.Text.Trim(); _state.Preferences.Save(); };
+        feed.LostFocus += (_, _) => { _state.Preferences.UpdateCustomFeedUrl = feed.Text.Trim(); u.CustomFeedUrl = feed.Text.Trim(); _state.Preferences.Save(); };
         p.Children.Add(feed);
         return p;
     }

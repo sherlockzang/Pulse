@@ -70,6 +70,8 @@ public static class PulseColors
 
 public static class ProviderIconFactory
 {
+    private static readonly Dictionary<string, SvgImageSource> SvgCache = new(StringComparer.OrdinalIgnoreCase);
+
     public static FrameworkElement Create(ProviderId provider, double size = 18, bool colored = true)
     {
         var slug = provider.IconSlug();
@@ -80,14 +82,23 @@ public static class ProviderIconFactory
 
         if (File.Exists(path))
         {
-            var img = new Image
+            try
             {
-                Width = size,
-                Height = size,
-                Source = new SvgImageSource(new Uri(path)) { RasterizePixelWidth = size * 2, RasterizePixelHeight = size * 2 },
-                Stretch = Stretch.Uniform
-            };
-            return img;
+                var cacheKey = $"{path}|{(int)Math.Round(size * 2)}";
+                if (!SvgCache.TryGetValue(cacheKey, out var src))
+                {
+                    src = new SvgImageSource(new Uri(path)) { RasterizePixelWidth = size * 2, RasterizePixelHeight = size * 2 };
+                    SvgCache[cacheKey] = src;
+                }
+                return new Image
+                {
+                    Width = size,
+                    Height = size,
+                    Source = src,
+                    Stretch = Stretch.Uniform
+                };
+            }
+            catch { /* Fall through to typographic badge */ }
         }
 
         // Clean typographic fallback
@@ -136,7 +147,7 @@ public sealed class QuotaProgressTrack : Grid
             Width = 1.5,
             Height = height + 4,
             CornerRadius = new CornerRadius(1),
-            Background = new SolidColorBrush(Color.FromArgb(185, 255, 255, 255)),
+            Background = new SolidColorBrush(Color.FromArgb(185, 160, 160, 160)),
             HorizontalAlignment = HorizontalAlignment.Left,
             Visibility = expectedUsedFraction.HasValue ? Visibility.Visible : Visibility.Collapsed
         };
@@ -145,13 +156,20 @@ public sealed class QuotaProgressTrack : Grid
         Children.Add(fill);
         Children.Add(marker);
 
+        ActualThemeChanged += (_, _) =>
+        {
+            var dark = ActualTheme != ElementTheme.Light;
+            marker.Background = new SolidColorBrush(dark ? Color.FromArgb(190, 255, 255, 255) : Color.FromArgb(190, 20, 20, 20));
+        };
+
         SizeChanged += (_, e) =>
         {
             var w = e.NewSize.Width;
-            if (w <= 0) return;
-            var f = Math.Clamp(displayFraction, 0, 1);
+            if (!double.IsFinite(w) || w <= 0) return;
+            var safeDisp = double.IsFinite(displayFraction) ? displayFraction : 0;
+            var f = Math.Clamp(safeDisp, 0, 1);
             fill.Width = f > 0 ? Math.Max(height, w * f) : 0;
-            if (expectedUsedFraction.HasValue)
+            if (expectedUsedFraction.HasValue && double.IsFinite(expectedUsedFraction.Value))
             {
                 var exp = showRemaining ? (1.0 - Math.Clamp(expectedUsedFraction.Value, 0, 1)) : Math.Clamp(expectedUsedFraction.Value, 0, 1);
                 marker.Margin = new Thickness(Math.Clamp(w * exp - 0.75, 0, Math.Max(0, w - 1.5)), -2, 0, -2);
@@ -322,8 +340,9 @@ public sealed class PulseSparklineControl : Canvas
         area.Points.Add(new Point(0, size.Height));
         for (var i = 0; i < values.Count; i++)
         {
+            var safeVal = double.IsFinite(values[i]) ? values[i] : min;
             var x = i * stepX;
-            var y = 2 + (size.Height - 4) * (1.0 - (values[i] - min) / span);
+            var y = 2 + (size.Height - 4) * (1.0 - Math.Clamp((safeVal - min) / span, 0, 1));
             line.Points.Add(new Point(x, y));
             area.Points.Add(new Point(x, y));
         }

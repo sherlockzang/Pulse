@@ -21,6 +21,7 @@ public sealed class CodexProviderAdapter : IProviderAdapter
     private readonly Func<bool> _autoAuthEnabled;
 
     private ResetCacheEntry? _resetCache;
+    private DateTimeOffset? _backoffUntil;
 
     private sealed record ResetCacheEntry(
         string AccountHash,
@@ -92,7 +93,7 @@ public sealed class CodexProviderAdapter : IProviderAdapter
     {
         var sync = await SyncLocalSessionsAsync(ct).ConfigureAwait(false);
 
-        if (_onlineEnabled())
+        if (_onlineEnabled() && (_backoffUntil is null || now >= _backoffUntil.Value))
         {
             var (token, accountId) = ReadAuth();
             if (!string.IsNullOrEmpty(token))
@@ -101,6 +102,14 @@ public sealed class CodexProviderAdapter : IProviderAdapter
                 {
                     var headers = BuildWhamHeaders(token, accountId);
                     var resp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri("https://chatgpt.com/backend-api/wham/usage"), headers, null, 12), ct).ConfigureAwait(false);
+                    if (resp.StatusCode == 429)
+                    {
+                        var retryAfter = TimeSpan.FromSeconds(120);
+                        if (resp.Headers.TryGetValue("Retry-After", out var ra) && int.TryParse(ra, out var secs) && secs > 0)
+                            retryAfter = TimeSpan.FromSeconds(Math.Min(secs, 3600));
+                        _backoffUntil = now + retryAfter;
+                        return FallbackLocalOrStatus(sync, ProviderHealthStatus.Stale, "Codex 请求受限（已退避）", $"HTTP 429，{retryAfter.TotalSeconds:F0}s 后重试");
+                    }
                     if (resp.StatusCode is 401 or 403)
                     {
                         _resetCache = null;
@@ -176,9 +185,9 @@ public sealed class CodexProviderAdapter : IProviderAdapter
             {
                 using var doc = JsonDocument.Parse(resp.Body);
                 var parsed = CodexResetCards.Parse(doc.RootElement);
-                if (parsed is not null)
+                if (parsed is not null && parsed.Count == expectedCount)
                 {
-                    var complete = parsed.Count == expectedCount && parsed.Dates.Count == expectedCount;
+                    var complete = parsed.Dates.Count == expectedCount;
                     _resetCache = new ResetCacheEntry(accountHash, expectedCount, parsed, now, complete);
                     return parsed;
                 }

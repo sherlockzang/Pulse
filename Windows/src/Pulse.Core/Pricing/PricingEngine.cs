@@ -130,8 +130,8 @@ public sealed class PricingEngine
             [
                 new("gpt-6.3-astra", ["gpt-6.3 astra"], 8.0, 40.0, 0.4, 10.0, null, null, 272_000, 2.0, 1.5, null, "2026-12-13", null, "Embedded fallback"),
                 new("gpt-6.2-sol", ["gpt-6.2 sol"], 2.0, 10.0, 0.1, 2.5, null, null, 272_000, 2.0, 1.5, null, "2026-11-18", null, "Embedded fallback"),
-                new("gpt-6.1-terra", null, 1.5, 8.0, 0.15, 1.875, null, null, 272_000, 2.0, 1.5, null, "2026-10-15", null, "Embedded fallback"),
-                new("gemini-helium", ["gemini-4-helium"], 2.0, 12.0, 0.2, 0.0, null, null, null, null, null, null, "2026-10-01", null, "Embedded fallback")
+                new("gpt-6.1-terra", null, 1.0, 5.0, 0.05, 1.25, null, null, 272_000, 2.0, 1.5, null, "2026-10-15", null, "Embedded fallback"),
+                new("gemini-helium", ["gemini-4-helium"], 1.5, 7.5, 0.075, 0.0, null, null, null, null, null, null, "2026-10-01", null, "Embedded fallback")
             ];
         }
 
@@ -186,9 +186,11 @@ public sealed class PricingEngine
                 if (!item.TryGetProperty("pricing", out var pr) || pr.ValueKind != JsonValueKind.Object) continue;
                 var prompt = ParseDouble(pr, "prompt") * 1_000_000.0;
                 var comp = ParseDouble(pr, "completion") * 1_000_000.0;
-                if (prompt <= 0 && comp <= 0) continue;
-                var cRead = ParseDouble(pr, "input_cache_read") * 1_000_000.0;
-                var cWrite = ParseDouble(pr, "input_cache_write") * 1_000_000.0;
+                if (!double.IsFinite(prompt) || !double.IsFinite(comp) || prompt < 0 || comp < 0) continue;
+                var cRead = Math.Max(0, ParseDouble(pr, "input_cache_read") * 1_000_000.0);
+                var cWrite = Math.Max(0, ParseDouble(pr, "input_cache_write") * 1_000_000.0);
+                if (!double.IsFinite(cRead)) cRead = 0;
+                if (!double.IsFinite(cWrite)) cWrite = 0;
                 var aliases = new List<string>();
                 if (item.TryGetProperty("canonical_slug", out var slug) && slug.ValueKind == JsonValueKind.String)
                 {
@@ -270,22 +272,24 @@ public sealed class PricingEngine
         var candidates = NormalizedCandidates(modelId);
         var utcDay = at.ToUniversalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        // 1. Custom rules (highest precedence, sorted by UpdatedAt DESC)
-        foreach (var rule in CustomRules.OrderByDescending(r => r.UpdatedAt))
+        // 1. Custom rules (highest precedence: match candidate specificity first, then UpdatedAt DESC)
+        foreach (var c in candidates)
         {
-            if (rule.Provider.HasValue && provider.HasValue && rule.Provider.Value != provider.Value)
-                continue;
-            var pat = rule.ModelPattern.Trim().ToLowerInvariant();
-            if (candidates.Contains(pat, StringComparer.OrdinalIgnoreCase))
+            var matched = CustomRules
+                .Where(r => (!r.Provider.HasValue || !provider.HasValue || r.Provider.Value == provider.Value)
+                            && string.Equals(r.ModelPattern.Trim(), c, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(r => r.UpdatedAt)
+                .FirstOrDefault();
+            if (matched is not null)
             {
                 return new PricingRule(
-                    rule.ModelPattern, null, rule.InputPerMTok, rule.OutputPerMTok,
-                    rule.CacheReadPerMTok, rule.CacheWritePerMTok, null, null, null, null, null, null,
-                    rule.EffectiveDate, null, string.IsNullOrWhiteSpace(rule.SourceNote) ? "自定义价格" : rule.SourceNote);
+                    matched.ModelPattern, null, matched.InputPerMTok, matched.OutputPerMTok,
+                    matched.CacheReadPerMTok, matched.CacheWritePerMTok, null, null, null, null, null, null,
+                    matched.EffectiveDate, null, string.IsNullOrWhiteSpace(matched.SourceNote) ? "自定义价格" : matched.SourceNote);
             }
         }
 
-        // 2. Built-in UTC effective-dated rules
+        // 2. Built-in UTC effective-dated rules (skip expired rules so OpenRouter can fill in)
         foreach (var c in candidates)
         {
             if (!_builtInIndex.TryGetValue(c, out var list) || list.Count == 0) continue;
@@ -299,7 +303,7 @@ public sealed class PricingEngine
                 .Where(r => r.EndDate is null)
                 .OrderBy(r => r.EffectiveDate, StringComparer.Ordinal)
                 .FirstOrDefault();
-            return fallback ?? list[0];
+            if (fallback is not null) return fallback;
         }
 
         // 3. OpenRouter catalog (lowest precedence)
@@ -365,13 +369,13 @@ public sealed class PricingEngine
         var rate5m = rule.CacheWrite5mPerMTok ?? rule.CacheWritePerMTok;
         var rate1h = rule.CacheWrite1hPerMTok ?? (ev.Provider == ProviderId.Claude ? rule.InputPerMTok * 2.0 : rule.CacheWritePerMTok);
 
-        var cost = (
+        var cost = Math.Max(0, (
             freshInput * rule.InputPerMTok * inputMult +
             cacheRead * rule.CacheReadPerMTok * inputMult +
             cacheWrite5m * rate5m * inputMult +
             cacheWrite1h * rate1h * inputMult +
             output * rule.OutputPerMTok * outputMult
-        ) / 1_000_000.0;
+        ) / 1_000_000.0);
 
         var cacheSavings = cacheRead * Math.Max(0, (rule.InputPerMTok - rule.CacheReadPerMTok) * inputMult) / 1_000_000.0;
 

@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Velopack;
+using Velopack.Locators;
 using Velopack.Sources;
 
 namespace Pulse.Windows.Services.Updates;
@@ -27,12 +29,13 @@ public sealed record PulseUpdateStatus(
 /// signed manifest verification (pulse-win-manifest.json + .sig). Completely isolated from
 /// macOS Sparkle / appcast.xml. User data lives in %LOCALAPPDATA%\Pulse and is untouched across updates.
 /// </summary>
-public sealed class PulseUpdateService
+public sealed class PulseUpdateService : IDisposable
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private UpdateManager? _manager;
     private UpdateInfo? _pendingInfo;
     private SignedUpdateManifest? _verifiedManifest;
+    private bool _downloadedVerified;
 
     public string CurrentVersion { get; }
     public string GitHubRepo { get; }
@@ -58,9 +61,19 @@ public sealed class PulseUpdateService
             UpdateManifestVerifier.ComputePublicKeyFingerprint(publicKeyPem), null);
     }
 
+    public string GetEffectiveVelopackChannel()
+    {
+        var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
+        return Channel == UpdateChannel.Beta ? $"{arch}-beta" : arch;
+    }
+
     private UpdateManager CreateManager()
     {
-        var opts = new UpdateOptions { ExplicitChannel = Channel == UpdateChannel.Beta ? "win-beta" : "win" };
+        var opts = new UpdateOptions
+        {
+            ExplicitChannel = GetEffectiveVelopackChannel(),
+            AllowVersionDowngrade = true
+        };
         if (!string.IsNullOrWhiteSpace(CustomFeedUrl))
             return new UpdateManager(new SimpleWebSource(CustomFeedUrl.TrimEnd('/')), opts);
 
@@ -76,9 +89,14 @@ public sealed class PulseUpdateService
         try
         {
             _manager = CreateManager();
-            if (!_manager.IsInstalled && !manual)
+            if (!_manager.IsInstalled)
             {
-                UpdateStatus(Status with { IsChecking = false, LastCheckedAt = DateTimeOffset.Now });
+                UpdateStatus(Status with
+                {
+                    IsChecking = false,
+                    LastCheckedAt = DateTimeOffset.Now,
+                    ErrorMessage = manual ? "当前为便携版（未通过 Setup.exe 安装），不支持原地自动更新。请前往 GitHub Releases 下载新版。" : null
+                });
                 return;
             }
 
@@ -87,6 +105,7 @@ public sealed class PulseUpdateService
             {
                 _pendingInfo = null;
                 _verifiedManifest = null;
+                _downloadedVerified = false;
                 UpdateStatus(Status with { IsChecking = false, AvailableVersion = null, ReleaseNotes = null, SignatureVerified = false, LastCheckedAt = DateTimeOffset.Now });
                 return;
             }
@@ -102,21 +121,56 @@ public sealed class PulseUpdateService
             var verify = await FetchAndVerifyManifestAsync(targetVer, ct).ConfigureAwait(false);
             if (!verify.IsValid || verify.Manifest is null)
             {
-                _pendingInfo = null;
-                _verifiedManifest = null;
-                UpdateStatus(Status with
-                {
-                    IsChecking = false,
-                    AvailableVersion = null,
-                    SignatureVerified = false,
-                    LastCheckedAt = DateTimeOffset.Now,
-                    ErrorMessage = verify.Reason
-                });
+                RejectUpdate(verify.Reason);
                 return;
+            }
+
+            // Bind signed manifest version & channel to what Velopack offered (prevents cross-release replay)
+            var expectedChannel = Channel == UpdateChannel.Beta ? "beta" : "stable";
+            if (!string.Equals(verify.Manifest.Version, targetVer, StringComparison.OrdinalIgnoreCase))
+            {
+                RejectUpdate($"签名清单版本（{verify.Manifest.Version}）与目标版本（{targetVer}）不一致，已拒绝。");
+                return;
+            }
+            if (!string.Equals(verify.Manifest.Channel, expectedChannel, StringComparison.OrdinalIgnoreCase))
+            {
+                RejectUpdate($"签名清单通道（{verify.Manifest.Channel}）与当前通道（{expectedChannel}）不一致，已拒绝。");
+                return;
+            }
+
+            // Pre-download verification: full package (and every delta) MUST appear in the signed manifest
+            var fullAsset = verify.Manifest.Assets.FirstOrDefault(a =>
+                string.Equals(a.FileName, info.TargetFullRelease.FileName, StringComparison.OrdinalIgnoreCase));
+            if (fullAsset is null)
+            {
+                RejectUpdate($"目标安装包 {info.TargetFullRelease.FileName} 未在签名清单中登记，已拒绝。");
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(info.TargetFullRelease.SHA256)
+                && !string.Equals(info.TargetFullRelease.SHA256, fullAsset.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                RejectUpdate("目标安装包 SHA-256 与签名清单不一致，已拒绝。");
+                return;
+            }
+            if (info.DeltasToTarget is not null)
+            {
+                foreach (var delta in info.DeltasToTarget)
+                {
+                    var dAsset = verify.Manifest.Assets.FirstOrDefault(a =>
+                        string.Equals(a.FileName, delta.FileName, StringComparison.OrdinalIgnoreCase));
+                    if (dAsset is null
+                        || (!string.IsNullOrWhiteSpace(delta.SHA256)
+                            && !string.Equals(delta.SHA256, dAsset.Sha256, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        RejectUpdate($"增量更新包 {delta.FileName} 未通过签名清单校验，已拒绝。");
+                        return;
+                    }
+                }
             }
 
             _pendingInfo = info;
             _verifiedManifest = verify.Manifest;
+            _downloadedVerified = false;
             UpdateStatus(Status with
             {
                 IsChecking = false,
@@ -141,11 +195,27 @@ public sealed class PulseUpdateService
         }
     }
 
+    private void RejectUpdate(string reason)
+    {
+        _pendingInfo = null;
+        _verifiedManifest = null;
+        _downloadedVerified = false;
+        UpdateStatus(Status with
+        {
+            IsChecking = false,
+            AvailableVersion = null,
+            SignatureVerified = false,
+            LastCheckedAt = DateTimeOffset.Now,
+            ErrorMessage = reason
+        });
+    }
+
     public async Task DownloadUpdateAsync(CancellationToken ct = default)
     {
         if (_manager is null || _pendingInfo is null || _verifiedManifest is null) return;
         if (Status.IsDownloading) return;
 
+        _downloadedVerified = false;
         UpdateStatus(Status with { IsDownloading = true, DownloadProgressPercent = 0, ErrorMessage = null });
         try
         {
@@ -154,35 +224,69 @@ public sealed class PulseUpdateService
                 UpdateStatus(Status with { DownloadProgressPercent = Math.Clamp(pct, 0, 100) });
             }, cancelToken: ct).ConfigureAwait(false);
 
-            // Verify downloaded package SHA-256 against the ECDSA-signed manifest
+            // Fail-closed SHA-256 verification against the ECDSA-signed manifest
             var assetName = _pendingInfo.TargetFullRelease.FileName;
             var expectedAsset = _verifiedManifest.Assets.FirstOrDefault(a =>
                 string.Equals(a.FileName, assetName, StringComparison.OrdinalIgnoreCase));
-            var appPackagesDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "packages"));
-            var candidatePath = Directory.Exists(appPackagesDir) ? Path.Combine(appPackagesDir, assetName) : "";
+            var packagesDir = ResolvePackagesDir();
+            var candidatePath = !string.IsNullOrEmpty(packagesDir) ? Path.Combine(packagesDir, assetName) : "";
 
-            if (expectedAsset is not null && !string.IsNullOrEmpty(candidatePath) && File.Exists(candidatePath))
+            if (expectedAsset is null || string.IsNullOrEmpty(candidatePath) || !File.Exists(candidatePath))
             {
-                if (!UpdateManifestVerifier.VerifyFileSha256(candidatePath, expectedAsset.Sha256))
+                _pendingInfo = null;
+                _verifiedManifest = null;
+                _downloadedVerified = false;
+                UpdateStatus(Status with
                 {
-                    try { File.Delete(candidatePath); } catch { }
-                    _pendingInfo = null;
-                    UpdateStatus(Status with { IsDownloading = false, DownloadProgressPercent = 0, SignatureVerified = false, ErrorMessage = "下载包 SHA-256 与签名清单不符，已删除并拒绝安装。" });
-                    return;
-                }
+                    IsDownloading = false,
+                    DownloadProgressPercent = 0,
+                    SignatureVerified = false,
+                    ErrorMessage = "无法定位已下载的安装包进行 SHA-256 校验，已拒绝安装。"
+                });
+                return;
             }
 
+            if (!UpdateManifestVerifier.VerifyFileSha256(candidatePath, expectedAsset.Sha256))
+            {
+                try { File.Delete(candidatePath); } catch { }
+                _pendingInfo = null;
+                _verifiedManifest = null;
+                _downloadedVerified = false;
+                UpdateStatus(Status with
+                {
+                    IsDownloading = false,
+                    DownloadProgressPercent = 0,
+                    SignatureVerified = false,
+                    ErrorMessage = "下载包 SHA-256 与签名清单不符，已删除并拒绝安装。"
+                });
+                return;
+            }
+
+            _downloadedVerified = true;
             UpdateStatus(Status with { IsDownloading = false, DownloadProgressPercent = 100 });
         }
         catch (Exception ex)
         {
+            _downloadedVerified = false;
             UpdateStatus(Status with { IsDownloading = false, ErrorMessage = $"下载更新失败：{ex.Message}" });
         }
     }
 
+    private static string ResolvePackagesDir()
+    {
+        try
+        {
+            var located = VelopackLocator.Current.PackagesDir;
+            if (!string.IsNullOrWhiteSpace(located) && Directory.Exists(located))
+                return located;
+        }
+        catch { }
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "packages"));
+    }
+
     public void InstallAndRestart()
     {
-        if (_manager is null || _pendingInfo is null) return;
+        if (_manager is null || _pendingInfo is null || !_downloadedVerified) return;
         _manager.ApplyUpdatesAndRestart(_pendingInfo);
     }
 
@@ -192,6 +296,8 @@ public sealed class PulseUpdateService
         {
             SkippedVersion = Status.AvailableVersion;
             _pendingInfo = null;
+            _verifiedManifest = null;
+            _downloadedVerified = false;
             UpdateStatus(Status with { AvailableVersion = null });
         }
     }
@@ -200,18 +306,20 @@ public sealed class PulseUpdateService
 
     private async Task<UpdateManifestVerifier.VerificationResult> FetchAndVerifyManifestAsync(string version, CancellationToken ct)
     {
+        var vpkChannel = GetEffectiveVelopackChannel();
+        var manifestName = $"pulse-{vpkChannel}-manifest.json";
         var baseUrl = !string.IsNullOrWhiteSpace(CustomFeedUrl)
             ? CustomFeedUrl.TrimEnd('/')
             : $"https://github.com/{GitHubRepo}/releases/download/win-v{version}";
         try
         {
-            var manifestBytes = await _http.GetByteArrayAsync($"{baseUrl}/pulse-win-manifest.json", ct).ConfigureAwait(false);
-            var sigText = await _http.GetStringAsync($"{baseUrl}/pulse-win-manifest.json.sig", ct).ConfigureAwait(false);
+            var manifestBytes = await _http.GetByteArrayAsync($"{baseUrl}/{manifestName}", ct).ConfigureAwait(false);
+            var sigText = await _http.GetStringAsync($"{baseUrl}/{manifestName}.sig", ct).ConfigureAwait(false);
             return UpdateManifestVerifier.VerifyManifestSignature(manifestBytes, sigText, PublicKeyPem);
         }
         catch (Exception ex)
         {
-            return new UpdateManifestVerifier.VerificationResult(false, $"无法获取签名更新清单：{ex.Message}");
+            return new UpdateManifestVerifier.VerificationResult(false, $"无法获取签名更新清单（{manifestName}）：{ex.Message}");
         }
     }
 
@@ -220,4 +328,6 @@ public sealed class PulseUpdateService
         Status = s;
         StatusChanged?.Invoke(s);
     }
+
+    public void Dispose() => _http.Dispose();
 }

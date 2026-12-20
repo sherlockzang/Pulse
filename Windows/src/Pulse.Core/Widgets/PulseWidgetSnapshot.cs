@@ -189,7 +189,12 @@ public static class AdaptiveCardTemplateBuilder
             ["type"] = "AdaptiveCard",
             ["$schema"] = "http://adaptivecards.io/schemas/adaptive-card.json",
             ["version"] = "1.5",
-            ["selectAction"] = new Dictionary<string, object> { ["type"] = "Action.OpenUrl", ["url"] = deepLink },
+            ["selectAction"] = new Dictionary<string, object>
+            {
+                ["type"] = "Action.Execute",
+                ["verb"] = "open",
+                ["data"] = new Dictionary<string, object> { ["action"] = "open", ["url"] = deepLink }
+            },
             ["body"] = body
         };
         return JsonSerializer.Serialize(card);

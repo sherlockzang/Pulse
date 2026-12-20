@@ -78,7 +78,15 @@ public sealed class WindowsCredentialStore : ICredentialStore
                         UserName = account
                     };
                     if (CredWrite(ref cred, 0))
+                    {
+                        // Remove any stale DPAPI fallback copy so old secrets never shadow updates
+                        lock (_lock)
+                        {
+                            var map = ReadDpapiMap();
+                            if (map.Remove(account)) WriteDpapiMap(map);
+                        }
                         return;
+                    }
                 }
                 finally
                 {
@@ -87,6 +95,11 @@ public sealed class WindowsCredentialStore : ICredentialStore
             }
         }
 
+        // Remove any stale Credential Manager copy so Read() returns the updated DPAPI value
+        if (OperatingSystem.IsWindows())
+        {
+            try { CredDelete(TargetPrefix + account, CredTypeGeneric, 0); } catch { }
+        }
         lock (_lock)
         {
             var map = ReadDpapiMap();
@@ -138,7 +151,7 @@ public sealed class WindowsCredentialStore : ICredentialStore
         public uint Type;
         public string TargetName;
         public string? Comment;
-        public long LastWritten;
+        public global::System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
         public uint CredentialBlobSize;
         public IntPtr CredentialBlob;
         public uint Persist;
@@ -148,13 +161,13 @@ public sealed class WindowsCredentialStore : ICredentialStore
         public string? UserName;
     }
 
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DllImport("advapi32.dll", EntryPoint = "CredWriteW", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CredWrite([In] ref CREDENTIAL userCredential, [In] uint flags);
 
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CredRead(string target, uint type, int reservedFlag, out IntPtr credentialPtr);
 
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CredDelete(string target, uint type, int flags);
 
     [DllImport("advapi32.dll", SetLastError = true)]

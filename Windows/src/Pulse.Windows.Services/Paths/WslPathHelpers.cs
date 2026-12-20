@@ -7,7 +7,7 @@ public static class WslPathHelpers
 {
     public sealed record WslDistroInfo(string Name, int Version, bool IsDefault, string? UserHome = null);
 
-    public static IReadOnlyList<WslDistroInfo> ParseWslListVerbose(byte[] rawUtf16Output)
+    public static IReadOnlyList<WslDistroInfo> ParseWslListVerbose(byte[] rawUtf16Output, bool runningOnly = true)
     {
         if (rawUtf16Output.Length == 0) return [];
         // wsl.exe -l -v emits UTF-16LE (often with BOM and NUL padding)
@@ -26,8 +26,19 @@ public static class WslPathHelpers
             var isDefault = line.StartsWith('*');
             if (isDefault) line = line[1..].TrimStart();
             var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2) continue;
+            if (parts.Length < 3) continue;
             var name = parts[0];
+            // Never cold-boot Docker helper VMs or unrelated container runtimes
+            if (name.Equals("docker-desktop", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("docker-desktop-data", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("rancher-desktop", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("podman-machine", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var state = parts[1];
+            if (runningOnly && !string.Equals(state, "Running", StringComparison.OrdinalIgnoreCase))
+                continue;
             var version = int.TryParse(parts[^1], out var v) ? v : 2;
             list.Add(new WslDistroInfo(name, version, isDefault));
         }
@@ -54,6 +65,14 @@ public static class WslPathHelpers
         if (prefix is null) return rawCwd;
 
         var trimmed = rawCwd.Trim();
+        // Map WSL /mnt/<drive>/... back to Windows <DRIVE>:\... so project analytics stay unified
+        if (trimmed.StartsWith("/mnt/", StringComparison.OrdinalIgnoreCase) && trimmed.Length >= 7
+            && char.IsAsciiLetter(trimmed[5]) && (trimmed[6] == '/' || trimmed.Length == 6))
+        {
+            var drive = char.ToUpperInvariant(trimmed[5]);
+            var rest = trimmed.Length > 6 ? trimmed[6..].TrimStart('/').Replace('/', '\\') : "";
+            return string.IsNullOrEmpty(rest) ? $"{drive}:\\" : $"{drive}:\\{rest}";
+        }
         // Skip Windows drive-letter paths (e.g., C:\proj or /C:/proj)
         if (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':') return trimmed;
         if (trimmed.Length >= 3 && trimmed[0] == '/' && char.IsAsciiLetter(trimmed[1]) && trimmed[2] == ':')

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Pulse.Core.Abstractions;
@@ -30,7 +31,7 @@ public sealed class PulseAppState : IDisposable
     public QuotaAlertEngine AlertEngine { get; } = new();
     public PulseUpdateService Updater { get; }
 
-    public Dictionary<ProviderId, ProviderQuotaState> QuotaStates { get; } = new();
+    public ConcurrentDictionary<ProviderId, ProviderQuotaState> QuotaStates { get; } = new();
     public TodayMenuSummary TodaySummary { get; private set; } = TodayMenuSummary.Empty;
     public Dictionary<ProviderId, (long Tokens, int Sessions)> Recent30dByProvider { get; private set; } = new();
     public HashSet<ProviderId> ProvidersWithUsageEvents { get; private set; } = [];
@@ -83,7 +84,17 @@ public sealed class PulseAppState : IDisposable
         Paths = new WindowsPathDiscovery(() => Preferences.WslMode, () => Preferences.CustomPaths);
         StatusClient = new ServiceStatusClient(Http);
 
-        var (ver, repo, pubKey) = ReadBundledVersionMeta();
+        // Register Windows NTFS ACL hardening hook for UsageSharingExporter (keeps Pulse.Core cross-platform)
+        UsageSharingExporter.RestrictFileHandler = WindowsFileSecurity.RestrictToCurrentUser;
+
+        var (ver, repo, pubKey, bundledChannel) = ReadBundledVersionMeta();
+        if (string.IsNullOrWhiteSpace(Preferences.UpdateChannel))
+        {
+            Preferences.UpdateChannel = string.Equals(bundledChannel, "beta", StringComparison.OrdinalIgnoreCase) || ver.Contains('-')
+                ? "beta"
+                : "stable";
+            Preferences.Save();
+        }
         Updater = new PulseUpdateService(ver, repo, pubKey, Preferences.UpdateCustomFeedUrl)
         {
             Channel = Preferences.UpdateChannelEnum,
@@ -124,7 +135,7 @@ public sealed class PulseAppState : IDisposable
         }
     }
 
-    private static (string Version, string Repo, string PubKey) ReadBundledVersionMeta()
+    private static (string Version, string Repo, string PubKey, string Channel) ReadBundledVersionMeta()
     {
         try
         {
@@ -136,11 +147,12 @@ public sealed class PulseAppState : IDisposable
                 return (
                     r.TryGetProperty("marketingVersion", out var v) ? v.GetString() ?? "2.6.2" : "2.6.2",
                     r.TryGetProperty("githubRepo", out var g) ? g.GetString() ?? "sherlockzang/Pulse" : "sherlockzang/Pulse",
-                    r.TryGetProperty("updateManifestPublicKeyPem", out var k) ? k.GetString() ?? "" : "");
+                    r.TryGetProperty("updateManifestPublicKeyPem", out var k) ? k.GetString() ?? "" : "",
+                    r.TryGetProperty("channel", out var c) ? c.GetString() ?? "stable" : "stable");
             }
         }
         catch { }
-        return ("2.6.2", "sherlockzang/Pulse", "");
+        return ("2.6.2", "sherlockzang/Pulse", "", "stable");
     }
 
     public void Start()
@@ -150,15 +162,20 @@ public sealed class PulseAppState : IDisposable
 
         _ = Task.Run(async () =>
         {
-            await LoadCachedStateAsync(ct).ConfigureAwait(false);
-            await RefreshAllAsync(force: true, ct).ConfigureAwait(false);
-            await RefreshServiceStatusesAsync(force: false, ct).ConfigureAwait(false);
-            if (!PricingEngine.IsOpenRouterCacheFresh())
-                await SyncOpenRouterPricingAsync(ct).ConfigureAwait(false);
-            if (!LiveExchangeRateStore.IsCacheFresh())
-                await SyncExchangeRatesAsync(ct).ConfigureAwait(false);
-            if (Preferences.UpdateCheckOnLaunch)
-                await Updater.CheckForUpdatesAsync(manual: false, ct).ConfigureAwait(false);
+            try
+            {
+                await LoadCachedStateAsync(ct).ConfigureAwait(false);
+                await RefreshAllAsync(force: true, ct).ConfigureAwait(false);
+                await RefreshServiceStatusesAsync(force: false, ct).ConfigureAwait(false);
+                if (!PricingEngine.IsOpenRouterCacheFresh())
+                    await SyncOpenRouterPricingAsync(ct).ConfigureAwait(false);
+                if (!LiveExchangeRateStore.IsCacheFresh())
+                    await SyncExchangeRatesAsync(ct).ConfigureAwait(false);
+                if (Preferences.UpdateCheckOnLaunch)
+                    await Updater.CheckForUpdatesAsync(manual: false, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch { /* Keep background service alive on transient startup errors */ }
         }, ct);
 
         var watchDirs = new List<string>();
@@ -198,15 +215,24 @@ public sealed class PulseAppState : IDisposable
         _ = Task.Run(async () =>
         {
             var lastUpdateCheck = DateTimeOffset.UtcNow;
-            while (await _cadenceTimer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            try
             {
-                await RefreshAllAsync(force: false, ct).ConfigureAwait(false);
-                if (Preferences.UpdateAutoCheck && (DateTimeOffset.UtcNow - lastUpdateCheck).TotalHours >= Math.Max(12, Preferences.UpdateIntervalHours))
+                while (await _cadenceTimer.WaitForNextTickAsync(ct).ConfigureAwait(false))
                 {
-                    lastUpdateCheck = DateTimeOffset.UtcNow;
-                    await Updater.CheckForUpdatesAsync(manual: false, ct).ConfigureAwait(false);
+                    try
+                    {
+                        await RefreshAllAsync(force: false, ct).ConfigureAwait(false);
+                        if (Preferences.UpdateAutoCheck && (DateTimeOffset.UtcNow - lastUpdateCheck).TotalHours >= Math.Max(12, Preferences.UpdateIntervalHours))
+                        {
+                            lastUpdateCheck = DateTimeOffset.UtcNow;
+                            await Updater.CheckForUpdatesAsync(manual: false, ct).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { /* Never let a single failed tick kill the cadence loop */ }
                 }
             }
+            catch (OperationCanceledException) { }
         }, ct);
     }
 

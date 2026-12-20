@@ -3,9 +3,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$WidgetsDir = Join-Path $PSScriptRoot "..\Widgets"
-if (-not (Test-Path (Join-Path $WidgetsDir "AppxManifest.xml"))) {
-    $WidgetsDir = Join-Path $PSScriptRoot "..\src\Pulse.Windows.Widgets"
+
+# Prefer co-located Widgets\ directory inside published/installed Pulse folder
+$Candidates = @(
+    (Join-Path $PSScriptRoot "Widgets"),
+    (Join-Path $PSScriptRoot "..\Widgets"),
+    (Join-Path $PSScriptRoot "..\src\Pulse.Windows.Widgets")
+)
+$WidgetsDir = $Candidates | Where-Object { Test-Path (Join-Path $_ "AppxManifest.xml") } | Select-Object -First 1
+if (-not $WidgetsDir) {
+    throw "Cannot locate Widgets\AppxManifest.xml relative to $PSScriptRoot."
 }
 $Manifest = Resolve-Path (Join-Path $WidgetsDir "AppxManifest.xml")
 

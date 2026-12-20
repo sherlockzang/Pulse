@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -19,18 +20,23 @@ namespace Pulse.Windows.App.FloatingWidgets;
 /// <summary>
 /// Manages optional lightweight native WinUI 3 floating desktop widgets (all 6 macOS widgets).
 /// Strictly OFF by default — creates ZERO windows, ZERO timers, and ZERO processes when disabled.
+/// Auto-hides while fullscreen apps/games/presentations are active (via SHQueryUserNotificationState).
 /// Shares the main process's PulseWidgetSnapshot cache (zero duplicate log scans/API calls).
 /// </summary>
 public sealed class FloatingWidgetManager : IDisposable
 {
     private readonly PulseAppState _state;
     private readonly Action<string> _openDeepLink;
+    private readonly DispatcherQueue _dispatcher;
     private readonly Dictionary<string, FloatingWidgetWindow> _windows = new(StringComparer.Ordinal);
+    private DispatcherTimer? _fullscreenTimer;
+    private bool _hiddenForFullscreen;
 
-    public FloatingWidgetManager(PulseAppState state, Action<string> openDeepLink)
+    public FloatingWidgetManager(PulseAppState state, Action<string> openDeepLink, DispatcherQueue dispatcher)
     {
         _state = state;
         _openDeepLink = openDeepLink;
+        _dispatcher = dispatcher;
         _state.WidgetSnapshotUpdated += OnSnapshotUpdated;
     }
 
@@ -43,45 +49,108 @@ public sealed class FloatingWidgetManager : IDisposable
         }
 
         var enabledIds = new HashSet<string>(StringComparer.Ordinal);
+        var spawnIndex = 0;
         foreach (var cfg in _state.Preferences.FloatingWidgets.Where(w => w.Enabled))
         {
             enabledIds.Add(cfg.KindId);
             if (_windows.TryGetValue(cfg.KindId, out var existing))
             {
-                existing.ApplyConfig(cfg);
+                existing.ApplyTheme();
+                existing.ApplyConfig(cfg, spawnIndex);
                 existing.Render(_state.LatestWidgetSnapshot);
             }
             else
             {
-                var win = new FloatingWidgetWindow(cfg, _state, _openDeepLink, () =>
+                var idx = spawnIndex;
+                var win = new FloatingWidgetWindow(cfg, _state, _openDeepLink, idx, () =>
                 {
                     cfg.Enabled = false;
                     _state.SavePreferences();
                     SyncWithPreferences();
                 });
+                win.Closed += (_, _) =>
+                {
+                    if (_windows.Remove(cfg.KindId) && _windows.Count == 0)
+                        StopFullscreenWatcher();
+                };
                 _windows[cfg.KindId] = win;
                 win.Render(_state.LatestWidgetSnapshot);
-                win.Activate();
+                if (!_hiddenForFullscreen) win.Activate();
             }
+            spawnIndex++;
         }
 
         foreach (var id in _windows.Keys.Where(k => !enabledIds.Contains(k)).ToList())
         {
-            _windows[id].Close();
+            var old = _windows[id];
             _windows.Remove(id);
+            try { old.Close(); } catch { }
+        }
+
+        if (_windows.Count > 0) StartFullscreenWatcher();
+        else StopFullscreenWatcher();
+    }
+
+    public void ApplyTheme()
+    {
+        foreach (var w in _windows.Values)
+        {
+            w.ApplyTheme();
+            w.Render(_state.LatestWidgetSnapshot);
         }
     }
 
     private void OnSnapshotUpdated(PulseWidgetSnapshot snap)
     {
+        // Always marshal onto the UI thread BEFORE inspecting _windows to avoid cross-thread races
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_windows.Count == 0) return;
+            foreach (var win in _windows.Values.ToList())
+            {
+                try { win.Render(snap); } catch { }
+            }
+        });
+    }
+
+    private void StartFullscreenWatcher()
+    {
+        if (_fullscreenTimer is not null) return;
+        _fullscreenTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _fullscreenTimer.Tick += (_, _) => CheckFullscreenState();
+        _fullscreenTimer.Start();
+    }
+
+    private void StopFullscreenWatcher()
+    {
+        _fullscreenTimer?.Stop();
+        _fullscreenTimer = null;
+        _hiddenForFullscreen = false;
+    }
+
+    private void CheckFullscreenState()
+    {
         if (_windows.Count == 0) return;
-        foreach (var win in _windows.Values)
-            win.DispatcherQueue.TryEnqueue(() => win.Render(snap));
+        try
+        {
+            if (SHQueryUserNotificationState(out var qstate) != 0) return;
+            // 2 = QUNS_BUSY, 3 = QUNS_RUNNING_D3D_FULL_SCREEN, 4 = QUNS_PRESENTATION_MODE
+            var shouldHide = qstate is 2 or 3 or 4;
+            if (shouldHide == _hiddenForFullscreen) return;
+            _hiddenForFullscreen = shouldHide;
+            foreach (var w in _windows.Values.ToList())
+            {
+                if (shouldHide) w.AppWindow.Hide();
+                else w.AppWindow.Show();
+            }
+        }
+        catch { }
     }
 
     public void CloseAll()
     {
-        foreach (var w in _windows.Values)
+        StopFullscreenWatcher();
+        foreach (var w in _windows.Values.ToList())
         {
             try { w.Close(); } catch { }
         }
@@ -93,6 +162,9 @@ public sealed class FloatingWidgetManager : IDisposable
         _state.WidgetSnapshotUpdated -= OnSnapshotUpdated;
         CloseAll();
     }
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
 }
 
 public sealed class FloatingWidgetWindow : Window
@@ -107,8 +179,10 @@ public sealed class FloatingWidgetWindow : Window
     private readonly Border _frame = new();
     private readonly ContentPresenter _host = new();
     private readonly IntPtr _hwnd;
+    private bool _applyingBounds;
+    private double _lastScale = 1.0;
 
-    public FloatingWidgetWindow(FloatingWidgetConfig cfg, PulseAppState state, Action<string> openDeepLink, Action onHide)
+    public FloatingWidgetWindow(FloatingWidgetConfig cfg, PulseAppState state, Action<string> openDeepLink, int spawnIndex, Action onHide)
     {
         _cfg = cfg;
         _state = state;
@@ -137,25 +211,61 @@ public sealed class FloatingWidgetWindow : Window
         _frame.CornerRadius = new CornerRadius(14);
         _frame.Padding = new Thickness(14);
         _frame.BorderThickness = new Thickness(1);
-        _frame.BorderBrush = new SolidColorBrush(Color.FromArgb(55, 255, 255, 255));
+        // Transparent background ensures hit-testing across empty space (drag / double-tap / context menu)
+        _frame.Background = new SolidColorBrush(Colors.Transparent);
         _frame.Child = _host;
         _frame.Opacity = Math.Clamp(cfg.Opacity, 0.4, 1.0);
 
-        // Native borderless drag when unlocked
+        // Native borderless drag when unlocked (only after pointer actually moves past drag threshold so DoubleTapped still fires!)
+        PointInt32? pressStartScreen = null;
         _frame.PointerPressed += (_, e) =>
         {
             var pt = e.GetCurrentPoint(_frame);
             if (!pt.Properties.IsLeftButtonPressed || _cfg.Locked) return;
-            ReleaseCapture();
-            SendMessage(_hwnd, 0x00A1 /* WM_NCLBUTTONDOWN */, new IntPtr(2) /* HTCAPTION */, IntPtr.Zero);
-            SaveCurrentBounds();
+            GetCursorPos(out var sp);
+            pressStartScreen = new PointInt32(sp.X, sp.Y);
         };
+        _frame.PointerMoved += (_, e) =>
+        {
+            if (pressStartScreen is null || _cfg.Locked) return;
+            var pt = e.GetCurrentPoint(_frame);
+            if (!pt.Properties.IsLeftButtonPressed) { pressStartScreen = null; return; }
+            GetCursorPos(out var sp);
+            if (Math.Abs(sp.X - pressStartScreen.Value.X) >= 5 || Math.Abs(sp.Y - pressStartScreen.Value.Y) >= 5)
+            {
+                pressStartScreen = null;
+                ReleaseCapture();
+                SendMessage(_hwnd, 0x00A1 /* WM_NCLBUTTONDOWN */, new IntPtr(2) /* HTCAPTION */, IntPtr.Zero);
+                SaveCurrentBounds();
+            }
+        };
+        _frame.PointerReleased += (_, _) => pressStartScreen = null;
 
         _frame.DoubleTapped += (_, _) => _openDeepLink(kind.DeepLink(_state.LatestWidgetSnapshot.TopModelsPeriodLabel));
         _frame.ContextFlyout = BuildContextMenu(kind);
 
+        AppWindow.Changed += (_, args) =>
+        {
+            if (!_applyingBounds && (args.DidPositionChange || args.DidSizeChange))
+                SaveCurrentBounds();
+        };
+
         Content = _frame;
-        ApplyConfig(cfg);
+        ApplyTheme();
+        ApplyConfig(cfg, spawnIndex);
+    }
+
+    public void ApplyTheme()
+    {
+        var theme = _state.Preferences.AppearanceEnum switch
+        {
+            AppAppearanceMode.Light => ElementTheme.Light,
+            AppAppearanceMode.Dark => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+        _frame.RequestedTheme = theme;
+        var isDark = _frame.ActualTheme != ElementTheme.Light;
+        _frame.BorderBrush = new SolidColorBrush(isDark ? Color.FromArgb(55, 255, 255, 255) : Color.FromArgb(45, 0, 0, 0));
     }
 
     private MenuFlyout BuildContextMenu(PulseWidgetKind kind)
@@ -168,7 +278,7 @@ public sealed class FloatingWidgetWindow : Window
             {
                 _cfg.Size = sz; _cfg.Width = w; _cfg.Height = h;
                 _state.SavePreferences();
-                ApplyConfig(_cfg);
+                ApplyConfig(_cfg, 0);
                 Render(_state.LatestWidgetSnapshot);
             };
             menu.Items.Add(mi);
@@ -201,26 +311,55 @@ public sealed class FloatingWidgetWindow : Window
         return menu;
     }
 
-    public void ApplyConfig(FloatingWidgetConfig cfg)
+    public void ApplyConfig(FloatingWidgetConfig cfg, int spawnIndex)
     {
-        _frame.Opacity = Math.Clamp(cfg.Opacity, 0.4, 1.0);
-        if (AppWindow.Presenter is OverlappedPresenter op) op.IsResizable = !cfg.Locked;
+        _applyingBounds = true;
+        try
+        {
+            _frame.Opacity = Math.Clamp(cfg.Opacity, 0.4, 1.0);
+            if (AppWindow.Presenter is OverlappedPresenter op) op.IsResizable = !cfg.Locked;
 
-        var target = new PointInt32((int)(cfg.X ?? 60), (int)(cfg.Y ?? 60));
-        var work = DisplayArea.GetFromPoint(target, DisplayAreaFallback.Primary).WorkArea;
-        var w = Math.Clamp((int)cfg.Width, 160, work.Width - 20);
-        var h = Math.Clamp((int)cfg.Height, 120, work.Height - 20);
-        var x = Math.Clamp((int)(cfg.X ?? (work.X + work.Width - w - 32)), work.X, work.X + work.Width - w);
-        var y = Math.Clamp((int)(cfg.Y ?? (work.Y + 48)), work.Y, work.Y + work.Height - h);
-        AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
+            var ptProbe = new PointInt32((int)(cfg.X ?? 60), (int)(cfg.Y ?? 60));
+            var work = DisplayArea.GetFromPoint(ptProbe, DisplayAreaFallback.Primary).WorkArea;
+            _lastScale = GetMonitorScale(ptProbe.X, ptProbe.Y);
+
+            // Convert DIP dimensions in config to physical pixels for AppWindow.MoveAndResize
+            var w = Math.Clamp((int)Math.Round(cfg.Width * _lastScale), (int)(160 * _lastScale), Math.Max(160, work.Width - 20));
+            var h = Math.Clamp((int)Math.Round(cfg.Height * _lastScale), (int)(120 * _lastScale), Math.Max(120, work.Height - 20));
+            var defaultX = work.X + work.Width - w - (int)(32 * _lastScale) - (spawnIndex % 3) * (int)(28 * _lastScale);
+            var defaultY = work.Y + (int)(48 * _lastScale) + (spawnIndex % 6) * (int)(36 * _lastScale);
+            var x = Math.Clamp((int)(cfg.X ?? defaultX), work.X, Math.Max(work.X, work.X + work.Width - w));
+            var y = Math.Clamp((int)(cfg.Y ?? defaultY), work.Y, Math.Max(work.Y, work.Y + work.Height - h));
+            AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
+        }
+        finally
+        {
+            _applyingBounds = false;
+        }
     }
 
     private void SaveCurrentBounds()
     {
         var pos = AppWindow.Position;
         var sz = AppWindow.Size;
-        _cfg.X = pos.X; _cfg.Y = pos.Y; _cfg.Width = sz.Width; _cfg.Height = sz.Height;
+        var scale = Math.Max(1.0, _lastScale);
+        _cfg.X = pos.X;
+        _cfg.Y = pos.Y;
+        _cfg.Width = Math.Round(sz.Width / scale);
+        _cfg.Height = Math.Round(sz.Height / scale);
         _state.Preferences.Save();
+    }
+
+    private static double GetMonitorScale(int x, int y)
+    {
+        try
+        {
+            var hMon = MonitorFromPoint(new POINT { X = x, Y = y }, 2);
+            if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, 0, out var dpiX, out _) == 0 && dpiX > 0)
+                return Math.Max(1.0, dpiX / 96.0);
+        }
+        catch { }
+        return 1.0;
     }
 
     public void Render(PulseWidgetSnapshot snap)
@@ -334,6 +473,10 @@ public sealed class FloatingWidgetWindow : Window
         return grid;
     }
 
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);

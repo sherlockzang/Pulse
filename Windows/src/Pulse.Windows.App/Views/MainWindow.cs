@@ -29,15 +29,21 @@ public sealed class MainWindow : Window
     private readonly TextBlock _footerStatus = new() { FontSize = 11, Opacity = 0.72 };
     private readonly TextBlock _quotaCardText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _rangeBar = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+    private readonly List<Button> _presetButtons = [];
+    private readonly Border _filterBanner = new();
+    private readonly TextBlock _filterBannerText = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _currencyBtn = new();
     private readonly Button _refreshBtn = new();
+    private readonly Action _onStateChanged;
     private string _activePage = "overview";
     private DispatcherTimer? _suspendTimer;
+    private bool _isClosed;
 
     public MainWindow(PulseAppState state, Action<string?> openSettings)
     {
         _state = state;
         _openSettings = openSettings;
+        _onStateChanged = () => { if (!_isClosed) DispatcherQueue.TryEnqueue(RenderCurrentPage); };
 
         Title = "Pulse";
         SystemBackdrop = new MicaBackdrop();
@@ -89,18 +95,40 @@ public sealed class MainWindow : Window
             }
         };
 
-        // Right content host with unified top toolbar
+        // Right content host with unified top toolbar + active filter banner
         var rightRoot = new Grid();
+        rightRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rightRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rightRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var toolbar = BuildToolbar();
         rightRoot.Children.Add(toolbar);
-        Grid.SetRow(_pageHost, 1);
+
+        var clearFilterBtn = new Button { Content = "清除筛选", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+        clearFilterBtn.Click += (_, _) =>
+        {
+            _state.SelectedProviderFilter = null;
+            _state.SelectedBucketId = null;
+            _state.SelectedProjectId = null;
+            _ = _state.ReloadReportsAsync();
+        };
+        var bannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _filterBannerText, clearFilterBtn } };
+        _filterBanner.Margin = new Thickness(20, 0, 20, 6);
+        _filterBanner.Padding = new Thickness(12, 6, 12, 6);
+        _filterBanner.CornerRadius = new CornerRadius(8);
+        _filterBanner.Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(36, 76, 141, 246));
+        _filterBanner.BorderBrush = new SolidColorBrush(global::Windows.UI.Color.FromArgb(90, 76, 141, 246));
+        _filterBanner.BorderThickness = new Thickness(1);
+        _filterBanner.Visibility = Visibility.Collapsed;
+        _filterBanner.Child = bannerRow;
+        Grid.SetRow(_filterBanner, 1);
+        rightRoot.Children.Add(_filterBanner);
+
+        Grid.SetRow(_pageHost, 2);
         rightRoot.Children.Add(_pageHost);
         _nav.Content = rightRoot;
 
-        // Keyboard shortcuts: Ctrl+R refresh, Ctrl+, settings, Ctrl+Shift+S sidebar, Ctrl+1..6 pages
+        // Keyboard shortcuts: Ctrl+R refresh, Ctrl+, settings, Ctrl+Shift+S sidebar, Ctrl+0 overview, Ctrl+1..6 pages
         _nav.KeyDown += (_, e) =>
         {
             var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
@@ -109,6 +137,7 @@ public sealed class MainWindow : Window
             if (e.Key == VirtualKey.R) { _ = _state.RefreshAllAsync(true); e.Handled = true; }
             else if (e.Key == (VirtualKey)188 /* VK_OEM_COMMA */) { _openSettings(null); e.Handled = true; }
             else if (shift && e.Key == VirtualKey.S) { _nav.IsPaneOpen = !_nav.IsPaneOpen; e.Handled = true; }
+            else if (e.Key == VirtualKey.Number0) { Navigate("overview", null); e.Handled = true; }
             else if (e.Key == VirtualKey.Number1) { Navigate("overview", null); e.Handled = true; }
             else if (e.Key == VirtualKey.Number2) { Navigate("quotas", null); e.Handled = true; }
             else if (e.Key == VirtualKey.Number3) { Navigate("sessions", null); e.Handled = true; }
@@ -120,8 +149,15 @@ public sealed class MainWindow : Window
         Content = _nav;
         ApplyTheme();
 
-        _state.StateChanged += () => DispatcherQueue.TryEnqueue(RenderCurrentPage);
-        Closed += (_, _) => _state.SetDashboardVisible(false);
+        _state.StateChanged += _onStateChanged;
+        Closed += (_, _) =>
+        {
+            _isClosed = true;
+            _suspendTimer?.Stop();
+            _state.StateChanged -= _onStateChanged;
+            _pageHost.Content = null;
+            _state.SetDashboardVisible(false);
+        };
         AppWindow.Changed += (_, e) =>
         {
             if (e.DidPresenterChange && AppWindow.Presenter is OverlappedPresenter op)
@@ -192,6 +228,12 @@ public sealed class MainWindow : Window
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        // Prev / Next period step buttons
+        var prevBtn = new Button { Content = "‹", FontSize = 13, Padding = new Thickness(8, 3, 8, 3) };
+        ToolTipService.SetToolTip(prevBtn, "上一时段");
+        prevBtn.Click += (_, _) => StepPeriod(-1);
+        _rangeBar.Children.Add(prevBtn);
+
         var presets = new (string Label, TimeRangePreset Preset)[]
         {
             ("今天", TimeRangePreset.Today),
@@ -203,9 +245,15 @@ public sealed class MainWindow : Window
         foreach (var (lbl, preset) in presets)
         {
             var b = new Button { Content = lbl, FontSize = 12, Padding = new Thickness(10, 4, 10, 4), Tag = preset };
-            b.Click += (_, _) => { _state.SelectedRangePreset = preset; _state.SelectedBucketId = null; _ = _state.ReloadReportsAsync(); };
+            b.Click += (_, _) => { _state.SelectedRangePreset = preset; _state.SelectedBucketId = null; _state.SelectedProjectId = null; _ = _state.ReloadReportsAsync(); };
+            _presetButtons.Add(b);
             _rangeBar.Children.Add(b);
         }
+
+        var nextBtn = new Button { Content = "›", FontSize = 13, Padding = new Thickness(8, 3, 8, 3) };
+        ToolTipService.SetToolTip(nextBtn, "下一时段");
+        nextBtn.Click += (_, _) => StepPeriod(1);
+        _rangeBar.Children.Add(nextBtn);
 
         // Custom date range Flyout
         var customBtn = new Button { Content = "自定义", FontSize = 12, Padding = new Thickness(10, 4, 10, 4) };
@@ -241,9 +289,9 @@ public sealed class MainWindow : Window
         var exportBtn = new Button { Content = new FontIcon { Glyph = "\uEDE1", FontSize = 14 } };
         var expMenu = new MenuFlyout();
         var ej = new MenuFlyoutItem { Text = "导出 JSON…" };
-        ej.Click += async (_, _) => await ExportAsync("json");
+        ej.Click += async (_, _) => await SafeExportAsync("json");
         var ec = new MenuFlyoutItem { Text = "导出 CSV…" };
-        ec.Click += async (_, _) => await ExportAsync("csv");
+        ec.Click += async (_, _) => await SafeExportAsync("csv");
         expMenu.Items.Add(ej); expMenu.Items.Add(ec);
         exportBtn.Flyout = expMenu;
         ToolTipService.SetToolTip(exportBtn, "导出当前筛选数据");
@@ -259,6 +307,36 @@ public sealed class MainWindow : Window
         Grid.SetColumn(right, 1);
         bar.Children.Add(right);
         return bar;
+    }
+
+    private void StepPeriod(int direction)
+    {
+        var cur = PulseDateHelpers.DateRange(_state.SelectedRangePreset, customStart: _state.CustomStartDate, customEnd: _state.CustomEndDate);
+        var spanDays = Math.Max(1, (int)Math.Round((cur.End - cur.Start).TotalDays));
+        var newStart = cur.Start.AddDays(direction * spanDays);
+        var newEnd = cur.End.AddDays(direction * spanDays - 1);
+        if (newEnd > DateTimeOffset.Now)
+        {
+            newEnd = DateTimeOffset.Now;
+            newStart = newEnd.AddDays(-(spanDays - 1));
+        }
+        _state.CustomStartDate = newStart;
+        _state.CustomEndDate = newEnd;
+        _state.SelectedRangePreset = TimeRangePreset.Custom;
+        _state.SelectedBucketId = null;
+        _ = _state.ReloadReportsAsync();
+    }
+
+    private async Task SafeExportAsync(string fmt)
+    {
+        try
+        {
+            await ExportAsync(fmt);
+        }
+        catch (Exception ex)
+        {
+            _footerStatus.Text = $"导出失败：{ex.Message}";
+        }
     }
 
     private async Task ExportAsync(string fmt)
@@ -278,6 +356,14 @@ public sealed class MainWindow : Window
 
     private void RenderCurrentPage()
     {
+        if (_isClosed) return;
+        // Skip rebuilding CostsPage while user is actively typing in a subscription TextBox
+        if (_activePage == "costs" && Content?.XamlRoot is not null
+            && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox)
+        {
+            return;
+        }
+
         // Compact sidebar quota summary (Codex + Antigravity Gemini/Claude-GPT)
         var lines = new List<string>();
         foreach (var pid in new[] { ProviderId.Codex, ProviderId.Antigravity })
@@ -289,6 +375,28 @@ public sealed class MainWindow : Window
         }
         _quotaCardText.Text = lines.Count > 0 ? string.Join("\n", lines) : "点击查看实时配额";
         _footerStatus.Text = $"{(_state.IsRefreshing ? "正在同步…" : $"更新于 {(_state.LastUpdatedAt?.ToLocalTime().ToString("HH:mm") ?? "—")}")} · v{_state.Updater.CurrentVersion}";
+
+        // Highlight active date preset
+        foreach (var b in _presetButtons)
+        {
+            var isActive = b.Tag is TimeRangePreset tp && tp == _state.SelectedRangePreset;
+            b.Background = isActive ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(64, 76, 141, 246)) : null;
+        }
+
+        // Active filter / drilldown clear banner
+        var filters = new List<string>();
+        if (_state.SelectedProviderFilter.HasValue) filters.Add($"平台：{_state.SelectedProviderFilter.Value.DisplayName()}");
+        if (!string.IsNullOrEmpty(_state.SelectedBucketId)) filters.Add($"时段：{_state.SelectedBucketId}");
+        if (!string.IsNullOrEmpty(_state.SelectedProjectId)) filters.Add($"项目：{_state.SelectedProjectId}");
+        if (filters.Count > 0 && _activePage != "quotas")
+        {
+            _filterBannerText.Text = "当前筛选 · " + string.Join(" · ", filters);
+            _filterBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _filterBanner.Visibility = Visibility.Collapsed;
+        }
 
         _rangeBar.Visibility = _activePage == "quotas" ? Visibility.Collapsed : Visibility.Visible;
         _pageHost.Content = DashboardPageBuilder.BuildPage(

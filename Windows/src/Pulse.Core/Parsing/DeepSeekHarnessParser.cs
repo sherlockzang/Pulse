@@ -16,13 +16,19 @@ public static class DeepSeekHarnessParser
 {
     private static readonly byte[][] Needles =
     [
+        StreamingLineScanner.Needle("\"session\""),
+        StreamingLineScanner.Needle("session/start"),
         StreamingLineScanner.Needle("session/end-seed"),
+        StreamingLineScanner.Needle("request/header"),
         StreamingLineScanner.Needle("seedLength"),
         StreamingLineScanner.Needle("assistant/message"),
+        StreamingLineScanner.Needle("message/assistant"),
         StreamingLineScanner.Needle("user/message"),
         StreamingLineScanner.Needle("step/start"),
         StreamingLineScanner.Needle("usage")
     ];
+
+    private sealed record PendingMessage(long LineIndex, long Seq, string MessageKey, UsageEvent Event);
 
     public static IReadOnlyList<(string SessionDir, string CanonicalFile)> DiscoverCanonicalSessions(IReadOnlyList<string> roots)
     {
@@ -98,8 +104,49 @@ public static class DeepSeekHarnessParser
         long? lastStepStartMs = null;
         string? cwd = null;
         string stickyModel = "deepseek-flash";
-        var byMsgKey = new Dictionary<string, UsageEvent>(StringComparer.Ordinal);
+        var byMsgKey = new Dictionary<string, PendingMessage>(StringComparer.Ordinal);
         var pendingTurns = 0;
+
+        static long? ReadTimestampMs(JsonElement root, JsonElement data)
+        {
+            foreach (var key in new[] { "time", "timestamp" })
+            {
+                if (root.TryGetProperty(key, out var el))
+                {
+                    if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var d) && double.IsFinite(d))
+                        return d >= 1e11 ? (long)Math.Round(d) : (long)Math.Round(d * 1000.0);
+                    if (el.ValueKind == JsonValueKind.String && PulseDateHelpers.ParseIso8601(el.GetString()) is DateTimeOffset dt)
+                        return dt.ToUnixTimeMilliseconds();
+                }
+                if (data.TryGetProperty(key, out var del))
+                {
+                    if (del.ValueKind == JsonValueKind.Number && del.TryGetDouble(out var d2) && double.IsFinite(d2))
+                        return d2 >= 1e11 ? (long)Math.Round(d2) : (long)Math.Round(d2 * 1000.0);
+                    if (del.ValueKind == JsonValueKind.String && PulseDateHelpers.ParseIso8601(del.GetString()) is DateTimeOffset dt2)
+                        return dt2.ToUnixTimeMilliseconds();
+                }
+            }
+            return null;
+        }
+
+        static long? FirstStreamTokenTimeMs(JsonElement data)
+        {
+            var direct = CodexJsonlParser.GetLong(data, "firstStreamTokenTimeMs");
+            if (direct > 0) return direct;
+            if (!data.TryGetProperty("stream", out var stream) || stream.ValueKind != JsonValueKind.Array)
+                return null;
+            foreach (var chunk in stream.EnumerateArray())
+            {
+                if (chunk.ValueKind != JsonValueKind.Object) continue;
+                var ctVal = chunk.TryGetProperty("time", out var tEl) && tEl.ValueKind == JsonValueKind.Number && tEl.TryGetDouble(out var td)
+                    ? (td >= 1e11 ? (long)Math.Round(td) : (long)Math.Round(td * 1000.0))
+                    : (chunk.TryGetProperty("timestamp", out var tsEl2) && tsEl2.ValueKind == JsonValueKind.Number && tsEl2.TryGetDouble(out var tsd)
+                        ? (tsd >= 1e11 ? (long)Math.Round(tsd) : (long)Math.Round(tsd * 1000.0))
+                        : 0L);
+                if (ctVal > 0) return ctVal;
+            }
+            return null;
+        }
 
         void ProcessLine(ReadOnlyMemory<byte> raw, long lineIndex)
         {
@@ -112,19 +159,20 @@ public static class DeepSeekHarnessParser
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) return;
                 var type = CodexJsonlParser.GetString(root, "type") ?? "";
-                var tsMs = root.TryGetProperty("timestamp", out var tsEl) && tsEl.ValueKind == JsonValueKind.Number
-                    ? tsEl.GetInt64()
-                    : (long?)null;
+                var data = root.TryGetProperty("data", out var dObj) && dObj.ValueKind == JsonValueKind.Object
+                    ? dObj
+                    : root.TryGetProperty("payload", out var pObj) && pObj.ValueKind == JsonValueKind.Object ? pObj : root;
+
+                var tsMs = ReadTimestampMs(root, data);
                 var ts = tsMs.HasValue
                     ? DateTimeOffset.FromUnixTimeMilliseconds(tsMs.Value)
-                    : (CodexJsonlParser.ParseTimestamp(root) ?? DateTimeOffset.UtcNow);
-
-                var data = root.TryGetProperty("data", out var dObj) && dObj.ValueKind == JsonValueKind.Object ? dObj : root;
+                    : CodexJsonlParser.ParseTimestamp(root);
 
                 if (type == "session/end-seed")
                 {
-                    if (data.TryGetProperty("inherited", out var inh) && inh.ValueKind == JsonValueKind.True)
-                        inheritedThroughLine = lineIndex;
+                    // Treat session/end-seed as inherited replay boundary unless explicitly marked false
+                    if (!data.TryGetProperty("inherited", out var inh) || inh.ValueKind != JsonValueKind.False)
+                        inheritedThroughLine = Math.Max(inheritedThroughLine, lineIndex);
                     return;
                 }
                 if (type is "session" or "session/start")
@@ -136,15 +184,21 @@ public static class DeepSeekHarnessParser
                         cwd = pathResolver is not null ? pathResolver.NormalizeProjectPath(scwd, filePath) : scwd;
                     return;
                 }
+                if (type == "request/header")
+                {
+                    var hm = CodexJsonlParser.GetString(data, "model");
+                    if (!string.IsNullOrWhiteSpace(hm)) stickyModel = hm;
+                    return;
+                }
                 if (type == "step/start")
                 {
                     if (tsMs.HasValue) lastStepStartMs = tsMs.Value;
                     return;
                 }
 
-                // Enforce replay guards
-                if (inheritedThroughLine >= 0 && lineIndex <= inheritedThroughLine) return;
+                // Inline replay guard (post-scan filter also handles session/end-seed that appears AFTER seed lines!)
                 var seq = CodexJsonlParser.GetLong(root, "seq");
+                if (inheritedThroughLine >= 0 && lineIndex <= inheritedThroughLine) return;
                 if (seedLength > 0 && seq > 0 && seq < seedLength) return;
 
                 if (type == "user/message")
@@ -152,44 +206,65 @@ public static class DeepSeekHarnessParser
                     pendingTurns++;
                     return;
                 }
-                if (type != "assistant/message") return;
+                if (type is not ("assistant/message" or "message/assistant")) return;
+                if (!ts.HasValue) return;
 
                 var role = CodexJsonlParser.GetString(data, "role");
                 if (!string.IsNullOrEmpty(role) && !string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase))
                     return;
 
-                if (!data.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
-                var rawIn = CodexJsonlParser.GetLong(usage, "inputTokens");
-                var cacheRead = CodexJsonlParser.GetLong(usage, "cacheReadTokens");
-                var cacheWrite = CodexJsonlParser.GetLong(usage, "cacheWriteTokens");
-                var rawOut = CodexJsonlParser.GetLong(usage, "outputTokens");
-                var reasoning = CodexJsonlParser.GetLong(usage, "reasoningTokens");
+                JsonElement usage;
+                if (data.TryGetProperty("usage", out var u1) && u1.ValueKind == JsonValueKind.Object)
+                    usage = u1;
+                else if (root.TryGetProperty("usage", out var u2) && u2.ValueKind == JsonValueKind.Object)
+                    usage = u2;
+                else
+                    return;
+
+                var rawIn = usage.TryGetProperty("inputTokens", out _) ? CodexJsonlParser.GetLong(usage, "inputTokens") : CodexJsonlParser.GetLong(usage, "input_tokens");
+                var cacheRead = usage.TryGetProperty("cacheReadTokens", out _) ? CodexJsonlParser.GetLong(usage, "cacheReadTokens") : CodexJsonlParser.GetLong(usage, "cache_read_tokens");
+                var cacheWrite = usage.TryGetProperty("cacheWriteTokens", out _) ? CodexJsonlParser.GetLong(usage, "cacheWriteTokens") : CodexJsonlParser.GetLong(usage, "cache_write_tokens");
+                var rawOut = usage.TryGetProperty("outputTokens", out _) ? CodexJsonlParser.GetLong(usage, "outputTokens") : CodexJsonlParser.GetLong(usage, "output_tokens");
+                var reasoning = usage.TryGetProperty("reasoningTokens", out _) ? CodexJsonlParser.GetLong(usage, "reasoningTokens") : CodexJsonlParser.GetLong(usage, "reasoning_tokens");
                 var inclusiveIn = rawIn + cacheRead + cacheWrite;
                 var total = inclusiveIn + rawOut + reasoning;
                 if (total <= 0) return;
 
-                var model = CodexJsonlParser.GetString(data, "model") ?? CodexJsonlParser.GetString(usage, "model") ?? stickyModel;
+                JsonElement messageObj = default;
+                var hasMsgObj = data.TryGetProperty("message", out messageObj) && messageObj.ValueKind == JsonValueKind.Object;
+                string? nestedModel = null;
+                if (hasMsgObj && messageObj.TryGetProperty("source", out var srcObj) && srcObj.ValueKind == JsonValueKind.Object)
+                    nestedModel = CodexJsonlParser.GetString(srcObj, "model");
+
+                var model = nestedModel
+                    ?? CodexJsonlParser.GetString(data, "model")
+                    ?? CodexJsonlParser.GetString(usage, "model")
+                    ?? stickyModel;
                 stickyModel = model;
-                var msgId = CodexJsonlParser.GetString(data, "id") ?? CodexJsonlParser.GetString(root, "id") ?? $"line-{lineIndex}";
+
+                var msgId = (hasMsgObj ? CodexJsonlParser.GetString(messageObj, "id") : null)
+                    ?? CodexJsonlParser.GetString(data, "id")
+                    ?? CodexJsonlParser.GetString(root, "id")
+                    ?? $"{sessionId}:{lineIndex}";
                 var msgKey = $"a:{msgId}";
 
                 long? ttftMs = null;
                 long? genMs = null;
-                var firstTokMs = CodexJsonlParser.GetLong(data, "firstStreamTokenTimeMs");
+                var firstTokMs = FirstStreamTokenTimeMs(data);
                 var interrupted = data.TryGetProperty("interrupted", out var intr) && intr.ValueKind == JsonValueKind.True;
-                if (firstTokMs > 0 && lastStepStartMs.HasValue)
+                if (!interrupted && firstTokMs.HasValue && lastStepStartMs.HasValue)
                 {
-                    var d = firstTokMs - lastStepStartMs.Value;
+                    var d = firstTokMs.Value - lastStepStartMs.Value;
                     if (d >= 0 && d <= 300_000) ttftMs = d;
-                    if (!interrupted && (rawOut + reasoning) >= 200 && tsMs.HasValue)
+                    if ((rawOut + reasoning) >= 200 && tsMs.HasValue)
                     {
-                        var g = tsMs.Value - firstTokMs;
+                        var g = tsMs.Value - firstTokMs.Value;
                         if (g >= 1_000 && g <= 3_600_000) genMs = g;
                     }
                 }
 
                 var ev = new UsageEvent(
-                    EventId: $"dsh:{sessionId}:{msgId}",
+                    EventId: $"dsh:{msgId}",
                     Provider: ProviderId.DeepSeek,
                     AccountHash: acctHash,
                     SourceKind: "dsh_session",
@@ -197,9 +272,9 @@ public static class DeepSeekHarnessParser
                     TurnId: msgId,
                     ProjectPath: cwd,
                     ModelId: model,
-                    Timestamp: ts,
-                    LocalDay: PulseDateHelpers.ToLocalDay(ts, tz),
-                    LocalHour: PulseDateHelpers.ToLocalHour(ts, tz),
+                    Timestamp: ts.Value,
+                    LocalDay: PulseDateHelpers.ToLocalDay(ts.Value, tz),
+                    LocalHour: PulseDateHelpers.ToLocalHour(ts.Value, tz),
                     InputTokens: inclusiveIn,
                     CachedInputTokens: cacheRead,
                     CacheWriteTokens: cacheWrite,
@@ -212,8 +287,8 @@ public static class DeepSeekHarnessParser
                     GenerationMs: genMs);
                 pendingTurns = 0;
 
-                if (!byMsgKey.TryGetValue(msgKey, out var prev) || ev.TotalTokens >= prev.TotalTokens)
-                    byMsgKey[msgKey] = ev;
+                if (!byMsgKey.TryGetValue(msgKey, out var prev) || ev.TotalTokens >= prev.Event.TotalTokens)
+                    byMsgKey[msgKey] = new PendingMessage(lineIndex, seq, msgKey, ev);
             }
         }
 
@@ -222,13 +297,15 @@ public static class DeepSeekHarnessParser
         else
             StreamingLineScanner.ScanPlainFile(filePath, 0, Needles, StreamingLineScanner.DefaultMaxLineBytes, ProcessLine);
 
-        // Layer 3: Cross-fork message ownership ledger
+        // Layer 1 + Layer 2 post-scan replay guard + Layer 3 cross-fork message ownership ledger
         var owned = new List<UsageEvent>(byMsgKey.Count);
-        foreach (var (msgKey, ev) in byMsgKey)
+        foreach (var (msgKey, pending) in byMsgKey)
         {
             ct.ThrowIfCancellationRequested();
+            if (inheritedThroughLine >= 0 && pending.LineIndex <= inheritedThroughLine) continue;
+            if (seedLength > 0 && pending.Seq > 0 && pending.Seq < seedLength) continue;
             var owner = await store.ClaimDshMessageOwnerAsync(msgKey, sessionId, ct).ConfigureAwait(false);
-            if (owner == sessionId) owned.Add(ev);
+            if (owner == sessionId) owned.Add(pending.Event);
         }
 
         var cursor = new FileCursor(

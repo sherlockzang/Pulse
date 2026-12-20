@@ -173,11 +173,12 @@ public sealed class AntigravityProviderAdapter : IProviderAdapter
         // LoadCodeAssist (cached 1h)
         if (_cachedProjectAt is null || (now - _cachedProjectAt.Value).TotalHours >= 1)
         {
+            var lcaPayload = Encoding.UTF8.GetBytes("""{"metadata":{"ideType":"ANTIGRAVITY","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}""");
             foreach (var host in new[] { "https://cloudcode-pa.googleapis.com", "https://daily-cloudcode-pa.googleapis.com" })
             {
                 try
                 {
-                    var resp = await _http.SendAsync(new PulseHttpRequest("POST", new Uri($"{host}/v1internal:loadCodeAssist"), headers, Encoding.UTF8.GetBytes("{}"), 10), ct).ConfigureAwait(false);
+                    var resp = await _http.SendAsync(new PulseHttpRequest("POST", new Uri($"{host}/v1internal:loadCodeAssist"), headers, lcaPayload, 10), ct).ConfigureAwait(false);
                     if (resp.StatusCode is >= 200 and < 300)
                     {
                         using var doc = JsonDocument.Parse(resp.Body);
@@ -193,7 +194,9 @@ public sealed class AntigravityProviderAdapter : IProviderAdapter
             }
         }
 
-        var bodyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { project = _cachedProjectId ?? "" }));
+        var bodyBytes = string.IsNullOrWhiteSpace(_cachedProjectId)
+            ? Encoding.UTF8.GetBytes("{}")
+            : Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { project = _cachedProjectId }));
         var acctHash = PulseCrypto.AnonymousHash("antigravity-cloud-code");
 
         // DAILY host FIRST with outage guard (never fall back to prod's false-100% windows on daily outage)

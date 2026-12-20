@@ -62,7 +62,7 @@ public sealed class PulsePreferences
     public bool UpdateAutoCheck { get; set; } = true;
     public int UpdateIntervalHours { get; set; } = 24;
     public bool UpdateAutoDownload { get; set; }
-    public string UpdateChannel { get; set; } = "stable";
+    public string UpdateChannel { get; set; } = ""; // empty = follow bundled version.json channel (beta/stable)
     public string UpdateCustomFeedUrl { get; set; } = "";
     public string? UpdateSkippedVersion { get; set; }
 
@@ -120,7 +120,7 @@ public sealed class PulsePreferences
 
     public CurrencyCode CurrencyEnum => CurrencyCodeExtensions.Parse(Currency);
     public TokenUnitStyle TokenUnitEnum => TokenUnitStyleExtensions.Parse(TokenUnitStyle);
-    public UpdateChannel UpdateChannelEnum => UpdateChannel == "beta" ? Services.Updates.UpdateChannel.Beta : Services.Updates.UpdateChannel.Stable;
+    public UpdateChannel UpdateChannelEnum => string.Equals(UpdateChannel, "beta", StringComparison.OrdinalIgnoreCase) ? Services.Updates.UpdateChannel.Beta : Services.Updates.UpdateChannel.Stable;
     public AppAppearanceMode AppearanceEnum => AppearanceMode switch
     {
         "light" => AppAppearanceMode.Light,

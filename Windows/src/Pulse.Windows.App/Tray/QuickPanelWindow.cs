@@ -29,8 +29,10 @@ public sealed class QuickPanelWindow : Window
     private readonly PulseAppState _state;
     private readonly Action<string, ProviderId?> _openDashboard;
     private readonly Action _openSettings;
+    private readonly Func<bool> _isShuttingDown;
     private readonly StackPanel _cardsHost = new() { Spacing = 10 };
     private readonly Border _serviceAlertBadge = new();
+    private readonly TextBlock _serviceAlertText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _statusText = new() { FontSize = 11, Opacity = 0.72 };
     private readonly TextBlock _todaySummaryText = new() { FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly Button _modeQuotaBtn;
@@ -39,13 +41,17 @@ public sealed class QuickPanelWindow : Window
     private readonly Button _valUsedBtn;
     private readonly ToggleButton _pinBtn;
     private readonly Button _updatePill;
+    private readonly Action _onStateChanged;
+    private DateTimeOffset _lastDeactivatedUtc = DateTimeOffset.MinValue;
     private ProviderId? _expandedProvider;
 
-    public QuickPanelWindow(PulseAppState state, Action<string, ProviderId?> openDashboard, Action openSettings)
+    public QuickPanelWindow(PulseAppState state, Action<string, ProviderId?> openDashboard, Action openSettings, Func<bool> isShuttingDown)
     {
         _state = state;
         _openDashboard = openDashboard;
         _openSettings = openSettings;
+        _isShuttingDown = isShuttingDown;
+        _onStateChanged = () => DispatcherQueue.TryEnqueue(Render);
 
         Title = "Pulse Quick Panel";
         SystemBackdrop = new DesktopAcrylicBackdrop();
@@ -68,10 +74,14 @@ public sealed class QuickPanelWindow : Window
             Background = new SolidColorBrush(Colors.Transparent)
         };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Header
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Service alert banner
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Cards
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Footer
 
-        // Esc closes immediately
+        // Esc closes immediately via KeyboardAccelerator (works regardless of child focus)
+        var escAccel = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        escAccel.Invoked += (_, e) => { HidePanel(); e.Handled = true; };
+        root.KeyboardAccelerators.Add(escAccel);
         root.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Escape)
@@ -116,6 +126,17 @@ public sealed class QuickPanelWindow : Window
         header.Children.Add(_pinBtn);
         root.Children.Add(header);
 
+        // Service outage alert badge (mounted between header and cards)
+        _serviceAlertBadge.CornerRadius = new CornerRadius(8);
+        _serviceAlertBadge.Padding = new Thickness(10, 6, 10, 6);
+        _serviceAlertBadge.Background = new SolidColorBrush(Color.FromArgb(40, 239, 68, 68));
+        _serviceAlertBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(110, 239, 68, 68));
+        _serviceAlertBadge.BorderThickness = new Thickness(1);
+        _serviceAlertBadge.Visibility = Visibility.Collapsed;
+        _serviceAlertBadge.Child = _serviceAlertText;
+        Grid.SetRow(_serviceAlertBadge, 1);
+        root.Children.Add(_serviceAlertBadge);
+
         // Cards scroll area
         var scroll = new ScrollViewer
         {
@@ -123,7 +144,7 @@ public sealed class QuickPanelWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             MaxHeight = 560
         };
-        Grid.SetRow(scroll, 1);
+        Grid.SetRow(scroll, 2);
         root.Children.Add(scroll);
 
         // Footer
@@ -141,7 +162,7 @@ public sealed class QuickPanelWindow : Window
             Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0)
         };
-        todayBtn.Click += (_, _) => { _state.Preferences.QuickPanelTodayMode = !_state.Preferences.QuickPanelTodayMode; Render(); };
+        todayBtn.Click += (_, _) => { _state.Preferences.QuickPanelTodayMode = !_state.Preferences.QuickPanelTodayMode; _state.SavePreferences(); Render(); };
         footLeft.Children.Add(todayBtn);
         footer.Children.Add(footLeft);
 
@@ -176,7 +197,7 @@ public sealed class QuickPanelWindow : Window
         Grid.SetColumn(actions, 2);
         footer.Children.Add(actions);
 
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         root.Children.Add(footer);
 
         Content = root;
@@ -184,10 +205,24 @@ public sealed class QuickPanelWindow : Window
         Activated += (_, e) =>
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated)
+            {
+                _lastDeactivatedUtc = DateTimeOffset.UtcNow;
                 HidePanel();
+            }
         };
 
-        _state.StateChanged += () => DispatcherQueue.TryEnqueue(Render);
+        // Never destroy anchor QuickPanelWindow on Alt+F4 unless the app is shutting down
+        AppWindow.Closing += (_, args) =>
+        {
+            if (!_isShuttingDown())
+            {
+                args.Cancel = true;
+                HidePanel();
+            }
+        };
+
+        _state.StateChanged += _onStateChanged;
+        Closed += (_, _) => _state.StateChanged -= _onStateChanged;
         ApplyTheme();
         Render();
     }
@@ -212,22 +247,40 @@ public sealed class QuickPanelWindow : Window
             HidePanel();
             return;
         }
+        // Prevent taskbar click-to-dismiss bounce (deactivation fires ~20ms before WM_LBUTTONUP)
+        if ((DateTimeOffset.UtcNow - _lastDeactivatedUtc).TotalMilliseconds < 250)
+            return;
+
         ApplyTheme();
         Render();
 
         GetCursorPos(out var pt);
         var display = DisplayArea.GetFromPoint(new PointInt32(pt.X, pt.Y), DisplayAreaFallback.Primary);
         var work = display.WorkArea;
-        var scale = Math.Max(1.0, GetDpiForWindow(WindowNative.GetWindowHandle(this)) / 96.0);
-        var widthPx = (int)(400 * scale);
-        var heightPx = Math.Min((int)(620 * scale), work.Height - 24);
+        var scale = GetMonitorScaleAtPoint(pt);
+        var widthPx = Math.Min((int)(400 * scale), Math.Max(200, work.Width - 16));
+        var heightPx = Math.Min((int)(620 * scale), Math.Max(240, work.Height - 24));
 
-        var x = Math.Clamp(pt.X - widthPx / 2, work.X + 8, work.X + work.Width - widthPx - 8);
-        var y = Math.Clamp(work.Y + work.Height - heightPx - 10, work.Y + 8, work.Y + work.Height - heightPx - 8);
+        var maxX = Math.Max(work.X + 8, work.X + work.Width - widthPx - 8);
+        var maxY = Math.Max(work.Y + 8, work.Y + work.Height - heightPx - 8);
+        var x = Math.Clamp(pt.X - widthPx / 2, work.X + 8, maxX);
+        var y = Math.Clamp(work.Y + work.Height - heightPx - 10, work.Y + 8, maxY);
 
         AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
         AppWindow.Show();
         Activate();
+    }
+
+    private static double GetMonitorScaleAtPoint(POINT pt)
+    {
+        try
+        {
+            var hMon = MonitorFromPoint(pt, 2 /* MONITOR_DEFAULTTONEAREST */);
+            if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, 0 /* MDT_EFFECTIVE_DPI */, out var dpiX, out _) == 0 && dpiX > 0)
+                return Math.Max(1.0, dpiX / 96.0);
+        }
+        catch { }
+        return 1.0;
     }
 
     public void HidePanel() => AppWindow.Hide();
@@ -245,6 +298,21 @@ public sealed class QuickPanelWindow : Window
         HighlightSeg(_valUsedBtn, !showRem);
         _valRemBtn.IsEnabled = !todayMode;
         _valUsedBtn.IsEnabled = !todayMode;
+        _pinBtn.IsChecked = pinnedOnly;
+
+        // Show upstream service outage badge if any provider reports degraded/outage
+        var incidents = _state.ServiceStatuses
+            .Where(s => s.Status is "degraded" or "outage")
+            .ToList();
+        if (incidents.Count > 0)
+        {
+            _serviceAlertText.Text = "上游状态异常：" + string.Join(" · ", incidents.Select(i => $"{i.Name} ({i.Detail})"));
+            _serviceAlertBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _serviceAlertBadge.Visibility = Visibility.Collapsed;
+        }
 
         _statusText.Text = _state.IsRefreshing ? "正在同步…" : $"检查于 {PulseDateHelpers.RelativeTimeLabel(_state.LastUpdatedAt, now)}";
         var cur = _state.Preferences.CurrencyEnum;
@@ -287,18 +355,19 @@ public sealed class QuickPanelWindow : Window
     {
         var st = _state.QuotaStates[pid];
         var expanded = _expandedProvider == pid;
+        var isDark = (Content as FrameworkElement)?.ActualTheme != ElementTheme.Light;
         var card = new Border
         {
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(12),
-            Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(expanded ? (byte)110 : (byte)40, 128, 128, 128)),
+            Background = new SolidColorBrush(isDark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(220, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(expanded ? (byte)110 : (byte)45, 128, 128, 128)),
             BorderThickness = new Thickness(1)
         };
         var body = new StackPanel { Spacing = 8 };
 
-        // Header row
-        var head = new Grid { ColumnSpacing = 8 };
+        // Header row (Transparent background ensures empty space is hit-testable for tap/expand)
+        var head = new Grid { ColumnSpacing = 8, Background = new SolidColorBrush(Colors.Transparent) };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -361,18 +430,23 @@ public sealed class QuickPanelWindow : Window
         else if (st.DisplayWindows.Count > 0)
         {
             // Group into paired pool rows (Antigravity strictly Gemini -> Claude / GPT -> Argon!)
+            // Chunk by 2 so pools with 3+ windows never silently drop extra windows.
             foreach (var group in st.DisplayWindows.GroupBy(w => w.PoolId))
             {
-                var row = new Grid { ColumnSpacing = 12 };
                 var wins = group.ToList();
-                for (var i = 0; i < Math.Min(2, wins.Count); i++)
+                for (var offset = 0; offset < wins.Count; offset += 2)
                 {
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    var tile = BuildQuotaTile(pid, wins[i], showRem, now, st.Health.Status == ProviderHealthStatus.Stale);
-                    Grid.SetColumn(tile, i);
-                    row.Children.Add(tile);
+                    var row = new Grid { ColumnSpacing = 12 };
+                    var cols = Math.Min(2, wins.Count - offset);
+                    for (var i = 0; i < cols; i++)
+                    {
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        var tile = BuildQuotaTile(pid, wins[offset + i], showRem, now, st.Health.Status == ProviderHealthStatus.Stale);
+                        Grid.SetColumn(tile, i);
+                        row.Children.Add(tile);
+                    }
+                    body.Children.Add(row);
                 }
-                body.Children.Add(row);
             }
 
             // Codex reset cards (read-only)
@@ -460,7 +534,8 @@ public sealed class QuickPanelWindow : Window
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.Children.Add(new TextBlock { Text = title, FontSize = 11, Opacity = 0.8, TextTrimming = TextTrimming.CharacterEllipsis });
-        var pctTxt = new TextBlock { Text = $"{val:F0}%", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = PulseColors.Brush(used >= 70 || atRisk ? color : (Application.Current.RequestedTheme == ApplicationTheme.Dark ? Colors.White : Colors.Black)) };
+        var isDark = (Content as FrameworkElement)?.ActualTheme != ElementTheme.Light;
+        var pctTxt = new TextBlock { Text = $"{val:F0}%", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = PulseColors.Brush(used >= 70 || atRisk ? color : (isDark ? Colors.White : Colors.Black)) };
         Grid.SetColumn(pctTxt, 1);
         top.Children.Add(pctTxt);
         panel.Children.Add(top);
@@ -527,15 +602,20 @@ public sealed class QuickPanelWindow : Window
 
     private static void CopySummaryToClipboard(ProviderId pid, ProviderQuotaState st, DateTimeOffset now)
     {
-        var lines = new List<string> { $"[{pid.DisplayName()}]" };
-        foreach (var w in st.DisplayWindows)
+        try
         {
-            var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
-            lines.Add($"- {w.PoolName} {w.WindowLabel}: 余 {w.EffectiveRemainingPercent:F0}%{(cd is not null ? $" (重置 {cd})" : "")}");
+            var lines = new List<string> { $"[{pid.DisplayName()}]" };
+            foreach (var w in st.DisplayWindows)
+            {
+                var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
+                var remStr = w.EffectiveRemainingPercent is double r ? $"余 {r:F0}%" : "未知";
+                lines.Add($"- {w.PoolName} {w.WindowLabel}: {remStr}{(cd is not null ? $" (重置 {cd})" : "")}");
+            }
+            var dp = new DataPackage();
+            dp.SetText(string.Join("\n", lines));
+            Clipboard.SetContent(dp);
         }
-        var dp = new DataPackage();
-        dp.SetText(string.Join("\n", lines));
-        Clipboard.SetContent(dp);
+        catch { }
     }
 
     private static Button MakeSegmentButton(string text, Action onClick)
@@ -550,5 +630,6 @@ public sealed class QuickPanelWindow : Window
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
-    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 }

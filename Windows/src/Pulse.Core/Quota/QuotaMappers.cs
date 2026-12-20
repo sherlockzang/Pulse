@@ -140,6 +140,16 @@ public static class CodexQuotaMapper
             DateTimeOffset? nextExpiry = mergedDates.Count > 0 ? mergedDates[0] : null;
 
             var (credRem, credUsd) = ParseCredits(root);
+            if (!credRem.HasValue && headers is not null && TryHeaderDouble(headers, "x-codex-credits-balance", out var hBal) && hBal > 0)
+            {
+                credRem = hBal;
+                credUsd = Math.Floor(hBal) * 0.04;
+            }
+            if (!credRem.HasValue && headers is not null && TryHeaderDouble(headers, "x-codex-credits-remaining", out var hRem) && hRem > 0)
+            {
+                credRem = hRem;
+                credUsd = Math.Floor(hRem) * 0.04;
+            }
 
             if (root.TryGetProperty("rate_limit", out var rl) && rl.ValueKind == JsonValueKind.Object)
             {
@@ -193,7 +203,8 @@ public static class CodexQuotaMapper
             var winSec = GetNullableDouble(w, "limit_window_seconds");
             var winMin = winSec.HasValue && winSec.Value > 0 ? (int)Math.Round(winSec.Value / 60.0) : defMin;
             var resetAt = w.TryGetProperty("reset_at", out var rEl) ? CodexResetCards.ParseEpochOrIso(rEl)
-                : w.TryGetProperty("resets_at", out var rEl2) ? CodexResetCards.ParseEpochOrIso(rEl2) : null;
+                : w.TryGetProperty("resets_at", out var rEl2) ? CodexResetCards.ParseEpochOrIso(rEl2)
+                : (GetNullableDouble(w, "reset_after_seconds") is double ras && ras > 0 && ras <= 2_678_400 ? capturedAt.AddSeconds(ras) : null);
             outList.Add(new QuotaWindowSnapshot(
                 ProviderId.Codex, accountHash, poolId, poolName, wid, wlabel, winMin,
                 Math.Clamp(100.0 - used.Value, 0, 100), Math.Clamp(used.Value, 0, 100), resetAt, planName,
@@ -214,8 +225,9 @@ public static class CodexQuotaMapper
             else if (bEl.ValueKind == JsonValueKind.String && double.TryParse(bEl.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var s)) bal = s;
         }
         if (!bal.HasValue || bal.Value <= 0) return (null, null);
-        var usd = Math.Floor(bal.Value) * 0.04;
-        return (bal.Value, usd);
+        var floored = Math.Floor(bal.Value);
+        var usd = floored * 0.04;
+        return (floored, usd);
     }
 
     private static bool TryHeaderDouble(IReadOnlyDictionary<string, string> headers, string key, out double val)
@@ -296,9 +308,9 @@ public static class AntigravityQuotaMapper
 
                 var rem = Math.Clamp(frac.Value * 100.0, 0, 100);
                 var used = Math.Clamp(100.0 - rem, 0, 100);
-                DateTimeOffset? resetAt = null;
-                if (b.TryGetProperty("resetTime", out var rt)) resetAt = CodexResetCards.ParseEpochOrIso(rt);
-                else if (b.TryGetProperty("reset_time", out var rt2)) resetAt = CodexResetCards.ParseEpochOrIso(rt2);
+                var resetAt = b.TryGetProperty("resetTime", out var rt) ? CodexResetCards.ParseEpochOrIso(rt)
+                    : b.TryGetProperty("reset_time", out var rt2) ? CodexResetCards.ParseEpochOrIso(rt2)
+                    : ((CodexQuotaMapper.GetNullableDouble(b, "resetInSeconds") ?? CodexQuotaMapper.GetNullableDouble(b, "reset_in_seconds")) is double ris && ris > 0 && ris <= 2_678_400 ? capturedAt.AddSeconds(ris) : null);
                 if (resetAt.HasValue && resetAt.Value.ToUnixTimeSeconds() <= 86_400) resetAt = null;
 
                 outList.Add(new QuotaWindowSnapshot(
@@ -388,21 +400,37 @@ public static class AntigravityQuotaMapper
 
             if (root.TryGetProperty("quota", out var q) && q.ValueKind == JsonValueKind.Object)
             {
-                void Add(string key, string pid, string pName, string wid, string wLabel, int mins)
+                foreach (var prop in q.EnumerateObject())
                 {
-                    if (!q.TryGetProperty(key, out var el) || el.ValueKind != JsonValueKind.Object) return;
-                    var rem = CodexQuotaMapper.GetNullableDouble(el, "remaining_percent") ?? CodexQuotaMapper.GetNullableDouble(el, "remainingPercent");
-                    if (!rem.HasValue) return;
-                    DateTimeOffset? resetAt = el.TryGetProperty("resets_at", out var r) ? CodexResetCards.ParseEpochOrIso(r) : null;
+                    if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+                    var el = prop.Value;
+                    if (el.TryGetProperty("disabled", out var dis) && dis.ValueKind == JsonValueKind.True) continue;
+                    var normalizedKey = prop.Name.Trim().ToLowerInvariant().Replace('_', '-');
+                    var cls = ClassifyBucket(normalizedKey, allowArgon: true);
+                    if (cls is null) continue;
+
+                    double? rem = null;
+                    var frac = CodexQuotaMapper.GetNullableDouble(el, "remaining_fraction")
+                               ?? CodexQuotaMapper.GetNullableDouble(el, "remainingFraction");
+                    if (frac.HasValue && frac.Value >= 0 && frac.Value <= 1)
+                        rem = frac.Value * 100.0;
+                    else
+                        rem = CodexQuotaMapper.GetNullableDouble(el, "remaining_percent")
+                              ?? CodexQuotaMapper.GetNullableDouble(el, "remainingPercent");
+                    if (!rem.HasValue || rem.Value < 0 || rem.Value > 100) continue;
+
+                    var resetAt = el.TryGetProperty("reset_time", out var r1) ? CodexResetCards.ParseEpochOrIso(r1)
+                        : el.TryGetProperty("resetTime", out var r2) ? CodexResetCards.ParseEpochOrIso(r2)
+                        : el.TryGetProperty("resets_at", out var r3) ? CodexResetCards.ParseEpochOrIso(r3)
+                        : ((CodexQuotaMapper.GetNullableDouble(el, "reset_in_seconds") ?? CodexQuotaMapper.GetNullableDouble(el, "resetInSeconds")) is double ris && ris > 0 && ris <= 2_678_400 ? at.AddSeconds(ris) : null);
+                    if (resetAt.HasValue && resetAt.Value.ToUnixTimeSeconds() <= 86_400) resetAt = null;
+
                     outList.Add(new QuotaWindowSnapshot(
-                        ProviderId.Antigravity, acct, pid, pName, wid, wLabel, mins,
+                        ProviderId.Antigravity, acct, cls.Value.PoolId, cls.Value.PoolName,
+                        cls.Value.WindowId, cls.Value.WindowLabel, cls.Value.Minutes,
                         Math.Clamp(rem.Value, 0, 100), Math.Clamp(100 - rem.Value, 0, 100), resetAt, plan,
                         null, null, null, null, "antigravity_statusline", at));
                 }
-                Add("gemini_5h", "gemini", "Gemini", "session", "5 小时", 300);
-                Add("gemini_weekly", "gemini", "Gemini", "weekly", "周额度", 10_080);
-                Add("3p_5h", "3p", "Claude / GPT", "session", "5 小时", 300);
-                Add("3p_weekly", "3p", "Claude / GPT", "weekly", "周额度", 10_080);
             }
         }
         catch { }
@@ -413,12 +441,26 @@ public static class AntigravityQuotaMapper
     {
         buckets = [];
         if (root.ValueKind != JsonValueKind.Object) return false;
-        if (root.TryGetProperty("buckets", out var arr) && arr.ValueKind == JsonValueKind.Array)
+
+        // Unwrap official `agy usage --json` ({ "command": { "data": { "groups": [...] } } })
+        // and Cloud Code ({ "response": { "groups": [...] } }).
+        var container = root;
+        if (root.TryGetProperty("command", out var cmd) && cmd.ValueKind == JsonValueKind.Object
+            && cmd.TryGetProperty("data", out var cmdData) && cmdData.ValueKind == JsonValueKind.Object)
+        {
+            container = cmdData;
+        }
+        else if (root.TryGetProperty("response", out var resp) && resp.ValueKind == JsonValueKind.Object)
+        {
+            container = resp;
+        }
+
+        if (container.TryGetProperty("buckets", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
             foreach (var b in arr.EnumerateArray()) buckets.Add(b);
             return buckets.Count > 0;
         }
-        if (root.TryGetProperty("groups", out var grps) && grps.ValueKind == JsonValueKind.Array)
+        if (container.TryGetProperty("groups", out var grps) && grps.ValueKind == JsonValueKind.Array)
         {
             foreach (var g in grps.EnumerateArray())
             {
@@ -427,7 +469,7 @@ public static class AntigravityQuotaMapper
             }
             return buckets.Count > 0;
         }
-        if (root.TryGetProperty("quotaSummaries", out var qs) && qs.ValueKind == JsonValueKind.Array)
+        if (container.TryGetProperty("quotaSummaries", out var qs) && qs.ValueKind == JsonValueKind.Array)
         {
             foreach (var s in qs.EnumerateArray())
             {
@@ -451,6 +493,9 @@ public static class OtherQuotaMappers
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var acct = PulseCrypto.AnonymousHash("claude-oauth");
+            var planName = CodexQuotaMapper.GetString(root, "subscription_tier")
+                ?? CodexQuotaMapper.GetString(root, "plan_name")
+                ?? CodexQuotaMapper.GetString(root, "plan");
 
             void AddWin(string prop, string poolId, string poolName, string wid, string wLabel, int mins)
             {
@@ -461,27 +506,34 @@ public static class OtherQuotaMappers
                 outList.Add(new QuotaWindowSnapshot(
                     ProviderId.Claude, acct, poolId, poolName, wid, wLabel, mins,
                     Math.Clamp(100 - used.Value, 0, 100), Math.Clamp(used.Value, 0, 100),
-                    resetAt, null, null, null, null, null, "claude_oauth_api", capturedAt));
+                    resetAt, string.IsNullOrWhiteSpace(planName) ? null : planName,
+                    null, null, null, null, "claude_oauth_api", capturedAt));
             }
             AddWin("five_hour", "claude", "Claude", "session", "5 小时", 300);
             AddWin("seven_day", "claude", "Claude", "weekly", "周额度", 10_080);
             AddWin("seven_day_sonnet", "sonnet", "Sonnet", "weekly", "周额度", 10_080);
+            AddWin("seven_day_fable", "fable", "Fable", "weekly", "周额度", 10_080);
+            AddWin("seven_day_opus", "opus", "Opus", "weekly", "周额度", 10_080);
 
             if (root.TryGetProperty("extra_usage", out var ex) && ex.ValueKind == JsonValueKind.Object && outList.Count > 0)
             {
-                var usedCredits = CodexQuotaMapper.GetNullableDouble(ex, "used_credits");
-                var monthlyLimit = CodexQuotaMapper.GetNullableDouble(ex, "monthly_limit");
-                var dec = (int)(CodexQuotaMapper.GetNullableDouble(ex, "decimal_places") ?? 2);
-                var scale = Math.Pow(10, dec);
-                if (usedCredits.HasValue)
+                var isEnabled = !ex.TryGetProperty("is_enabled", out var en) || en.ValueKind == JsonValueKind.True;
+                if (isEnabled)
                 {
-                    outList[0] = outList[0] with
+                    var usedCredits = CodexQuotaMapper.GetNullableDouble(ex, "used_credits");
+                    var monthlyLimit = CodexQuotaMapper.GetNullableDouble(ex, "monthly_limit");
+                    var dec = (int)(CodexQuotaMapper.GetNullableDouble(ex, "decimal_places") ?? 2);
+                    var scale = Math.Pow(10, dec);
+                    if (usedCredits.HasValue)
                     {
-                        BillingKind = monthlyLimit.HasValue && monthlyLimit.Value > 0 ? "bounded_spend" : "unbounded_spend",
-                        BillingUsed = usedCredits.Value / scale,
-                        BillingLimit = monthlyLimit.HasValue ? monthlyLimit.Value / scale : null,
-                        BillingCurrency = CodexQuotaMapper.GetString(ex, "currency") ?? "USD"
-                    };
+                        outList[0] = outList[0] with
+                        {
+                            BillingKind = monthlyLimit.HasValue && monthlyLimit.Value > 0 ? "bounded_spend" : "unbounded_spend",
+                            BillingUsed = usedCredits.Value / scale,
+                            BillingLimit = monthlyLimit.HasValue ? monthlyLimit.Value / scale : null,
+                            BillingCurrency = CodexQuotaMapper.GetString(ex, "currency") ?? "USD"
+                        };
+                    }
                 }
             }
         }

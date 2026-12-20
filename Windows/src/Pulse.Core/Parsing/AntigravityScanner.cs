@@ -171,8 +171,9 @@ public static class AntigravityScanner
                 var total = inclusiveIn + outTok;
                 if (total <= 0) return;
 
-                var ts = PulseDateHelpers.ParseIso8601(CodexJsonlParser.GetString(root, "created_at") ?? CodexJsonlParser.GetString(root, "timestamp"))
-                         ?? DateTimeOffset.UtcNow;
+                var parsedTs = PulseDateHelpers.ParseIso8601(CodexJsonlParser.GetString(root, "created_at") ?? CodexJsonlParser.GetString(root, "timestamp"));
+                if (!parsedTs.HasValue) return;
+                var ts = parsedTs.Value;
                 var stepId = root.TryGetProperty("step_index", out var si)
                     ? si.ToString()
                     : CodexJsonlParser.GetString(root, "step_id") ?? $"line-{lineNo}";
@@ -202,7 +203,7 @@ public static class AntigravityScanner
 
                 if (dedup.TryGetValue(evId, out var prev))
                 {
-                    var mergedTurns = Math.Max(prev.TurnCount, ev.TurnCount);
+                    var mergedTurns = prev.TurnCount + ev.TurnCount;
                     var winner = ev.TotalTokens >= prev.TotalTokens ? ev : prev;
                     dedup[evId] = winner with { TurnCount = mergedTurns };
                 }
