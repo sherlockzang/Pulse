@@ -55,3 +55,31 @@ Pulse for Windows 使用 **Velopack 1.2.161** + **ECDSA P-256 分离签名清单
 2. 将公钥内容填入 `Windows/Config/version.json` 的 `updateManifestPublicKeyPem`。
 3. 将私钥内容存入 GitHub 仓库 Secrets：`PULSE_WIN_UPDATE_SIGNING_KEY`（可选 Authenticode 商业代码签名证书存入 `PULSE_WIN_CODESIGN_PFX_BASE64` 与 `PULSE_WIN_CODESIGN_PASSWORD`）。
 4. 发布新版：推送 `win-v2.7.0` 标签或在 GitHub Actions 手动运行 **Windows Release (Velopack)**，自动产出带签名清单的 Draft Release 供审阅发布。发布后所有已安装客户端将在启动/后台自动检测更新、验证 ECDSA 签名及 SHA-256、增量下载并一键重启。
+
+---
+
+## 四、真实 Windows x64 CI 验证记录
+
+- **GitHub Actions 分支**：`feat/pulse-windows`（独立工作树推送，未改动 macOS 主分支及 `appcast.xml`）
+- **最新全绿 Run**：`50565780837`（`windows-latest`，.NET 8 + `vpk 1.2.161`）
+  - **Pulse.Core Tests (Windows x64)**：`10/10` 通过（耗时 `40s`）
+  - **Windows x64 Core 内存与吞吐基准**：
+    - 1,000 条多平台事件入库 SQLite v4：**`22 ms`**
+    - 30 天完整 `AnalyticsReport` + 6 款小组件聚合：**`104 ms`**
+    - `ReleaseMemoryAsync` + GC 压缩后托管堆：**`1.69 MB`** / 私有内存：**`27.98 MB`** / 进程工作集：**`76.72 MB`**（含 xUnit 测试宿主进程）
+  - **WinUI 3 + Widgets + Velopack 产物大小（已上传 Artifact `17340878506`）**：
+    - `Pulse-win-Setup.exe`：**`138.98 MB`**
+    - `Pulse-2.6.2-full.nupkg`：**`131.81 MB`**
+    - `Pulse-win-Portable.zip`：**`131.81 MB`**
+    - `Pulse-2.6.2-win-x64-portable.zip`：**`130.03 MB`**
+    - Velopack 跨版本增量包（`2.6.2 → 2.6.3-ci.1` delta `.nupkg`）：**`0.31 MB`**
+  - **Velopack 与数字签名 E2E 校验**：
+    - 合法 ECDSA P-256 清单签名：**通过**
+    - 伪造签名：**拒绝**
+    - 篡改 `.nupkg` 字节（SHA-256 不匹配）：**拒绝**
+    - 用户数据目录（`%LOCALAPPDATA%\Pulse\`）与 Velopack 应用目录隔离：**通过**
+  - **Artifact 下载地址**：`https://github.com/sherlockzang/Pulse/actions/runs/50565780837/artifacts/17340878506`
+
+### 仍需在真实 Windows 11 桌面 / 发布前完成的事项
+- **交互式 Windows 11 桌面实测**：Mica/Acrylic 视觉微调、托盘常驻 `< 50 MB` 与主窗口 `< 150 MB` 的真实 GUI 工作集测量、Win11 Widgets Board（`Win+W`）固定显示与悬浮组件多屏拖动/全屏隐藏验证。
+- **商业代码签名与更新私钥配置**：如需消除 Windows SmartScreen 提示，请配置 OV/EV Authenticode 证书 Secrets；首次公开 Windows Release 前请将 ECDSA P-256 私钥写入 GitHub Secrets `PULSE_WIN_UPDATE_SIGNING_KEY` 并填入公钥到 `Windows/Config/version.json`。
