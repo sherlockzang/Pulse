@@ -64,13 +64,23 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
             if (p is not null)
             {
                 using var ms = new MemoryStream();
-                p.StandardOutput.BaseStream.CopyTo(ms);
-                p.WaitForExit(3000);
-                var parsed = WslPathHelpers.ParseWslListVerbose(ms.ToArray());
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var copyTask = p.StandardOutput.BaseStream.CopyToAsync(ms, cts.Token);
+                var waitTask = p.WaitForExitAsync(cts.Token);
+                try
+                {
+                    Task.WhenAll(copyTask, waitTask).GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                }
+                var parsed = WslPathHelpers.ParseWslListVerbose(ms.ToArray(), runningOnly: true);
                 foreach (var d in parsed)
                 {
                     var home = QueryWslUserHome(d.Name);
-                    result.Add(d with { UserHome = home });
+                    if (!string.IsNullOrWhiteSpace(home))
+                        result.Add(d with { UserHome = home });
                 }
             }
         }
@@ -88,18 +98,36 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
     {
         try
         {
-            var psi = new ProcessStartInfo("wsl.exe", $"-d {distro} -e sh -c \"printf %s \\\"$HOME\\\"\"")
+            var psi = new ProcessStartInfo("wsl.exe")
             {
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 StandardOutputEncoding = Encoding.UTF8
             };
+            psi.ArgumentList.Add("-d");
+            psi.ArgumentList.Add(distro);
+            psi.ArgumentList.Add("-e");
+            psi.ArgumentList.Add("sh");
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("printf %s \"$HOME\"");
             using var p = Process.Start(psi);
             if (p is null) return null;
-            var home = p.StandardOutput.ReadToEnd().Trim();
-            p.WaitForExit(2500);
-            return home.StartsWith('/') ? home : null;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2.5));
+            var readTask = p.StandardOutput.ReadToEndAsync(cts.Token);
+            var waitTask = p.WaitForExitAsync(cts.Token);
+            try
+            {
+                Task.WhenAll(readTask, waitTask).GetAwaiter().GetResult();
+                var home = readTask.GetAwaiter().GetResult().Trim();
+                return home.StartsWith('/') ? home : null;
+            }
+            catch
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
         }
         catch { return null; }
     }
@@ -108,7 +136,12 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
     private string LocalAppData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     private string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-    private IEnumerable<string> BuildNativeAndWsl(string relativePosix, Func<CustomDataPaths, string?> customSelector, string? envVar = null)
+    private IEnumerable<string> BuildNativeAndWsl(
+        string relativePosix,
+        Func<CustomDataPaths, string?> customSelector,
+        string? envVar = null,
+        string? envRelativeSubpath = null,
+        bool splitEnvComma = false)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var mode = _wslMode();
@@ -121,9 +154,21 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
         {
             if (!string.IsNullOrWhiteSpace(envVar))
             {
-                var env = Environment.GetEnvironmentVariable(envVar);
-                if (!string.IsNullOrWhiteSpace(env) && seen.Add(env))
-                    yield return env;
+                var rawEnv = Environment.GetEnvironmentVariable(envVar);
+                if (!string.IsNullOrWhiteSpace(rawEnv))
+                {
+                    var entries = splitEnvComma
+                        ? rawEnv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        : [rawEnv.Trim()];
+                    foreach (var entry in entries)
+                    {
+                        var resolved = string.IsNullOrEmpty(envRelativeSubpath)
+                            ? entry
+                            : Path.Combine(entry, envRelativeSubpath.Replace('/', Path.DirectorySeparatorChar));
+                        if (!string.IsNullOrWhiteSpace(resolved) && seen.Add(resolved))
+                            yield return resolved;
+                    }
+                }
             }
             var native = Path.Combine(UserProfile, relativePosix.Replace('/', Path.DirectorySeparatorChar));
             if (seen.Add(native)) yield return native;
@@ -170,20 +215,22 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
         var outList = new List<string>();
         foreach (var home in BuildNativeAndWsl(".codex", c => c.CodexHome, "CODEX_HOME"))
             outList.Add(Path.Combine(home, "auth.json"));
-        return outList;
+        foreach (var cfgHome in BuildNativeAndWsl(".config/codex", _ => null))
+            outList.Add(Path.Combine(cfgHome, "auth.json"));
+        return outList.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public IReadOnlyList<string> GetAntigravityBrainRoots()
     {
         var outList = new List<string>();
-        foreach (var b in BuildNativeAndWsl(".gemini/antigravity/brain", c => string.IsNullOrWhiteSpace(c.AntigravityHome) ? null : Path.Combine(c.AntigravityHome!, "brain"), "TOKENTRACKER_ANTIGRAVITY_HOME"))
+        foreach (var b in BuildNativeAndWsl(".gemini/antigravity/brain", c => string.IsNullOrWhiteSpace(c.AntigravityHome) ? null : Path.Combine(c.AntigravityHome!, "brain"), "TOKENTRACKER_ANTIGRAVITY_HOME", "brain"))
             outList.Add(b);
         foreach (var b in BuildNativeAndWsl(".gemini/antigravity-ide/brain", _ => null))
             outList.Add(b);
         foreach (var b in BuildNativeAndWsl(".gemini/antigravity-cli/brain", _ => null))
             outList.Add(b);
 
-        // Orca & T3 external hosts on Windows
+        // Orca & T3 Code external hosts on Windows
         foreach (var sub in new[] { "agy-sessions", "antigravity-chat" })
         {
             var orcaRoot = Path.Combine(AppData, "orca", sub);
@@ -192,6 +239,23 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
             {
                 foreach (var dir in Directory.EnumerateDirectories(orcaRoot))
                     outList.Add(Path.Combine(dir, "brain"));
+            }
+            catch { }
+        }
+        foreach (var t3Root in new[]
+        {
+            Path.Combine(UserProfile, ".t3", "userdata", "providers", "antigravity"),
+            Path.Combine(AppData, "T3 Code", "providers", "antigravity")
+        })
+        {
+            if (!Directory.Exists(t3Root)) continue;
+            try
+            {
+                foreach (var dir in Directory.EnumerateDirectories(t3Root))
+                {
+                    var brain = Path.Combine(dir, "brain");
+                    if (Directory.Exists(brain)) outList.Add(brain);
+                }
             }
             catch { }
         }
@@ -220,23 +284,23 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
     }
 
     public IReadOnlyList<string> GetDeepSeekSessionRoots() =>
-        BuildNativeAndWsl(".dsh/sessions", c => string.IsNullOrWhiteSpace(c.DeepSeekHome) ? null : Path.Combine(c.DeepSeekHome!, "sessions"), "DSH_HOME")
+        BuildNativeAndWsl(".dsh/sessions", c => string.IsNullOrWhiteSpace(c.DeepSeekHome) ? null : Path.Combine(c.DeepSeekHome!, "sessions"), "DSH_HOME", "sessions")
             .ToList();
 
     public IReadOnlyList<string> GetClaudeProjectRoots() =>
-        BuildNativeAndWsl(".claude/projects", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, "projects"), "CLAUDE_CONFIG_DIR")
+        BuildNativeAndWsl(".claude/projects", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, "projects"), "CLAUDE_CONFIG_DIR", "projects", splitEnvComma: true)
             .ToList();
 
     public IReadOnlyList<string> GetClaudeCredentialFiles() =>
-        BuildNativeAndWsl(".claude/.credentials.json", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, ".credentials.json"))
+        BuildNativeAndWsl(".claude/.credentials.json", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, ".credentials.json"), "CLAUDE_CONFIG_DIR", ".credentials.json", splitEnvComma: true)
             .ToList();
 
     public IReadOnlyList<string> GetGeminiCliRoots() =>
-        BuildNativeAndWsl(".gemini/tmp", c => string.IsNullOrWhiteSpace(c.GeminiHome) ? null : Path.Combine(c.GeminiHome!, "tmp"), "GEMINI_HOME")
+        BuildNativeAndWsl(".gemini/tmp", c => string.IsNullOrWhiteSpace(c.GeminiHome) ? null : Path.Combine(c.GeminiHome!, "tmp"), "GEMINI_HOME", "tmp")
             .ToList();
 
     public IReadOnlyList<string> GetOpenCodeDatabaseFiles() =>
-        BuildNativeAndWsl(".local/share/opencode/opencode.db", c => string.IsNullOrWhiteSpace(c.OpenCodeHome) ? null : Path.Combine(c.OpenCodeHome!, "opencode.db"), "OPENCODE_HOME")
+        BuildNativeAndWsl(".local/share/opencode/opencode.db", c => string.IsNullOrWhiteSpace(c.OpenCodeHome) ? null : Path.Combine(c.OpenCodeHome!, "opencode.db"), "OPENCODE_HOME", "opencode.db")
             .ToList();
 
     public IReadOnlyList<string> GetCommandCodeProjectRoots() =>

@@ -21,33 +21,36 @@ try {
     $RelDir = Join-Path $WorkDir "releases"
     New-Item -ItemType Directory -Force -Path $RelDir | Out-Null
 
-    # 2. Pack baseline v2.6.2 and upgrade v2.6.3-ci.1 with Velopack delta generation
-    Write-Host "[1/4] Packing baseline v2.6.2..."
-    vpk pack --packId Pulse --packVersion "2.6.2" --packDir $AppPublishDir --mainExe "Pulse.exe" --channel win --outputDir $RelDir | Out-Null
+    # 2. Pack baseline v2.6.2-beta.1 and upgrade v2.6.3-beta.1 with Velopack delta generation
+    Write-Host "[1/4] Packing baseline v2.6.2-beta.1..."
+    vpk pack --packId Pulse --packVersion "2.6.2-beta.1" --packDir $AppPublishDir --mainExe "Pulse.exe" --channel win-x64-beta --outputDir $RelDir | Out-Null
 
-    Write-Host "[2/4] Packing upgrade v2.6.3-ci.1 (with Velopack delta)..."
+    Write-Host "[2/4] Packing upgrade v2.6.3-beta.1 (with Velopack delta)..."
     $V2Dir = Join-Path $WorkDir "app-v2"
     Copy-Item $AppPublishDir $V2Dir -Recurse -Force
-    Set-Content -Path (Join-Path $V2Dir "pulse-e2e-marker.txt") -Value "2.6.3-ci.1"
-    vpk pack --packId Pulse --packVersion "2.6.3-ci.1" --packDir $V2Dir --mainExe "Pulse.exe" --channel win --outputDir $RelDir | Out-Null
+    Set-Content -Path (Join-Path $V2Dir "pulse-e2e-marker.txt") -Value "2.6.3-beta.1"
+    vpk pack --packId Pulse --packVersion "2.6.3-beta.1" --packDir $V2Dir --mainExe "Pulse.exe" --channel win-x64-beta --outputDir $RelDir | Out-Null
 
-    $FullV2 = Get-ChildItem $RelDir -Filter "*2.6.3-ci.1-win-full.nupkg" | Select-Object -First 1
-    if (-not $FullV2) {
-        $FullV2 = Get-ChildItem $RelDir -Filter "*2.6.3-ci.1*.nupkg" | Select-Object -First 1
-    }
-    if (-not $FullV2) { throw "Velopack upgrade .nupkg not generated!" }
+    $FullV2 = Get-ChildItem $RelDir -Filter "*2.6.3-beta.1*full.nupkg" | Select-Object -First 1
+    if (-not $FullV2) { throw "Velopack upgrade FULL .nupkg not generated!" }
+    $DeltaV2 = Get-ChildItem $RelDir -Filter "*2.6.3-beta.1*delta.nupkg" | Select-Object -First 1
 
-    # 3. Create ECDSA-signed manifest for v2.6.3-ci.1
+    # 3. Create ECDSA-signed manifest for v2.6.3-beta.1
     Write-Host "[3/4] Testing authentic signature PASS + forged signature REJECT + tampered byte REJECT..."
     $sha = (Get-FileHash $FullV2.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $assetsList = @(@{ fileName = $FullV2.Name; sha256 = $sha; sizeBytes = $FullV2.Length })
+    if ($DeltaV2) {
+        $dSha = (Get-FileHash $DeltaV2.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $assetsList += @{ fileName = $DeltaV2.Name; sha256 = $dSha; sizeBytes = $DeltaV2.Length }
+    }
     $manifestJson = (@{
         schemaVersion = 1
-        version = "2.6.3-ci.1"
+        version = "2.6.3-beta.1"
         buildNumber = 19
-        channel = "stable"
+        channel = "beta"
         publishedAt = (Get-Date).ToUniversalTime().ToString("o")
         releaseNotes = "CI E2E upgrade verification"
-        assets = @(@{ fileName = $FullV2.Name; sha256 = $sha; sizeBytes = $FullV2.Length })
+        assets = $assetsList
     } | ConvertTo-Json -Depth 5)
     $manifestBytes = [System.Text.Encoding]::UTF8.GetBytes($manifestJson)
     $sigBytes = $ecdsa.SignData($manifestBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
@@ -89,10 +92,9 @@ try {
     if (-not (Test-Path (Join-Path $DataDir "pulse.sqlite"))) { throw "Data isolation check failed!" }
     Write-Host "  PASS: User data directory is isolated outside Velopack app dir and preserved intact."
 
-    $delta = Get-ChildItem $RelDir -Filter "*delta.nupkg" | Select-Object -First 1
     Write-Host "==> Velopack E2E Verification PASSED!"
-    Write-Host "    Full v2 size: $([math]::Round($FullV2.Length / 1MB, 2)) MB"
-    if ($delta) { Write-Host "    Delta v1->v2 size: $([math]::Round($delta.Length / 1MB, 2)) MB" }
+    Write-Host "    Full v2 ($($FullV2.Name)) size: $([math]::Round($FullV2.Length / 1MB, 2)) MB"
+    if ($DeltaV2) { Write-Host "    Delta v1->v2 ($($DeltaV2.Name)) size: $([math]::Round($DeltaV2.Length / 1MB, 2)) MB" }
 }
 finally {
     if (Test-Path $WorkDir) { Remove-Item $WorkDir -Recurse -Force -ErrorAction SilentlyContinue }

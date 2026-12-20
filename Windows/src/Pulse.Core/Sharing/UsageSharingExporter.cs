@@ -28,7 +28,17 @@ public static class UsageSharingExporter
         var tmp = target + ".tmp";
         var json = JsonSerializer.SerializeToUtf8Bytes(doc, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         File.WriteAllBytes(tmp, json);
+        TryRestrictToCurrentUser(tmp);
         File.Move(tmp, target, true);
+        TryRestrictToCurrentUser(target);
+    }
+
+    /// <summary>Optional platform hook (e.g. Windows NTFS ACL restriction) applied to the written file.</summary>
+    public static Action<string>? RestrictFileHandler { get; set; }
+
+    private static void TryRestrictToCurrentUser(string filePath)
+    {
+        try { RestrictFileHandler?.Invoke(filePath); } catch { }
     }
 
     public static void Remove(string? path = null)

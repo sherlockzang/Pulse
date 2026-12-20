@@ -85,10 +85,22 @@ public sealed class PulseSqliteStore : IDisposable
         var backupDir = Path.Combine(dir, "backups");
         if (Directory.Exists(backupDir))
         {
-            var latest = new DirectoryInfo(backupDir).GetFiles("*.sqlite")
-                .OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
-            if (latest is not null)
-                File.Copy(latest.FullName, path, true);
+            foreach (var candidate in new DirectoryInfo(backupDir).GetFiles("*.sqlite").OrderByDescending(f => f.LastWriteTimeUtc))
+            {
+                try
+                {
+                    using (var chk = OpenAndConfigure(candidate.FullName))
+                    using (var cmd = chk.CreateCommand())
+                    {
+                        cmd.CommandText = "PRAGMA quick_check(1);";
+                        if (!string.Equals(cmd.ExecuteScalar()?.ToString(), "ok", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+                    File.Copy(candidate.FullName, path, true);
+                    break;
+                }
+                catch { }
+            }
         }
     }
 
@@ -702,15 +714,15 @@ public sealed class PulseSqliteStore : IDisposable
         finally { _gate.Release(); }
     }
 
-    public async Task<LifetimeOverviewStats> FetchLifetimeOverviewStatsAsync(DateTimeOffset? now = null, CancellationToken ct = default)
+    public async Task<LifetimeOverviewStats> FetchLifetimeOverviewStatsAsync(DateTimeOffset? now = null, CancellationToken ct = default, TimeZoneInfo? tz = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var cur = TimeZoneInfo.ConvertTime(now ?? DateTimeOffset.Now, TimeZoneInfo.Local);
-            var todayStart = new DateTimeOffset(cur.Date, cur.Offset);
-            var s7 = todayStart.AddDays(-6).ToUnixTimeMilliseconds() / 1000.0;
-            var s30 = todayStart.AddDays(-29).ToUnixTimeMilliseconds() / 1000.0;
+            var zone = tz ?? TimeZoneInfo.Local;
+            var cur = TimeZoneInfo.ConvertTime(now ?? DateTimeOffset.Now, zone);
+            var s7 = PulseDateHelpers.LocalMidnight(cur.Date.AddDays(-6), zone).ToUnixTimeMilliseconds() / 1000.0;
+            var s30 = PulseDateHelpers.LocalMidnight(cur.Date.AddDays(-29), zone).ToUnixTimeMilliseconds() / 1000.0;
 
             long t7 = 0, t30 = 0, all = 0;
             int totalEvents = 0, totalSessions = 0, activeDays = 0;
@@ -1438,7 +1450,12 @@ public sealed class PulseSqliteStore : IDisposable
 
     public void Dispose()
     {
-        _connection.Dispose();
-        _gate.Dispose();
+        _gate.Wait();
+        try { _connection.Dispose(); }
+        finally
+        {
+            _gate.Release();
+            _gate.Dispose();
+        }
     }
 }

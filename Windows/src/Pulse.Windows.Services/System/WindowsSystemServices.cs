@@ -76,7 +76,10 @@ public sealed class JobObjectCommandRunner : ICommandRunner
         double timeoutSeconds = 15.0,
         CancellationToken ct = default)
     {
-        var psi = new ProcessStartInfo(executable)
+        var isBatchShim = OperatingSystem.IsWindows()
+            && (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+                || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+        var psi = new ProcessStartInfo(isBatchShim ? "cmd.exe" : executable)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -85,6 +88,12 @@ public sealed class JobObjectCommandRunner : ICommandRunner
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        if (isBatchShim)
+        {
+            psi.ArgumentList.Add("/d");
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add(executable);
+        }
         foreach (var a in arguments) psi.ArgumentList.Add(a);
         if (environment is not null)
         {
@@ -95,11 +104,11 @@ public sealed class JobObjectCommandRunner : ICommandRunner
         if (!process.Start()) return new CommandResult(-1, "", "Failed to start process");
 
         using var job = OperatingSystem.IsWindows() ? WindowsJobObject.CreateKillOnClose(process) : null;
-        var outTask = process.StandardOutput.ReadToEndAsync(ct);
-        var errTask = process.StandardError.ReadToEndAsync(ct);
-
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, timeoutSeconds)));
+        var outTask = process.StandardOutput.ReadToEndAsync(cts.Token);
+        var errTask = process.StandardError.ReadToEndAsync(cts.Token);
+
         try
         {
             await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
@@ -132,7 +141,10 @@ internal sealed class WindowsJobObject : IDisposable
         {
             Marshal.StructureToPtr(info, ptr, false);
             if (SetInformationJobObject(handle, 9, ptr, (uint)length))
-                AssignProcessToJobObject(handle, p.Handle);
+            {
+                try { AssignProcessToJobObject(handle, p.Handle); }
+                catch (InvalidOperationException) { /* Child already exited */ }
+            }
         }
         finally { Marshal.FreeHGlobal(ptr); }
         return new WindowsJobObject(handle);
@@ -340,4 +352,29 @@ public static class MemoryReclaimer
 
     public static long GetWorkingSetBytes() => Process.GetCurrentProcess().WorkingSet64;
     public static long GetPrivateBytes() => Process.GetCurrentProcess().PrivateMemorySize64;
+}
+
+public static class WindowsFileSecurity
+{
+    public static void RestrictToCurrentUser(string filePath)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(filePath)) return;
+        try
+        {
+            var identity = global::System.Security.Principal.WindowsIdentity.GetCurrent();
+            if (identity.User is null) return;
+            var fi = new FileInfo(filePath);
+            var security = fi.GetAccessControl();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new global::System.Security.AccessControl.FileSystemAccessRule(
+                identity.User,
+                global::System.Security.AccessControl.FileSystemRights.FullControl,
+                global::System.Security.AccessControl.AccessControlType.Allow));
+            fi.SetAccessControl(security);
+        }
+        catch
+        {
+            // Non-NTFS or restricted environments fall back to inherited user profile ACLs.
+        }
+    }
 }

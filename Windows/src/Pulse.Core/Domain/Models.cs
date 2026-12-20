@@ -1114,7 +1114,6 @@ public static class NetworkDisclosures
         new("Codex (OpenAI)", "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", "只读查询可用重置卡张数与到期时间（不兑换）", "按需 / 缓存 1 小时"),
         new("Antigravity", "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary", "只读查询 Gemini / Claude-GPT 独立额度池", "官方 CLI 不可用时的兼容路径"),
         new("Claude Code", "https://api.anthropic.com/api/oauth/usage", "只读查询 Claude 5h/7d/Sonnet/Fable 额度", "15 分钟最小间隔"),
-        new("DeepSeek", "https://api.deepseek.com/user/balance", "可选查询账户余额（不展示额度）", "仅用户填写 API Key 后"),
         new("Command Code", "https://api.commandcode.ai/alpha/whoami & /billing/credits", "可选查询限额与积分", "仅用户填写 API Key 后"),
         new("Token Harbor", "https://tokenharbor.ai/api/cli/free-tier", "可选查询免费/订阅周期用量", "仅用户填写 API Key 后"),
         new("OpenRouter", "https://openrouter.ai/api/v1/models", "同步模型公开 API 单价", "24 小时缓存"),
@@ -1126,6 +1125,12 @@ public static class NetworkDisclosures
 
 public static class PulseDateHelpers
 {
+    public static DateTimeOffset LocalMidnight(DateTime localDate, TimeZoneInfo tz)
+    {
+        var d = DateTime.SpecifyKind(localDate.Date, DateTimeKind.Unspecified);
+        return new DateTimeOffset(d, tz.GetUtcOffset(d));
+    }
+
     public static (DateTimeOffset Start, DateTimeOffset End, bool IsHourly) DateRange(
         TimeRangePreset preset,
         DateTimeOffset? now = null,
@@ -1135,28 +1140,28 @@ public static class PulseDateHelpers
     {
         var zone = tz ?? TimeZoneInfo.Local;
         var current = TimeZoneInfo.ConvertTime(now ?? DateTimeOffset.Now, zone);
-        var todayStart = new DateTimeOffset(current.Date, current.Offset);
-        var todayEnd = todayStart.AddDays(1);
+        var todayStart = LocalMidnight(current.Date, zone);
+        var todayEnd = LocalMidnight(current.Date.AddDays(1), zone);
 
         return preset switch
         {
             TimeRangePreset.Today => (todayStart, todayEnd, true),
             TimeRangePreset.Hours24 => (current.AddHours(-24), current, true),
-            TimeRangePreset.Days7 => (todayStart.AddDays(-6), todayEnd, false),
-            TimeRangePreset.Days30 => (todayStart.AddDays(-29), todayEnd, false),
-            TimeRangePreset.Days90 => (todayStart.AddDays(-89), todayEnd, false),
-            TimeRangePreset.All => (new DateTimeOffset(2020, 1, 1, 0, 0, 0, zone.BaseUtcOffset), todayEnd, false),
+            TimeRangePreset.Days7 => (LocalMidnight(current.Date.AddDays(-6), zone), todayEnd, false),
+            TimeRangePreset.Days30 => (LocalMidnight(current.Date.AddDays(-29), zone), todayEnd, false),
+            TimeRangePreset.Days90 => (LocalMidnight(current.Date.AddDays(-89), zone), todayEnd, false),
+            TimeRangePreset.All => (LocalMidnight(new DateTime(2020, 1, 1), zone), todayEnd, false),
             TimeRangePreset.Custom => ComputeCustom(customStart, customEnd, todayStart, todayEnd, zone),
-            _ => (todayStart.AddDays(-29), todayEnd, false)
+            _ => (LocalMidnight(current.Date.AddDays(-29), zone), todayEnd, false)
         };
     }
 
     private static (DateTimeOffset Start, DateTimeOffset End, bool IsHourly) ComputeCustom(
         DateTimeOffset? s, DateTimeOffset? e, DateTimeOffset fallbackStart, DateTimeOffset fallbackEnd, TimeZoneInfo zone)
     {
-        var start = s.HasValue ? new DateTimeOffset(TimeZoneInfo.ConvertTime(s.Value, zone).Date, zone.GetUtcOffset(s.Value)) : fallbackStart.AddDays(-29);
-        var end = e.HasValue ? new DateTimeOffset(TimeZoneInfo.ConvertTime(e.Value, zone).Date.AddDays(1), zone.GetUtcOffset(e.Value)) : fallbackEnd;
-        if (end <= start) end = start.AddDays(1);
+        var start = s.HasValue ? LocalMidnight(TimeZoneInfo.ConvertTime(s.Value, zone).Date, zone) : LocalMidnight(fallbackStart.Date.AddDays(-29), zone);
+        var end = e.HasValue ? LocalMidnight(TimeZoneInfo.ConvertTime(e.Value, zone).Date.AddDays(1), zone) : fallbackEnd;
+        if (end <= start) end = LocalMidnight(start.Date.AddDays(1), zone);
         var days = (end - start).TotalDays;
         return (start, end, days <= 2.1);
     }

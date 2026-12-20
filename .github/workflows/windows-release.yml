@@ -7,18 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Windows SemVer version (e.g., 2.6.2)'
+        description: 'Windows SemVer version (e.g., 2.6.2-beta.1)'
         required: true
       channel:
         description: 'Release channel'
         type: choice
         options: [stable, beta]
-        default: stable
+        default: beta
       runtime:
         description: 'Target runtime'
         type: choice
         options: [win-x64, win-arm64]
         default: win-x64
+      publish:
+        description: 'Publish immediately (false = create Draft release)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,22 +37,40 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Install Velopack CLI (vpk 1.2.161)
         run: dotnet tool install -g vpk --version 1.2.161
-      - name: Resolve version & channel
+      - name: Resolve version, channel & runtime
         id: meta
         shell: pwsh
         run: |
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "version=${{ inputs.version }}" >> $env:GITHUB_OUTPUT
-            "channel=${{ inputs.channel }}" >> $env:GITHUB_OUTPUT
-            "runtime=${{ inputs.runtime }}" >> $env:GITHUB_OUTPUT
+            $ver = "${{ inputs.version }}"
+            $ch = "${{ inputs.channel }}"
+            $rt = "${{ inputs.runtime }}"
+            $isDraft = if ("${{ inputs.publish }}" -eq "true") { "false" } else { "true" }
           } else {
-            $tag = "${{ github.ref_name }}" -replace '^win-v', ''
-            $ch = if ($tag -match '-') { "beta" } else { "stable" }
-            "version=$tag" >> $env:GITHUB_OUTPUT
-            "channel=$ch" >> $env:GITHUB_OUTPUT
-            "runtime=win-x64" >> $env:GITHUB_OUTPUT
+            $ver = "${{ github.ref_name }}" -replace '^win-v', ''
+            $ch = if ($ver -match '-') { "beta" } else { "stable" }
+            $rt = "win-x64"
+            $isDraft = "true"
           }
-      - name: Restore, test, build, pack & sign Windows release
+          $vpkCh = if ($ch -eq "beta") { "$rt-beta" } else { $rt }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "channel=$ch" >> $env:GITHUB_OUTPUT
+          "runtime=$rt" >> $env:GITHUB_OUTPUT
+          "vpkChannel=$vpkCh" >> $env:GITHUB_OUTPUT
+          "draft=$isDraft" >> $env:GITHUB_OUTPUT
+      - name: Download previous release for delta generation (best effort)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $out = "Windows/dist/${{ steps.meta.outputs.runtime }}/velopack"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          try {
+            vpk download github --repoUrl "https://github.com/${{ github.repository }}" --token $env:GH_TOKEN --channel "${{ steps.meta.outputs.vpkChannel }}" --outputDir $out
+          } catch {
+            Write-Host "No previous release found for channel ${{ steps.meta.outputs.vpkChannel }} (first release will be full-only)."
+          }
+      - name: Restore, test, build, pack & ECDSA-sign Windows release
         shell: pwsh
         env:
           PULSE_WIN_UPDATE_SIGNING_KEY: ${{ secrets.PULSE_WIN_UPDATE_SIGNING_KEY }}
@@ -63,14 +85,19 @@ jobs:
           dotnet restore Windows/src/Pulse.Core.Tests/Pulse.Core.Tests.csproj
           dotnet restore Windows/src/Pulse.Windows.Widgets/Pulse.Windows.Widgets.csproj -r ${{ steps.meta.outputs.runtime }}
           dotnet restore Windows/src/Pulse.Windows.App/Pulse.Windows.App.csproj -r ${{ steps.meta.outputs.runtime }}
-          ./Windows/scripts/build-windows.ps1 -Runtime ${{ steps.meta.outputs.runtime }} -Version ${{ steps.meta.outputs.version }} -Channel ${{ steps.meta.outputs.channel }}
-      - name: Publish draft GitHub Release (isolated win-v* tag, never touches macOS appcast.xml)
+          ./Windows/scripts/build-windows.ps1 `
+            -Runtime ${{ steps.meta.outputs.runtime }} `
+            -Version ${{ steps.meta.outputs.version }} `
+            -Channel ${{ steps.meta.outputs.channel }} `
+            -RequireSignature
+      - name: Publish isolated GitHub Release (never displaces macOS Latest or appcast.xml)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: win-v${{ steps.meta.outputs.version }}
           name: Pulse for Windows v${{ steps.meta.outputs.version }}
-          draft: true
+          draft: ${{ steps.meta.outputs.draft == 'true' }}
           prerelease: ${{ steps.meta.outputs.channel == 'beta' }}
+          make_latest: false
           files: |
             Windows/dist/${{ steps.meta.outputs.runtime }}/velopack/*
             Windows/dist/${{ steps.meta.outputs.runtime }}/*.zip

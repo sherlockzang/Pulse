@@ -198,11 +198,13 @@ public sealed class PulseParityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void UpdateManifestVerifier_AcceptsValidAndRejectsTampered()
+    public void UpdateManifestVerifier_AcceptsValidAndRejectsTamperedAndWrongKey()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var wrongKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var privPem = ecdsa.ExportECPrivateKeyPem();
         var pubPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+        var wrongPubPem = wrongKey.ExportSubjectPublicKeyInfoPem();
 
         var manifestBytes = Encoding.UTF8.GetBytes("""
             {"schemaVersion":1,"version":"2.7.0","buildNumber":19,"channel":"stable","publishedAt":"2026-12-20T00:00:00Z","releaseNotes":"ok","assets":[]}
@@ -211,25 +213,172 @@ public sealed class PulseParityTests(ITestOutputHelper output)
 
         Assert.True(UpdateManifestVerifier.VerifyManifestSignature(manifestBytes, sig, pubPem).IsValid);
         Assert.False(UpdateManifestVerifier.VerifyManifestSignature(manifestBytes, sig, "").IsValid);
+        Assert.False(UpdateManifestVerifier.VerifyManifestSignature(manifestBytes, sig, wrongPubPem).IsValid);
 
         var tampered = Encoding.UTF8.GetBytes("""
             {"schemaVersion":1,"version":"2.7.9","buildNumber":99,"channel":"stable","publishedAt":"2026-12-20T00:00:00Z","releaseNotes":"evil","assets":[]}
             """);
         Assert.False(UpdateManifestVerifier.VerifyManifestSignature(tampered, sig, pubPem).IsValid);
+
+        var tmpFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmpFile, "authentic-payload");
+            var goodSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(tmpFile)));
+            Assert.True(UpdateManifestVerifier.VerifyFileSha256(tmpFile, goodSha));
+            Assert.False(UpdateManifestVerifier.VerifyFileSha256(tmpFile, new string('0', 64)));
+        }
+        finally { File.Delete(tmpFile); }
     }
 
     [Fact]
-    public void WslPathHelpers_ParsesUtf16AndMapsPosixCwdToUnc()
+    public void WslPathHelpers_FiltersStoppedAndDocker_AndMapsMntDrives()
     {
-        var raw = Encoding.Unicode.GetBytes("  NAME      STATE           VERSION\r\n* Ubuntu    Running         2\r\n  Debian    Stopped         1\r\n");
+        var raw = Encoding.Unicode.GetBytes(
+            "  NAME                   STATE           VERSION\r\n" +
+            "* Ubuntu                 Running         2\r\n" +
+            "  Debian                 Stopped         1\r\n" +
+            "  docker-desktop         Running         2\r\n" +
+            "  docker-desktop-data    Running         2\r\n");
         var distros = WslPathHelpers.ParseWslListVerbose(raw);
-        Assert.Equal(2, distros.Count);
+        Assert.Single(distros);
         Assert.Equal("Ubuntu", distros[0].Name);
         Assert.True(distros[0].IsDefault);
 
         var unc = WslPathHelpers.MapWslCwdToUnc("/home/dev/Pulse", @"\\wsl.localhost\Ubuntu\home\dev\.codex\sessions\r.jsonl");
         Assert.Equal(@"\\wsl.localhost\Ubuntu\home\dev\Pulse", unc);
+        Assert.Equal(@"C:\Users\dev\Pulse", WslPathHelpers.MapWslCwdToUnc("/mnt/c/Users/dev/Pulse", @"\\wsl.localhost\Ubuntu\home\dev\.codex\sessions\r.jsonl"));
         Assert.Equal(@"C:\dev\Pulse", WslPathHelpers.MapWslCwdToUnc(@"C:\dev\Pulse", @"\\wsl.localhost\Ubuntu\home\dev\.codex\sessions\r.jsonl"));
+    }
+
+    [Fact]
+    public void AntigravityOfficialCliAndStatusline_ParseRealSchemas()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var agyJson = Encoding.UTF8.GetBytes("""
+            {
+              "command": {
+                "data": {
+                  "groups": [
+                    {
+                      "id": "g1",
+                      "buckets": [
+                        { "id": "gemini-5h", "remaining_fraction": 0.72, "reset_in_seconds": 3600 },
+                        { "id": "3p-weekly", "remaining_fraction": 0.45, "reset_time": "2026-12-25T00:00:00Z" }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+        var cliWins = AntigravityQuotaMapper.FromOfficialCliJson(agyJson, now);
+        Assert.Equal(2, cliWins.Count);
+        Assert.Equal("gemini", cliWins[0].PoolId);
+        Assert.Equal(72.0, cliWins[0].RemainingPercent!.Value, precision: 2);
+        Assert.Equal("3p", cliWins[1].PoolId);
+        Assert.Equal(45.0, cliWins[1].RemainingPercent!.Value, precision: 2);
+
+        var statusJson = Encoding.UTF8.GetBytes("""
+            {
+              "product": "antigravity",
+              "quota": {
+                "gemini-5h": { "remaining_fraction": 0.88, "reset_in_seconds": 1800 },
+                "3p-5h": { "remaining_fraction": 0.64, "reset_in_seconds": 2400 }
+              }
+            }
+            """);
+        var stWins = AntigravityQuotaMapper.FromStatuslineJson(statusJson, now);
+        Assert.Equal(2, stWins.Count);
+        Assert.Equal(88.0, stWins[0].RemainingPercent!.Value, precision: 2);
+        Assert.Equal(64.0, stWins[1].RemainingPercent!.Value, precision: 2);
+    }
+
+    [Fact]
+    public async Task DeepSeekHarnessParser_PostScanEndSeedDedup_AndRealSchema()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"pulse-dsh-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var dbPath = TempDbPath();
+        try
+        {
+            var file = Path.Combine(dir, "session.jsonl");
+            var lines = new[]
+            {
+                """{"type":"session/start","time":1797700000000,"data":{"cwd":"C:\\proj\\pulse"}}""",
+                """{"type":"message/assistant","time":1797700001000,"data":{"message":{"id":"seed-msg-1","source":{"model":"deepseek-chat"}},"usage":{"input_tokens":500,"output_tokens":100,"cache_read_tokens":200,"reasoning_tokens":50}}}""",
+                """{"type":"session/end-seed","time":1797700002000,"data":{"inherited":true}}""",
+                """{"type":"step/start","time":1797700003000,"data":{}}""",
+                """{"type":"message/assistant","time":1797700008000,"data":{"message":{"id":"live-msg-1","source":{"model":"deepseek-flash"}},"stream":[{"time":1797700004000}],"usage":{"input_tokens":1000,"output_tokens":300,"cache_read_tokens":400,"reasoning_tokens":100}}}"""
+            };
+            File.WriteAllText(file, string.Join("\n", lines) + "\n");
+
+            using var store = new PulseSqliteStore(dbPath);
+            var parsed = await DeepSeekHarnessParser.ParseSessionFileAsync(file, "sess-fork", null, store);
+            Assert.NotNull(parsed);
+            // Layer 1 post-scan guard MUST exclude seed-msg-1 even though session/end-seed appeared AFTER it!
+            Assert.Single(parsed!.Value.Events);
+            var ev = parsed.Value.Events[0];
+            Assert.Equal("dsh:live-msg-1", ev.EventId);
+            Assert.Equal("deepseek-flash", ev.ModelId);
+            Assert.Equal(@"C:\proj\pulse", ev.ProjectPath);
+            Assert.Equal(1000, ev.TtftMs);
+            Assert.Equal(4000, ev.GenerationMs);
+            Assert.Equal(1800, ev.TotalTokens);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            var dbDir = Path.GetDirectoryName(dbPath)!;
+            if (Directory.Exists(dbDir)) Directory.Delete(dbDir, true);
+        }
+    }
+
+    [Fact]
+    public void PricingEngine_RejectsNegativeOpenRouterPrices_AllowsFreeModels()
+    {
+        var json = Encoding.UTF8.GetBytes("""
+            {
+              "data": [
+                { "id": "router/auto", "pricing": { "prompt": "-1", "completion": "-1" } },
+                { "id": "vendor/free-model", "pricing": { "prompt": "0", "completion": "0" } },
+                { "id": "vendor/paid-model", "pricing": { "prompt": "0.000002", "completion": "0.000008" } }
+              ]
+            }
+            """);
+        var rules = PricingEngine.ParseOpenRouterModelsJson(json);
+        Assert.DoesNotContain(rules, r => r.ModelId == "router/auto");
+        Assert.Contains(rules, r => r.ModelId == "vendor/free-model");
+        Assert.Contains(rules, r => r.ModelId == "vendor/paid-model" && Math.Abs(r.InputPerMTok - 2.0) < 0.001);
+    }
+
+    [Fact]
+    public async Task AnalyticsEngine_ClipsBillingCycleRoi_On90DayRange()
+    {
+        var dbPath = TempDbPath();
+        var dir = Path.GetDirectoryName(dbPath)!;
+        try
+        {
+            using var store = new PulseSqliteStore(dbPath);
+            var now = DateTimeOffset.Now;
+            var twoMonthsAgo = now.AddDays(-65);
+            await store.UpsertUsageEventsAsync(
+            [
+                new UsageEvent("roi-old", ProviderId.Codex, "h", "codex_tur", "s1", null, null, "gpt-6.3-astra", twoMonthsAgo, PulseDateHelpers.ToLocalDay(twoMonthsAgo), 10, 100_000, 0, 0, 10_000, 0, 110_000),
+                new UsageEvent("roi-now", ProviderId.Codex, "h", "codex_tur", "s2", null, null, "gpt-6.3-astra", now.AddHours(-1), PulseDateHelpers.ToLocalDay(now), 10, 100_000, 0, 0, 10_000, 0, 110_000)
+            ]);
+            var engine = new AnalyticsEngine(PricingEngine.LoadDefault());
+            var range = PulseDateHelpers.DateRange(TimeRangePreset.Days90, now);
+            var subs = new[] { new SubscriptionConfig(ProviderId.Codex, "Pro", 200.0, CurrencyCode.USD, 1, true) };
+            var report = await engine.BuildReportAsync(store, range.Start, range.End, false, [], subs);
+            Assert.Single(report.SubscriptionRois);
+            // Total 90d spend is 2x the single-event cost; current billing cycle ROI MUST include ONLY roi-now!
+            Assert.True(report.SubscriptionRois[0].CycleApiEquivalentUsd < report.Cost.EstimatedApiEquivalentUsd * 0.75);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 
     [Fact]

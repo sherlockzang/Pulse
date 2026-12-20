@@ -95,20 +95,22 @@ public sealed class AnalyticsEngine
         IReadOnlyDictionary<CurrencyCode, double>? fxRates = null,
         CancellationToken ct = default)
     {
-        var acc = new Accumulator(this, startDate, endDate, isHourly, projectGroups, subscriptions, selection, fxRates);
+        var now = DateTimeOffset.Now;
+        var acc = new Accumulator(this, startDate, endDate, isHourly, projectGroups, subscriptions, selection, fxRates, now);
         var provFilter = selection?.Provider.HasValue == true ? new HashSet<ProviderId> { selection.Provider.Value } : null;
         await store.StreamUsageEventsAsync(startDate, endDate, provFilter, acc.Ingest, ct).ConfigureAwait(false);
 
         // Stream any portion of enabled subscription billing cycles that lies outside [startDate, endDate]
-        var now = DateTimeOffset.Now;
         foreach (var sub in subscriptions.Where(s => s.Enabled && s.MonthlyAmount > 0))
         {
+            if (selection?.Provider.HasValue == true && selection.Provider.Value != sub.Provider) continue;
             var (cs, ce) = CurrentBillingCycle(sub.BillingDay, now, TimeZone);
             if (cs < startDate)
             {
                 var segEnd = ce < startDate ? ce : startDate;
                 await store.StreamUsageEventsAsync(cs, segEnd, new HashSet<ProviderId> { sub.Provider }, ev =>
                 {
+                    if (!PulseSqliteStore.MatchesSelection(ev, selection, projectGroups)) return;
                     var pr = Pricing.EstimateCost(ev);
                     if (pr.IsPriced) acc.AddExtraCycleCost(sub.Provider, pr.EstimatedUsd);
                 }, ct).ConfigureAwait(false);
@@ -118,6 +120,7 @@ public sealed class AnalyticsEngine
                 var segStart = cs > endDate ? cs : endDate;
                 await store.StreamUsageEventsAsync(segStart, ce, new HashSet<ProviderId> { sub.Provider }, ev =>
                 {
+                    if (!PulseSqliteStore.MatchesSelection(ev, selection, projectGroups)) return;
                     var pr = Pricing.EstimateCost(ev);
                     if (pr.IsPriced) acc.AddExtraCycleCost(sub.Provider, pr.EstimatedUsd);
                 }, ct).ConfigureAwait(false);
@@ -155,11 +158,11 @@ public sealed class AnalyticsEngine
         PulseSqliteStore store, DateTimeOffset? nowOverride = null, CancellationToken ct = default)
     {
         var now = TimeZoneInfo.ConvertTime(nowOverride ?? DateTimeOffset.Now, TimeZone);
-        var startToday = new DateTimeOffset(now.Date, now.Offset);
-        var startYesterday = startToday.AddDays(-1);
-        var start7d = startToday.AddDays(-6);
-        var start30d = startToday.AddDays(-29);
-        var endToday = startToday.AddDays(1);
+        var startToday = PulseDateHelpers.LocalMidnight(now.Date, TimeZone);
+        var startYesterday = PulseDateHelpers.LocalMidnight(now.Date.AddDays(-1), TimeZone);
+        var start7d = PulseDateHelpers.LocalMidnight(now.Date.AddDays(-6), TimeZone);
+        var start30d = PulseDateHelpers.LocalMidnight(now.Date.AddDays(-29), TimeZone);
+        var endToday = PulseDateHelpers.LocalMidnight(now.Date.AddDays(1), TimeZone);
 
         long todayTok = 0, yestTok = 0, l7Tok = 0, l30Tok = 0;
         double todayUsd = 0, todaySaved = 0, l7Usd = 0, l30Usd = 0;
@@ -219,10 +222,15 @@ public sealed class AnalyticsEngine
             .Select(x => (x.M, x.P, x.Tok, (double)x.Tok / mDenom * 100.0))
             .ToList();
 
-        var life = await store.FetchLifetimeOverviewStatsAsync(now, ct).ConfigureAwait(false);
-        var cells = await store.FetchDailyTotalsAsync(startToday.AddDays(-210), ct: ct).ConfigureAwait(false);
-        var levelByDay = cells.ToDictionary(c => c.Day, c => c.Level, StringComparer.Ordinal);
-        var tokByDay = cells.ToDictionary(c => c.Day, c => c.TotalTokens, StringComparer.Ordinal);
+        var life = await store.FetchLifetimeOverviewStatsAsync(now, ct, TimeZone).ConfigureAwait(false);
+        var cells = await store.FetchDailyTotalsAsync(PulseDateHelpers.LocalMidnight(now.Date.AddDays(-210), TimeZone), ct: ct).ConfigureAwait(false);
+        var levelByDay = new Dictionary<string, int>(StringComparer.Ordinal);
+        var tokByDay = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var c in cells)
+        {
+            levelByDay[c.Day] = c.Level;
+            tokByDay[c.Day] = c.TotalTokens;
+        }
 
         var trend = new List<(string, long)>(14);
         for (var i = -13; i <= 0; i++)
@@ -282,6 +290,7 @@ public sealed class AnalyticsEngine
         private readonly long[] _hourly = new long[24];
         private readonly long[] _weekday = new long[7];
         private readonly Dictionary<ProviderId, double> _cycleUsd = new();
+        private readonly Dictionary<ProviderId, (DateTimeOffset Start, DateTimeOffset End)> _cycleBounds = new();
 
         private readonly Dictionary<string, BucketAcc> _buckets = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Dictionary<string, long>> _bucketModels = new(StringComparer.Ordinal);
@@ -296,7 +305,7 @@ public sealed class AnalyticsEngine
 
         public Accumulator(AnalyticsEngine engine, DateTimeOffset start, DateTimeOffset end, bool isHourly,
             IReadOnlyList<ProjectGroup> groups, IReadOnlyList<SubscriptionConfig> subs,
-            UsageSelection? selection, IReadOnlyDictionary<CurrencyCode, double>? fx)
+            UsageSelection? selection, IReadOnlyDictionary<CurrencyCode, double>? fx, DateTimeOffset now)
         {
             _engine = engine;
             _start = start;
@@ -306,6 +315,10 @@ public sealed class AnalyticsEngine
             _subs = subs;
             _selection = selection;
             _fx = fx ?? LiveExchangeRateStore.DefaultRates();
+            foreach (var sub in subs.Where(s => s.Enabled && s.MonthlyAmount > 0))
+            {
+                _cycleBounds[sub.Provider] = CurrentBillingCycle(sub.BillingDay, now, engine.TimeZone);
+            }
         }
 
         public void AddExtraCycleCost(ProviderId p, double usd) =>
@@ -335,7 +348,10 @@ public sealed class AnalyticsEngine
                 _pricedTok += ev.TotalTokens;
                 _estUsd += pr.EstimatedUsd;
                 _savedUsd += pr.CacheSavingsUsd;
-                _cycleUsd[ev.Provider] = _cycleUsd.GetValueOrDefault(ev.Provider) + pr.EstimatedUsd;
+                if (_cycleBounds.TryGetValue(ev.Provider, out var cb) && ev.Timestamp >= cb.Start && ev.Timestamp < cb.End)
+                {
+                    _cycleUsd[ev.Provider] = _cycleUsd.GetValueOrDefault(ev.Provider) + pr.EstimatedUsd;
+                }
             }
             else
             {
@@ -350,7 +366,7 @@ public sealed class AnalyticsEngine
 
             // Bucket
             var bId = _isHourly ? $"{ev.LocalDay} {ev.LocalHour:D2}:00" : ev.LocalDay;
-            var bLabel = _isHourly ? $"{ev.LocalHour:D2}:00" : ev.LocalDay[5..];
+            var bLabel = _isHourly ? $"{ev.LocalHour:D2}:00" : (ev.LocalDay.Length >= 5 ? ev.LocalDay[5..] : ev.LocalDay);
             if (!_buckets.TryGetValue(bId, out var b))
                 _buckets[bId] = b = new BucketAcc(bId, bLabel, _isHourly ? new DateTimeOffset(localDt.Date.AddHours(ev.LocalHour), localDt.Offset) : new DateTimeOffset(localDt.Date, localDt.Offset));
             b.Total += ev.TotalTokens; b.Fresh += fresh; b.Cached += ev.CachedInputTokens; b.Cw += ev.CacheWriteTokens;

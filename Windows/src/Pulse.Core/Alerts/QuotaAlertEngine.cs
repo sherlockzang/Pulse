@@ -87,9 +87,14 @@ public sealed class QuotaAlertEngine
                         var cooldownOk = prev.LastAlertEpoch is null || (now.ToUnixTimeSeconds() - prev.LastAlertEpoch.Value) >= 3600;
                         if (cooldownOk)
                         {
-                            newAlertEpoch = now.ToUnixTimeSeconds();
-                            outList.Add(new AlertNotificationPayload($"recovery:{bKey}:{(long)curReset}", w.Provider, w.AccountHash, w.PoolId, w.WindowId, "recovery",
-                                $"{w.Provider.DisplayName()} · 额度已重置", $"{w.PoolName} {w.WindowLabel} 已恢复至剩余 {rem.Value:F0}%。"));
+                            var recKey = $"recovery:{bKey}:{(long)curReset}";
+                            if (!await store.HasAlertFiredAsync(recKey, ct).ConfigureAwait(false))
+                            {
+                                newAlertEpoch = now.ToUnixTimeSeconds();
+                                await store.RecordAlertFiredAsync(recKey, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "recovery", w.ResetsAt?.ToUnixTimeSeconds(), now, ct).ConfigureAwait(false);
+                                outList.Add(new AlertNotificationPayload(recKey, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "recovery",
+                                    $"{w.Provider.DisplayName()} · 额度已重置", $"{w.PoolName} {w.WindowLabel} 已恢复至剩余 {rem.Value:F0}%。"));
+                            }
                         }
                     }
                 }

@@ -6,6 +6,8 @@
     <RootNamespace>Pulse.Windows.App</RootNamespace>
     <AssemblyName>Pulse</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Pulse.ico</ApplicationIcon>
+    <Platforms>x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
@@ -28,6 +30,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="Assets\Pulse.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\Contracts\schema.sql" Link="Assets\Contracts\schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\Contracts\pricing-overrides.json" Link="Assets\Contracts\pricing-overrides.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\Resources\ProviderIcons\*.svg" Link="Assets\ProviderIcons\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

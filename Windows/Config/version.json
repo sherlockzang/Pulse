@@ -1,10 +1,10 @@
 {
-  "marketingVersion": "2.6.2",
+  "marketingVersion": "2.6.2-beta.1",
   "buildNumber": 18,
   "packId": "Pulse",
   "appId": "com.pulse.windows",
   "githubRepo": "sherlockzang/Pulse",
   "feedUrl": "",
-  "channel": "stable",
-  "updateManifestPublicKeyPem": ""
+  "channel": "beta",
+  "updateManifestPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEotKmoQa0TLtsozdDMYT5f4+Pvxqx\nVEYNogKqPA4pngG95Ep2XVvKDCniVz0bC3Sijnq60WDhKSRmYbJCjUrp0Q==\n-----END PUBLIC KEY-----"
 }
