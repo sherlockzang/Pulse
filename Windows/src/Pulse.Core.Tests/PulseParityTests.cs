@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Pulse.Core.Aggregation;
 using Pulse.Core.Alerts;
 using Pulse.Core.Domain;
@@ -12,10 +14,11 @@ using Pulse.Core.Widgets;
 using Pulse.Windows.Services.Paths;
 using Pulse.Windows.Services.Updates;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Pulse.Core.Tests;
 
-public sealed class PulseParityTests
+public sealed class PulseParityTests(ITestOutputHelper output)
 {
     private static string TempDbPath()
     {
@@ -235,5 +238,129 @@ public sealed class PulseParityTests
         Assert.Equal("'=SUM(A1)", PulseSqliteStore.CsvCell("=SUM(A1)"));
         Assert.Equal("'+cmd", PulseSqliteStore.CsvCell("+cmd"));
         Assert.Equal("\"hello,world\"", PulseSqliteStore.CsvCell("hello,world"));
+    }
+
+    [Fact]
+    public async Task SqliteStore_MigratesV1ToV4_WithBackupAndQuotaDedup()
+    {
+        var dbPath = TempDbPath();
+        var dir = Path.GetDirectoryName(dbPath)!;
+        try
+        {
+            using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=false"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO schema_meta VALUES ('schema_version', '1');
+                    CREATE TABLE quota_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL,
+                        pool_name TEXT NOT NULL, window_id TEXT NOT NULL, window_label TEXT NOT NULL,
+                        window_minutes INTEGER, remaining_percent REAL, used_percent REAL,
+                        resets_at_epoch REAL, plan_name TEXT, credits_remaining REAL, credits_usd REAL,
+                        resets_available_count INTEGER, next_reset_expiry_epoch REAL,
+                        source_kind TEXT NOT NULL, captured_at_epoch REAL NOT NULL
+                    );
+                    INSERT INTO quota_snapshots (provider_id, account_hash, pool_id, pool_name, window_id, window_label, remaining_percent, used_percent, source_kind, captured_at_epoch)
+                    VALUES ('codex','a','codex','Codex','session','5 小时',80,20,'test',1797700000);
+                    INSERT INTO quota_snapshots (provider_id, account_hash, pool_id, pool_name, window_id, window_label, remaining_percent, used_percent, source_kind, captured_at_epoch)
+                    VALUES ('codex','a','codex','Codex','session','5 小时',75,25,'test',1797700000);
+                    CREATE TABLE usage_events (
+                        event_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL,
+                        source_kind TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT, project_path TEXT,
+                        model_id TEXT NOT NULL, timestamp_epoch REAL NOT NULL, local_day TEXT NOT NULL,
+                        local_hour INTEGER NOT NULL, input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL,
+                        cache_write_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL,
+                        reasoning_output_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL,
+                        reasoning_included_in_output INTEGER NOT NULL DEFAULT 1, actual_cost_usd REAL,
+                        is_api_billed INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE file_cursors (
+                        file_path TEXT PRIMARY KEY, provider_id TEXT NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL,
+                        byte_offset INTEGER NOT NULL, file_size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+                        has_tur INTEGER NOT NULL DEFAULT 0, last_total_in INTEGER NOT NULL DEFAULT 0,
+                        last_total_cached INTEGER NOT NULL DEFAULT 0, last_total_out INTEGER NOT NULL DEFAULT 0,
+                        last_total_reasoning INTEGER NOT NULL DEFAULT 0, last_total_all INTEGER NOT NULL DEFAULT 0,
+                        last_model TEXT, last_cwd TEXT, last_account_hash TEXT, updated_at_epoch REAL NOT NULL
+                    );
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            using var store = new PulseSqliteStore(dbPath);
+            Assert.Equal(4, await store.GetSchemaVersionAsync());
+            Assert.Equal(1, await store.QuotaSnapshotCountAsync());
+            var latest = await store.FetchLatestQuotaSnapshotsAsync(ProviderId.Codex);
+            Assert.Single(latest);
+            Assert.Equal(75.0, latest[0].RemainingPercent!.Value, precision: 2);
+            var backupDir = Path.Combine(dir, "backups");
+            Assert.True(Directory.Exists(backupDir));
+            Assert.NotEmpty(Directory.GetFiles(backupDir, "pulse-v1-*.sqlite"));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Benchmark_StreamingScanAndSqliteMemoryFootprint()
+    {
+        var dbPath = TempDbPath();
+        var dir = Path.GetDirectoryName(dbPath)!;
+        try
+        {
+            using var store = new PulseSqliteStore(dbPath);
+            var now = DateTimeOffset.Now;
+            var events = new List<UsageEvent>(1000);
+            for (var i = 0; i < 1000; i++)
+            {
+                var p = (i % 3) switch { 0 => ProviderId.Codex, 1 => ProviderId.Antigravity, _ => ProviderId.DeepSeek };
+                var model = p switch { ProviderId.Codex => "gpt-6.3-astra", ProviderId.Antigravity => "gemini-4-hydrogen", _ => "deepseek-flash" };
+                var ts = now.AddMinutes(-i * 30);
+                events.Add(new UsageEvent(
+                    $"bench-{i}", p, "acct-bench", "bench", $"sess-{i / 10}", null, @"C:\proj\pulse",
+                    model, ts, PulseDateHelpers.ToLocalDay(ts), PulseDateHelpers.ToLocalHour(ts),
+                    10_000, 6_000, 0, 1_500, 300, 11_500,
+                    ReasoningIncludedInOutput: p != ProviderId.DeepSeek));
+            }
+
+            var sw = Stopwatch.StartNew();
+            await store.UpsertUsageEventsAsync(events);
+            var ingestMs = sw.ElapsedMilliseconds;
+
+            var engine = new AnalyticsEngine(PricingEngine.LoadDefault());
+            sw.Restart();
+            var range = PulseDateHelpers.DateRange(TimeRangePreset.Days30, now);
+            var report = await engine.BuildReportAsync(store, range.Start, range.End, false, [], []);
+            var metrics = await engine.BuildWidgetMetricsAsync(store, now);
+            var queryMs = sw.ElapsedMilliseconds;
+
+            await store.ReleaseMemoryAsync(checkpointWal: true);
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+            GC.WaitForPendingFinalizers();
+
+            var proc = Process.GetCurrentProcess();
+            var workingSetMb = proc.WorkingSet64 / 1_048_576.0;
+            var privateMb = proc.PrivateMemorySize64 / 1_048_576.0;
+            var managedMb = GC.GetTotalMemory(true) / 1_048_576.0;
+
+            output.WriteLine($"BENCH_INGEST_1000_MS={ingestMs}");
+            output.WriteLine($"BENCH_REPORT_AND_WIDGET_MS={queryMs}");
+            output.WriteLine($"BENCH_WORKING_SET_MB={workingSetMb:F2}");
+            output.WriteLine($"BENCH_PRIVATE_MB={privateMb:F2}");
+            output.WriteLine($"BENCH_MANAGED_HEAP_MB={managedMb:F2}");
+
+            Assert.Equal(1000, await store.EventCountAsync());
+            Assert.True(report.Cost.TotalTokens > 0);
+            Assert.True(metrics.Last30dTokens > 0);
+            Assert.True(managedMb < 50.0, $"Managed heap too high: {managedMb:F2} MB");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 }
