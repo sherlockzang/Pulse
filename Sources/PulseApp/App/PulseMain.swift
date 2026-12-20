@@ -326,6 +326,8 @@ final class PulseAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
+        ProcessInfo.processInfo.disableAutomaticTermination("Pulse menu bar status item")
+        ProcessInfo.processInfo.disableSuddenTermination()
         NSApp.setActivationPolicy(.accessory)
 
         let runtime = PulseRuntime.shared
@@ -365,6 +367,17 @@ final class PulseAppDelegate: NSObject, NSApplicationDelegate {
                 application(NSApp, open: [url])
             }
         }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            PulseRuntime.shared.showDashboard()
+        }
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

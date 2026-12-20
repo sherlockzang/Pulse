@@ -6,6 +6,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.1.4</title>
+      <pubDate>Sun, 20 Dec 2026 15:11:14 +0000</pubDate>
+      <sparkle:version>27</sparkle:version>
+      <sparkle:shortVersionString>3.1.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.1.4</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.1.4 · 修复关窗退出与弹窗默认焦点</strong></p>
+        <ul>
+          <li>修复关闭主窗口后 Pulse 退出的问题：实现 applicationShouldTerminateAfterLastWindowClosed 返回 false、禁用自动/突发终止，并补齐无窗口重开逻辑。</li>
+          <li>修复点开菜单栏 NSPopover 时默认未获焦的问题：在 showPopover 与 popoverDidShow 中激活应用并将弹窗窗口置为 key。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li>Fixed closing the Dashboard window terminating Pulse: implemented applicationShouldTerminateAfterLastWindowClosed -&gt; false, disabled automatic/sudden termination, and handled reopening with no visible windows.</li>
+          <li>Fixed the menu bar NSPopover opening unfocused: activated Pulse and made the popover window key in showPopover and popoverDidShow.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.1.4/Pulse-3.1.4.zip" length="4174119" type="application/octet-stream" sparkle:edSignature="lmD5HKB5JgorZPUwsB4TpNiDztP7z6IDFFxSkwIADkxsr2cuN76HZOTialAnTgHGaZU17ehFx0RADPVQE/OpAQ=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.1.3</title>
       <pubDate>Sun, 20 Dec 2026 14:52:27 +0000</pubDate>
       <sparkle:version>26</sparkle:version>
@@ -216,6 +238,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: DVdtqovozXEG0jZN0iAzU9P7CLA6JDROBzXqJxcA/wWG5myxOGQj1iZRYZBSfQE0Jal981xsgquRC+5V3CU6Aw==
-length: 17287
+edSignature: /wNYmlpquxi3aIiczn0cFza6NY5BRHE8NSHrKRii2XzwsR6JzpHNn3I1+1pe82kbT5bv0sMZelaoLeb7BR7dAg==
+length: 19022
 -->

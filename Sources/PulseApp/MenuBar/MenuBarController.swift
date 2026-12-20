@@ -434,6 +434,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popover = pop
         button.highlight(true)
         pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+        pop.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        NSApp.activate(ignoringOtherApps: true)
+        popover?.contentViewController?.view.window?.makeKey()
     }
 
     func popoverDidClose(_ notification: Notification) {
