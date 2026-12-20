@@ -28,7 +28,7 @@ BACKUP_ROOT="${PULSE_BACKUP_DIR:-$HOME/Library/Application Support/Pulse/backups
 APP_BACKUPS="$BACKUP_ROOT/apps"
 DB_BACKUPS="$BACKUP_ROOT/db"
 DB_PATH="${PULSE_DB_PATH:-$HOME/Library/Application Support/Pulse/pulse.sqlite}"
-TS="$(date '+%Y%m%d-%H%M%S')"
+TS="$(date '+%Y%m%d-%H%M%S')-$$"
 EXPECTED_BID="com.pulse.menubar"
 BACKUP_APP=""
 DEPLOYED_NEW=0
@@ -98,8 +98,8 @@ if [[ -n "$OLD_PIDS" ]]; then
     sleep 0.1
   done
   if pgrep -f "$TARGET_APP/Contents/MacOS/Pulse" >/dev/null 2>&1; then
-    pkill -KILL -f "$TARGET_APP/Contents/MacOS/Pulse" 2>/dev/null || true
-    sleep 0.5
+    echo "Pulse did not quit. Aborting without replacing the app." >&2
+    exit 1
   fi
 fi
 
@@ -108,8 +108,6 @@ if [[ -f "$DB_PATH" ]] && command -v sqlite3 >/dev/null 2>&1; then
   DB_SNAP="$DB_BACKUPS/pulse-pre-deploy-${TS}.sqlite"
   sqlite3 "$DB_PATH" ".backup '$DB_SNAP'"
   echo "Database backed up to $DB_SNAP"
-  # Retain latest 5 DB backups
-  ls -1t "$DB_BACKUPS"/pulse-pre-deploy-*.sqlite 2>/dev/null | tail -n +6 | xargs rm -f 2>/dev/null || true
 fi
 
 # 5. Backup existing app bundle & swap atomically
@@ -120,17 +118,30 @@ if [[ -d "$TARGET_APP" ]]; then
   BACKUP_APP="$APP_BACKUPS/Pulse-${OLD_VER}-b${OLD_BUILD}-${TS}.app"
   ditto "$TARGET_APP" "$BACKUP_APP"
   echo "Previous app backed up to $BACKUP_APP"
-  # Retain latest 3 app backups
-  ls -1dt "$APP_BACKUPS"/Pulse-*.app 2>/dev/null | tail -n +4 | xargs rm -rf 2>/dev/null || true
+  codesign --verify --deep --strict "$BACKUP_APP"
 fi
 
 rm -rf "$STAGING_APP"
 ditto "$BUILT_APP" "$STAGING_APP"
 codesign --verify --deep --strict "$STAGING_APP"
 
-rm -rf "$TARGET_APP"
-mv "$STAGING_APP" "$TARGET_APP"
+OLD_APP="$INSTALL_DIR/.Pulse.previous-$$.app"
+if [[ -d "$TARGET_APP" ]]; then
+  mv "$TARGET_APP" "$OLD_APP"
+fi
+if ! mv "$STAGING_APP" "$TARGET_APP"; then
+  if [[ -d "$OLD_APP" ]]; then mv "$OLD_APP" "$TARGET_APP"; fi
+  exit 1
+fi
+if [[ -n "$BACKUP_APP" && -d "$OLD_APP" ]]; then rm -rf "$OLD_APP"; fi
 DEPLOYED_NEW=1
+
+# Register app & WidgetKit extension with LaunchServices and PlugInKit (non-fatal)
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" >/dev/null 2>&1 || true
+if [[ -d "$TARGET_APP/Contents/PlugIns/PulseWidget.appex" ]]; then
+  pluginkit -a "$TARGET_APP/Contents/PlugIns/PulseWidget.appex" >/dev/null 2>&1 || true
+  pluginkit -e use -i "${EXPECTED_BID}.widget" >/dev/null 2>&1 || true
+fi
 
 # 6. Launch & health verify (rollback on any failure)
 if [[ "$NO_LAUNCH" -eq 1 ]]; then

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Generates a clean, valid Pulse.xcodeproj/project.pbxproj (macOS 26.0, Swift 6.0)."""
-import os, hashlib, glob
+import os, hashlib, glob, json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+with open(os.path.join(ROOT, "Config", "version.json"), encoding="utf-8") as f:
+    version = json.load(f)
 PROJ_DIR = os.path.join(ROOT, "Pulse.xcodeproj")
 os.makedirs(PROJ_DIR, exist_ok=True)
 
@@ -143,7 +145,7 @@ base_settings = {
 }
 for mode in ["Debug", "Release"]:
     add_cfg(uid(f"cfg:proj:{mode}"), mode, base_settings)
-    app_s = dict(base_settings, PRODUCT_BUNDLE_IDENTIFIER="com.pulse.menubar", PRODUCT_NAME="Pulse", MARKETING_VERSION="1.0.0", CURRENT_PROJECT_VERSION="1", OTHER_LDFLAGS="-lsqlite3 -framework CoreServices", FRAMEWORK_SEARCH_PATHS="$(PROJECT_DIR)/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64", LD_RUNPATH_SEARCH_PATHS="@executable_path/../Frameworks")
+    app_s = dict(base_settings, PRODUCT_BUNDLE_IDENTIFIER="com.pulse.menubar", PRODUCT_NAME="Pulse", MARKETING_VERSION=version["marketingVersion"], CURRENT_PROJECT_VERSION=str(version["buildNumber"]), OTHER_LDFLAGS="-lsqlite3 -framework CoreServices", FRAMEWORK_SEARCH_PATHS="$(PROJECT_DIR)/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64", LD_RUNPATH_SEARCH_PATHS="@executable_path/../Frameworks")
     add_cfg(uid(f"cfg:app:{mode}"), mode, app_s)
     tst_s = dict(base_settings, PRODUCT_BUNDLE_IDENTIFIER="com.pulse.tests", PRODUCT_NAME="PulseCoreTests", OTHER_LDFLAGS="-lsqlite3")
     add_cfg(uid(f"cfg:tst:{mode}"), mode, tst_s)

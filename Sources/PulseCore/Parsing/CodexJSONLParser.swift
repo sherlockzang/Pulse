@@ -220,17 +220,26 @@ public struct CodexJSONLParser: Sendable {
         } else {
             codexHome = home.appendingPathComponent(".codex")
         }
-        return [
+        var roots = [
             codexHome.appendingPathComponent("sessions"),
             codexHome.appendingPathComponent("archived_sessions")
         ]
+        let apiHome = home.appendingPathComponent(".codex-api")
+        if FileManager.default.fileExists(atPath: apiHome.path) {
+            roots.append(apiHome.appendingPathComponent("sessions"))
+            roots.append(apiHome.appendingPathComponent("archived_sessions"))
+        }
+        return roots.map { $0.resolvingSymlinksInPath().standardizedFileURL }
     }
 
     /// Discovers rollout `.jsonl` and `.jsonl.zst` files, preferring plain `.jsonl` when both exist at the same logical path.
     public static func discoverRolloutFiles(in roots: [URL]) -> [URL] {
         let fm = FileManager.default
         var byLogicalPath: [String: URL] = [:]
-        for root in roots where fm.fileExists(atPath: root.path) {
+        var seen = Set<String>()
+        for candidate in roots {
+            let root = candidate.resolvingSymlinksInPath().standardizedFileURL
+            guard seen.insert(root.path).inserted, fm.fileExists(atPath: root.path) else { continue }
             guard let enumerator = fm.enumerator(
                 at: root,
                 includingPropertiesForKeys: [.isRegularFileKey],
@@ -312,7 +321,7 @@ public struct CodexJSONLParser: Sendable {
         }
 
         let finalHasTUR = state.hasTUR || sawTURInChunk
-        let events = finalHasTUR ? turEvents : fallbackTCEvents
+        let events = fallbackTCEvents + turEvents
         let cursor = FileCursor(
             filePath: url.path,
             provider: .codex,
@@ -336,7 +345,7 @@ public struct CodexJSONLParser: Sendable {
             events: events,
             quotaSnapshots: Self.deduplicateQuotasPerFile(quotas),
             updatedCursor: cursor,
-            didResetFile: true,
+            didResetFile: previousCursor != nil,
             foundTUR: finalHasTUR,
             sessionId: state.sessionId ?? sessionIdFallback
         )
@@ -376,6 +385,10 @@ public struct CodexJSONLParser: Sendable {
                     accountHash: prev.lastAccountHash ?? "default",
                     currentModel: prev.lastModel ?? "unknown",
                     currentCwd: prev.lastCwd,
+                    currentEffort: nil,
+                    currentServiceTier: nil,
+                    pendingCompactions: 0,
+                    pendingTurns: 0,
                     hasTUR: prev.hasTUR,
                     lastTotalIn: prev.lastTotalIn,
                     lastTotalCached: prev.lastTotalCached,
@@ -441,7 +454,7 @@ public struct CodexJSONLParser: Sendable {
         }
 
         let finalHasTUR = state.hasTUR || sawTURInChunk
-        let events = finalHasTUR ? turEvents : fallbackTCEvents
+        let events = fallbackTCEvents + turEvents
         let cursor = FileCursor(
             filePath: url.path,
             provider: .codex,
@@ -476,6 +489,10 @@ public struct CodexJSONLParser: Sendable {
         var accountHash: String
         var currentModel: String
         var currentCwd: String?
+        var currentEffort: String?
+        var currentServiceTier: String?
+        var pendingCompactions: Int
+        var pendingTurns: Int
         var hasTUR: Bool
         var lastTotalIn: Int64
         var lastTotalCached: Int64
@@ -488,6 +505,10 @@ public struct CodexJSONLParser: Sendable {
             accountHash: "default",
             currentModel: "unknown",
             currentCwd: nil,
+            currentEffort: nil,
+            currentServiceTier: nil,
+            pendingCompactions: 0,
+            pendingTurns: 0,
             hasTUR: false,
             lastTotalIn: 0,
             lastTotalCached: 0,
@@ -518,8 +539,14 @@ public struct CodexJSONLParser: Sendable {
 
         switch type {
         case "session_meta":
-            if let sid = payload["session_id"] as? String ?? payload["id"] as? String, !sid.isEmpty {
-                state.sessionId = sid
+            if let ownId = payload["id"] as? String, !ownId.isEmpty {
+                state.sessionId = ownId
+            } else {
+                let isSubagent = (payload["parent_thread_id"] as? String)?.isEmpty == false
+                    || (payload["source"] as? [String: Any])?["subagent"] != nil
+                if !isSubagent, let sid = payload["session_id"] as? String, !sid.isEmpty {
+                    state.sessionId = sid
+                }
             }
             if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
                 state.currentCwd = cwd
@@ -535,12 +562,22 @@ public struct CodexJSONLParser: Sendable {
             if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
                 state.currentCwd = cwd
             }
+            if let eff = (payload["effort"] as? String) ?? (payload["reasoning_effort"] as? String), !eff.isEmpty {
+                state.currentEffort = eff.lowercased()
+            }
+            if let tier = payload["service_tier"] as? String, !tier.isEmpty {
+                state.currentServiceTier = tier.lowercased()
+            }
+            state.pendingTurns += 1
+
+        case "context_compacted":
+            state.pendingCompactions += 1
 
         case "token_usage_record":
             guard let usage = payload["usage"] as? [String: Any], let ts else { return }
             sawTURInChunk = true
             state.hasTUR = true
-            let sid = (payload["session_id"] as? String) ?? state.sessionId ?? sessionId
+            let sid = state.sessionId ?? sessionId
             let turnId = payload["turn_id"] as? String
             let responseId = (payload["response_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let eventId: String
@@ -556,6 +593,11 @@ public struct CodexJSONLParser: Sendable {
             let out = Self.int64(usage["output_tokens"])
             let rsn = Self.int64(usage["reasoning_output_tokens"])
             let tot = Self.int64(usage["total_tokens"]) > 0 ? Self.int64(usage["total_tokens"]) : (inp + out)
+
+            let compactions = state.pendingCompactions
+            let turns = state.pendingTurns
+            state.pendingCompactions = 0
+            state.pendingTurns = 0
 
             turEvents.append(UsageEvent(
                 eventId: eventId,
@@ -577,11 +619,20 @@ public struct CodexJSONLParser: Sendable {
                 totalTokens: tot,
                 reasoningIncludedInOutput: true,
                 actualCostUSD: nil,
-                isAPIBilled: false
+                isAPIBilled: false,
+                reasoningEffort: state.currentEffort,
+                serviceTier: state.currentServiceTier,
+                compactionCount: compactions,
+                turnCount: turns
             ))
 
         case "event_msg":
-            guard (payload["type"] as? String) == "token_count" else { return }
+            let msgType = payload["type"] as? String
+            if msgType == "context_compacted" {
+                state.pendingCompactions += 1
+                return
+            }
+            guard msgType == "token_count" else { return }
             if let rl = payload["rate_limits"] as? [String: Any], let ts {
                 quotas.append(contentsOf: CodexQuotaMapper.fromRolloutRateLimits(
                     rl,
@@ -593,44 +644,45 @@ public struct CodexJSONLParser: Sendable {
                 let sid = state.sessionId ?? sessionId
                 let ltu = info["last_token_usage"] as? [String: Any]
                 let ttu = info["total_token_usage"] as? [String: Any]
+                let ttuTotal: Int64? = ttu.map { dict in
+                    let tot = Self.int64(dict["total_tokens"])
+                    return tot > 0 ? tot : (Self.int64(dict["input_tokens"]) + Self.int64(dict["output_tokens"]))
+                }
+                let isDuplicateHeartbeat = (ttuTotal != nil && ttuTotal! > 0 && ttuTotal! == state.lastTotalAll)
                 var chosen: (inp: Int64, cac: Int64, out: Int64, rsn: Int64, tot: Int64)?
 
-                if let ltu {
-                    let inp = Self.int64(ltu["input_tokens"])
-                    let cac = Self.int64(ltu["cached_input_tokens"])
-                    let out = Self.int64(ltu["output_tokens"])
-                    let rsn = Self.int64(ltu["reasoning_output_tokens"])
-                    let tot = Self.int64(ltu["total_tokens"]) > 0 ? Self.int64(ltu["total_tokens"]) : (inp + out)
-                    if tot > 0 {
-                        chosen = (inp, min(cac, inp), out, rsn, tot)
-                    }
-                } else if let ttu {
-                    let inp = Self.int64(ttu["input_tokens"])
-                    let cac = Self.int64(ttu["cached_input_tokens"])
-                    let out = Self.int64(ttu["output_tokens"])
-                    let rsn = Self.int64(ttu["reasoning_output_tokens"])
-                    let tot = Self.int64(ttu["total_tokens"]) > 0 ? Self.int64(ttu["total_tokens"]) : (inp + out)
-                    if tot >= state.lastTotalAll {
+                if !isDuplicateHeartbeat {
+                    if let ltu {
+                        let inp = Self.int64(ltu["input_tokens"])
+                        let cac = Self.int64(ltu["cached_input_tokens"])
+                        let out = Self.int64(ltu["output_tokens"])
+                        let rsn = Self.int64(ltu["reasoning_output_tokens"])
+                        let tot = Self.int64(ltu["total_tokens"]) > 0 ? Self.int64(ltu["total_tokens"]) : (inp + out)
+                        if tot > 0 {
+                            chosen = (inp, min(cac, inp), out, rsn, tot)
+                        }
+                    } else if let ttu, let ttuTotal, ttuTotal > state.lastTotalAll {
+                        let inp = Self.int64(ttu["input_tokens"])
+                        let cac = Self.int64(ttu["cached_input_tokens"])
+                        let out = Self.int64(ttu["output_tokens"])
+                        let rsn = Self.int64(ttu["reasoning_output_tokens"])
                         let dIn = max(0, inp - state.lastTotalIn)
                         let dCac = max(0, cac - state.lastTotalCached)
                         let dOut = max(0, out - state.lastTotalOut)
                         let dRsn = max(0, rsn - state.lastTotalReasoning)
-                        let dTot = max(0, tot - state.lastTotalAll)
+                        let dTot = max(0, ttuTotal - state.lastTotalAll)
                         if dTot > 0 {
                             chosen = (dIn, min(dCac, dIn), dOut, dRsn, dTot)
                         }
                     }
                 }
 
-                if let ttu {
-                    let tot = Self.int64(ttu["total_tokens"])
-                    if tot >= state.lastTotalAll {
-                        state.lastTotalIn = Self.int64(ttu["input_tokens"])
-                        state.lastTotalCached = Self.int64(ttu["cached_input_tokens"])
-                        state.lastTotalOut = Self.int64(ttu["output_tokens"])
-                        state.lastTotalReasoning = Self.int64(ttu["reasoning_output_tokens"])
-                        state.lastTotalAll = tot
-                    }
+                if let ttu, let ttuTotal, ttuTotal > 0 {
+                    state.lastTotalIn = Self.int64(ttu["input_tokens"])
+                    state.lastTotalCached = Self.int64(ttu["cached_input_tokens"])
+                    state.lastTotalOut = Self.int64(ttu["output_tokens"])
+                    state.lastTotalReasoning = Self.int64(ttu["reasoning_output_tokens"])
+                    state.lastTotalAll = ttuTotal
                 }
 
                 if let chosen {
@@ -689,7 +741,8 @@ public struct CodexJSONLParser: Sendable {
         Array("token_usage_record".utf8),
         Array("token_count".utf8),
         Array("session_meta".utf8),
-        Array("turn_context".utf8)
+        Array("turn_context".utf8),
+        Array("context_compacted".utf8)
     ]
 
     fileprivate static func rawSliceMayMatter(_ slice: UnsafeRawBufferPointer) -> Bool {

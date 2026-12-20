@@ -11,12 +11,20 @@
 		E7563494A820776EEA03BDC2 /* QuotaAlertEngine.swift */ = {isa = PBXBuildFile; fileRef = 9B033FD9155D64E37ACD4B54 /* QuotaAlertEngine.swift */; };
 		7BFC76A49ABA81DCF6A30D28 /* Models.swift */ = {isa = PBXBuildFile; fileRef = EDA0D7EB812A8AE537B63C80 /* Models.swift */; };
 		F00357BEFCC6549A3A574FFF /* AdditionalParsers.swift */ = {isa = PBXBuildFile; fileRef = FD76E3D7F9A6E0B0545ED6F6 /* AdditionalParsers.swift */; };
+		2935F9C75AF38A344AFF3DBC /* AntigravityScanner.swift */ = {isa = PBXBuildFile; fileRef = 002594902318D6DD558D49E5 /* AntigravityScanner.swift */; };
 		18FA5A5338C8A514C3F9E28D /* CodexJSONLParser.swift */ = {isa = PBXBuildFile; fileRef = 9E87EDFB3E4AFC78C150D40F /* CodexJSONLParser.swift */; };
+		0144D27524127F1E765E48AE /* DeepSeekHarnessParser.swift */ = {isa = PBXBuildFile; fileRef = 981205DAC4174AE2097C5FF7 /* DeepSeekHarnessParser.swift */; };
 		B7F849C637691B1EBEF3D0DC /* PricingEngine.swift */ = {isa = PBXBuildFile; fileRef = C286080C76595F88FE02B877 /* PricingEngine.swift */; };
+		2B5A13A4E688F35FA33717E4 /* AntigravityProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = 3FFDA9FD54D570375E95F10F /* AntigravityProviderAdapter.swift */; };
 		FB52CD4EF3CD67C7E7953857 /* CodexProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = D99E3931DC0722F237E0B8CF /* CodexProviderAdapter.swift */; };
+		50CA47548647A045629C577B /* DeepSeekProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = 359D554673A5B75AF82DAE41 /* DeepSeekProviderAdapter.swift */; };
+		5429BC42DB13F1BAB7C08220 /* OtherProviderAdapters.swift */ = {isa = PBXBuildFile; fileRef = 1426AA5A945361BDCD5B5436 /* OtherProviderAdapters.swift */; };
 		79429CCEADA7FD766B94EB81 /* ProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = E5360683107F615B7288EF37 /* ProviderAdapter.swift */; };
+		94E31D14D39817B2700D3FE9 /* ServiceStatusClient.swift */ = {isa = PBXBuildFile; fileRef = 429C5770C565019415BAF507 /* ServiceStatusClient.swift */; };
 		21CBE5DC38693048421D5B32 /* QuotaMappers.swift */ = {isa = PBXBuildFile; fileRef = 02AB51D04FCAD4EF18819E2D /* QuotaMappers.swift */; };
 		73EC6833E31DEAB72B3115FB /* RefreshCoordinator.swift */ = {isa = PBXBuildFile; fileRef = D6FE759174FC878B43BF5966 /* RefreshCoordinator.swift */; };
+		D770302E35530593AB229EDD /* UsageSharingExporter.swift */ = {isa = PBXBuildFile; fileRef = 9A295E328F404648A29FD663 /* UsageSharingExporter.swift */; };
+		7158E467B0E3BE1013BA7B08 /* LocalDiskStorageScanner.swift */ = {isa = PBXBuildFile; fileRef = 0260A015642F9F04C94FF3F8 /* LocalDiskStorageScanner.swift */; };
 		87F9565227C0B68FAA493519 /* PulseSQLiteStore.swift */ = {isa = PBXBuildFile; fileRef = 21EB5DD3204501C50264633B /* PulseSQLiteStore.swift */; };
 		420DB207FECE61C8343C7A68 /* PulseMacServices.swift */ = {isa = PBXBuildFile; fileRef = 3EA426E604BB13BFCDE58C56 /* PulseMacServices.swift */; };
 		A25916463A06C1941F4C287A /* SparkleUpdateManager.swift */ = {isa = PBXBuildFile; fileRef = 5E8B57FFA508A972CBC0A105 /* SparkleUpdateManager.swift */; };
@@ -24,10 +32,16 @@
 		B111E3D117672AF968276388 /* PulseAppState.swift */ = {isa = PBXBuildFile; fileRef = 3F9C7CE234ABC0DA0412A1A8 /* PulseAppState.swift */; };
 		CD5EDDB67CF8D183784373F9 /* PulseMain.swift */ = {isa = PBXBuildFile; fileRef = BB0E43CAF28633579180CC52 /* PulseMain.swift */; };
 		979A91773CAA5490C756ED6C /* WindowControllers.swift */ = {isa = PBXBuildFile; fileRef = F6E8C1C29751728619E606B3 /* WindowControllers.swift */; };
+		B1CCAEC89CD27EFBBD239598 /* DashboardDetailSheets.swift */ = {isa = PBXBuildFile; fileRef = F4C05249A016721CE574DD31 /* DashboardDetailSheets.swift */; };
 		277CB1A0E93374A8B090370B /* DashboardView.swift */ = {isa = PBXBuildFile; fileRef = 0656750226EFD62086F61A6E /* DashboardView.swift */; };
+		0B8BB95FC871A83FA2BA266E /* HeatmapAndCircadianViews.swift */ = {isa = PBXBuildFile; fileRef = 08C88904AF9D5A6DB8E694F8 /* HeatmapAndCircadianViews.swift */; };
+		B0DE005D5E78EE5FE10B44DD /* InsightsAndStorageViews.swift */ = {isa = PBXBuildFile; fileRef = 37B67E95A87CE281656A25B3 /* InsightsAndStorageViews.swift */; };
 		A9B486E2313579437139BD3D /* MenuBarController.swift */ = {isa = PBXBuildFile; fileRef = DB95A50A1226579638A5B71F /* MenuBarController.swift */; };
+		27B5983DF79B1DC7D8415EF0 /* ProviderIconView.swift */ = {isa = PBXBuildFile; fileRef = D51854865D1CDF0A0D7B4DFB /* ProviderIconView.swift */; };
 		3C15AEC844719F7CCB70539A /* PopoverView.swift */ = {isa = PBXBuildFile; fileRef = 9278CC90D865943EE0FDDAAF /* PopoverView.swift */; };
+		BEA116D496E812E312C42CB3 /* UsagePalette.swift */ = {isa = PBXBuildFile; fileRef = 48B0E4AD12E4E1B352F30281 /* UsagePalette.swift */; };
 		BFF1B4EDC8DF7FEDEC4FE8B4 /* SettingsView.swift */ = {isa = PBXBuildFile; fileRef = B9825A36E0EA4A9CD8690765 /* SettingsView.swift */; };
+		BFC82F4A11D68DC939AACB7E /* PulseTheme.swift */ = {isa = PBXBuildFile; fileRef = 01B6B4AA7CB6B12A905FBFDD /* PulseTheme.swift */; };
 		46C9C98BD672AC172B388019 /* schema.sql */ = {isa = PBXBuildFile; fileRef = 78AB3BC726B63EED461A787A /* schema.sql */; };
 		D17A37089F7D1109C2065CA8 /* pricing-overrides.json */ = {isa = PBXBuildFile; fileRef = 3EAE1C1B7EBEEBC002D6751C /* pricing-overrides.json */; };
 		D8D043407F376F7A839A9692 /* version.json */ = {isa = PBXBuildFile; fileRef = 2FF912AFAC644792C03F69BE /* version.json */; };
@@ -36,12 +50,20 @@
 		987B6E4AC7C210B3A0C9BF0B /* QuotaAlertEngine.swift */ = {isa = PBXBuildFile; fileRef = 9B033FD9155D64E37ACD4B54 /* QuotaAlertEngine.swift */; };
 		BB140A6CC84C49C19722444A /* Models.swift */ = {isa = PBXBuildFile; fileRef = EDA0D7EB812A8AE537B63C80 /* Models.swift */; };
 		3C6257F6948C1AB4F7F0F67A /* AdditionalParsers.swift */ = {isa = PBXBuildFile; fileRef = FD76E3D7F9A6E0B0545ED6F6 /* AdditionalParsers.swift */; };
+		366B6C94FCE3F0B7713ACFA1 /* AntigravityScanner.swift */ = {isa = PBXBuildFile; fileRef = 002594902318D6DD558D49E5 /* AntigravityScanner.swift */; };
 		CB86AE085BA5318185D307BD /* CodexJSONLParser.swift */ = {isa = PBXBuildFile; fileRef = 9E87EDFB3E4AFC78C150D40F /* CodexJSONLParser.swift */; };
+		FEA6C0CFA62A87AF3DDA2051 /* DeepSeekHarnessParser.swift */ = {isa = PBXBuildFile; fileRef = 981205DAC4174AE2097C5FF7 /* DeepSeekHarnessParser.swift */; };
 		CFE53C7CA62DA75C92F839EE /* PricingEngine.swift */ = {isa = PBXBuildFile; fileRef = C286080C76595F88FE02B877 /* PricingEngine.swift */; };
+		EBD264642F14902BB4375CF3 /* AntigravityProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = 3FFDA9FD54D570375E95F10F /* AntigravityProviderAdapter.swift */; };
 		97DB80695668A8F5AF34CD78 /* CodexProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = D99E3931DC0722F237E0B8CF /* CodexProviderAdapter.swift */; };
+		169628D436138FD19FAC558B /* DeepSeekProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = 359D554673A5B75AF82DAE41 /* DeepSeekProviderAdapter.swift */; };
+		B6B58EFF275F372E9B597DBC /* OtherProviderAdapters.swift */ = {isa = PBXBuildFile; fileRef = 1426AA5A945361BDCD5B5436 /* OtherProviderAdapters.swift */; };
 		5A2CAD3C19634D04211B5E45 /* ProviderAdapter.swift */ = {isa = PBXBuildFile; fileRef = E5360683107F615B7288EF37 /* ProviderAdapter.swift */; };
+		DBC5E1841C6919325BD81298 /* ServiceStatusClient.swift */ = {isa = PBXBuildFile; fileRef = 429C5770C565019415BAF507 /* ServiceStatusClient.swift */; };
 		C38488E89B76EC3B09543F37 /* QuotaMappers.swift */ = {isa = PBXBuildFile; fileRef = 02AB51D04FCAD4EF18819E2D /* QuotaMappers.swift */; };
 		5210AAEC79EBAB9CBB5C2E15 /* RefreshCoordinator.swift */ = {isa = PBXBuildFile; fileRef = D6FE759174FC878B43BF5966 /* RefreshCoordinator.swift */; };
+		821E7C73A711CD681658CF17 /* UsageSharingExporter.swift */ = {isa = PBXBuildFile; fileRef = 9A295E328F404648A29FD663 /* UsageSharingExporter.swift */; };
+		EA387208E568763FD11C271B /* LocalDiskStorageScanner.swift */ = {isa = PBXBuildFile; fileRef = 0260A015642F9F04C94FF3F8 /* LocalDiskStorageScanner.swift */; };
 		6CAF2BB505D5D9E4E5DC73B4 /* PulseSQLiteStore.swift */ = {isa = PBXBuildFile; fileRef = 21EB5DD3204501C50264633B /* PulseSQLiteStore.swift */; };
 		2D047AAFFE916397012514C1 /* PulseCoreTests.swift */ = {isa = PBXBuildFile; fileRef = 18FBBCF63E696C89C534A07D /* PulseCoreTests.swift */; };
 /* End PBXBuildFile section */
@@ -53,12 +75,20 @@
 		9B033FD9155D64E37ACD4B54 /* QuotaAlertEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Alerts/QuotaAlertEngine.swift"; sourceTree = SOURCE_ROOT; };
 		EDA0D7EB812A8AE537B63C80 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Domain/Models.swift"; sourceTree = SOURCE_ROOT; };
 		FD76E3D7F9A6E0B0545ED6F6 /* AdditionalParsers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Parsing/AdditionalParsers.swift"; sourceTree = SOURCE_ROOT; };
+		002594902318D6DD558D49E5 /* AntigravityScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Parsing/AntigravityScanner.swift"; sourceTree = SOURCE_ROOT; };
 		9E87EDFB3E4AFC78C150D40F /* CodexJSONLParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Parsing/CodexJSONLParser.swift"; sourceTree = SOURCE_ROOT; };
+		981205DAC4174AE2097C5FF7 /* DeepSeekHarnessParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Parsing/DeepSeekHarnessParser.swift"; sourceTree = SOURCE_ROOT; };
 		C286080C76595F88FE02B877 /* PricingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Pricing/PricingEngine.swift"; sourceTree = SOURCE_ROOT; };
+		3FFDA9FD54D570375E95F10F /* AntigravityProviderAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Providers/AntigravityProviderAdapter.swift"; sourceTree = SOURCE_ROOT; };
 		D99E3931DC0722F237E0B8CF /* CodexProviderAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Providers/CodexProviderAdapter.swift"; sourceTree = SOURCE_ROOT; };
+		359D554673A5B75AF82DAE41 /* DeepSeekProviderAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Providers/DeepSeekProviderAdapter.swift"; sourceTree = SOURCE_ROOT; };
+		1426AA5A945361BDCD5B5436 /* OtherProviderAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Providers/OtherProviderAdapters.swift"; sourceTree = SOURCE_ROOT; };
 		E5360683107F615B7288EF37 /* ProviderAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Providers/ProviderAdapter.swift"; sourceTree = SOURCE_ROOT; };
+		429C5770C565019415BAF507 /* ServiceStatusClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Providers/ServiceStatusClient.swift"; sourceTree = SOURCE_ROOT; };
 		02AB51D04FCAD4EF18819E2D /* QuotaMappers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Quota/QuotaMappers.swift"; sourceTree = SOURCE_ROOT; };
 		D6FE759174FC878B43BF5966 /* RefreshCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Scheduling/RefreshCoordinator.swift"; sourceTree = SOURCE_ROOT; };
+		9A295E328F404648A29FD663 /* UsageSharingExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Sharing/UsageSharingExporter.swift"; sourceTree = SOURCE_ROOT; };
+		0260A015642F9F04C94FF3F8 /* LocalDiskStorageScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Storage/LocalDiskStorageScanner.swift"; sourceTree = SOURCE_ROOT; };
 		21EB5DD3204501C50264633B /* PulseSQLiteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseCore/Storage/PulseSQLiteStore.swift"; sourceTree = SOURCE_ROOT; };
 		3EA426E604BB13BFCDE58C56 /* PulseMacServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseMacServices/PulseMacServices.swift"; sourceTree = SOURCE_ROOT; };
 		5E8B57FFA508A972CBC0A105 /* SparkleUpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseMacServices/SparkleUpdateManager.swift"; sourceTree = SOURCE_ROOT; };
@@ -66,10 +96,16 @@
 		3F9C7CE234ABC0DA0412A1A8 /* PulseAppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/App/PulseAppState.swift"; sourceTree = SOURCE_ROOT; };
 		BB0E43CAF28633579180CC52 /* PulseMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/App/PulseMain.swift"; sourceTree = SOURCE_ROOT; };
 		F6E8C1C29751728619E606B3 /* WindowControllers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/App/WindowControllers.swift"; sourceTree = SOURCE_ROOT; };
+		F4C05249A016721CE574DD31 /* DashboardDetailSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Dashboard/DashboardDetailSheets.swift"; sourceTree = SOURCE_ROOT; };
 		0656750226EFD62086F61A6E /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Dashboard/DashboardView.swift"; sourceTree = SOURCE_ROOT; };
+		08C88904AF9D5A6DB8E694F8 /* HeatmapAndCircadianViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Dashboard/HeatmapAndCircadianViews.swift"; sourceTree = SOURCE_ROOT; };
+		37B67E95A87CE281656A25B3 /* InsightsAndStorageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Dashboard/InsightsAndStorageViews.swift"; sourceTree = SOURCE_ROOT; };
 		DB95A50A1226579638A5B71F /* MenuBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/MenuBar/MenuBarController.swift"; sourceTree = SOURCE_ROOT; };
+		D51854865D1CDF0A0D7B4DFB /* ProviderIconView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/MenuBar/ProviderIconView.swift"; sourceTree = SOURCE_ROOT; };
 		9278CC90D865943EE0FDDAAF /* PopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Popover/PopoverView.swift"; sourceTree = SOURCE_ROOT; };
+		48B0E4AD12E4E1B352F30281 /* UsagePalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Popover/UsagePalette.swift"; sourceTree = SOURCE_ROOT; };
 		B9825A36E0EA4A9CD8690765 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Settings/SettingsView.swift"; sourceTree = SOURCE_ROOT; };
+		01B6B4AA7CB6B12A905FBFDD /* PulseTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/PulseApp/Theme/PulseTheme.swift"; sourceTree = SOURCE_ROOT; };
 		18FBBCF63E696C89C534A07D /* PulseCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Tests/PulseCoreTests/PulseCoreTests.swift"; sourceTree = SOURCE_ROOT; };
 		78AB3BC726B63EED461A787A /* schema.sql */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Contracts/schema.sql"; sourceTree = SOURCE_ROOT; };
 		3EAE1C1B7EBEEBC002D6751C /* pricing-overrides.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Contracts/pricing-overrides.json"; sourceTree = SOURCE_ROOT; };
@@ -79,15 +115,15 @@
 
 /* Begin PBXGroup section */
 		F7DC690E7628A1AB349A4212 = { isa = PBXGroup; children = ( 8933E00A946F3DDFBB899F05, FE3B7E29CE86123B8378F2D4, 8CC77D2C6549ECC2B1CD3982, 1053FCE9691F087E79A00CBF ); sourceTree = "<group>"; };
-		8933E00A946F3DDFBB899F05 /* Sources */ = { isa = PBXGroup; children = ( EB1C3E9E3ED363B2903D6D48, 9B033FD9155D64E37ACD4B54, EDA0D7EB812A8AE537B63C80, FD76E3D7F9A6E0B0545ED6F6, 9E87EDFB3E4AFC78C150D40F, C286080C76595F88FE02B877, D99E3931DC0722F237E0B8CF, E5360683107F615B7288EF37, 02AB51D04FCAD4EF18819E2D, D6FE759174FC878B43BF5966, 21EB5DD3204501C50264633B, 3EA426E604BB13BFCDE58C56, 5E8B57FFA508A972CBC0A105, 3F86252F64F2A71F04FEBFC1, 3F9C7CE234ABC0DA0412A1A8, BB0E43CAF28633579180CC52, F6E8C1C29751728619E606B3, 0656750226EFD62086F61A6E, DB95A50A1226579638A5B71F, 9278CC90D865943EE0FDDAAF, B9825A36E0EA4A9CD8690765 ); name = Sources; sourceTree = "<group>"; };
+		8933E00A946F3DDFBB899F05 /* Sources */ = { isa = PBXGroup; children = ( EB1C3E9E3ED363B2903D6D48, 9B033FD9155D64E37ACD4B54, EDA0D7EB812A8AE537B63C80, FD76E3D7F9A6E0B0545ED6F6, 002594902318D6DD558D49E5, 9E87EDFB3E4AFC78C150D40F, 981205DAC4174AE2097C5FF7, C286080C76595F88FE02B877, 3FFDA9FD54D570375E95F10F, D99E3931DC0722F237E0B8CF, 359D554673A5B75AF82DAE41, 1426AA5A945361BDCD5B5436, E5360683107F615B7288EF37, 429C5770C565019415BAF507, 02AB51D04FCAD4EF18819E2D, D6FE759174FC878B43BF5966, 9A295E328F404648A29FD663, 0260A015642F9F04C94FF3F8, 21EB5DD3204501C50264633B, 3EA426E604BB13BFCDE58C56, 5E8B57FFA508A972CBC0A105, 3F86252F64F2A71F04FEBFC1, 3F9C7CE234ABC0DA0412A1A8, BB0E43CAF28633579180CC52, F6E8C1C29751728619E606B3, F4C05249A016721CE574DD31, 0656750226EFD62086F61A6E, 08C88904AF9D5A6DB8E694F8, 37B67E95A87CE281656A25B3, DB95A50A1226579638A5B71F, D51854865D1CDF0A0D7B4DFB, 9278CC90D865943EE0FDDAAF, 48B0E4AD12E4E1B352F30281, B9825A36E0EA4A9CD8690765, 01B6B4AA7CB6B12A905FBFDD ); name = Sources; sourceTree = "<group>"; };
 		FE3B7E29CE86123B8378F2D4 /* Tests */ = { isa = PBXGroup; children = ( 18FBBCF63E696C89C534A07D ); name = Tests; sourceTree = "<group>"; };
 		8CC77D2C6549ECC2B1CD3982 /* Resources */ = { isa = PBXGroup; children = ( 78AB3BC726B63EED461A787A, 3EAE1C1B7EBEEBC002D6751C, 2FF912AFAC644792C03F69BE, 1D3C4A0451322B066E76DB33 ); name = Resources; sourceTree = "<group>"; };
 		1053FCE9691F087E79A00CBF /* Products */ = { isa = PBXGroup; children = ( 46A7A7A5BCCDCE9F7E425B38, 0B9D296249E40175E288EB89 ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXSourcesBuildPhase section */
-		6ACE7BC297BF23705D4E5F56 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( A081ED641FC74C3E9A314E1A, E7563494A820776EEA03BDC2, 7BFC76A49ABA81DCF6A30D28, F00357BEFCC6549A3A574FFF, 18FA5A5338C8A514C3F9E28D, B7F849C637691B1EBEF3D0DC, FB52CD4EF3CD67C7E7953857, 79429CCEADA7FD766B94EB81, 21CBE5DC38693048421D5B32, 73EC6833E31DEAB72B3115FB, 87F9565227C0B68FAA493519, 420DB207FECE61C8343C7A68, A25916463A06C1941F4C287A, BD7AC28B99FC0DCC392C0494, B111E3D117672AF968276388, CD5EDDB67CF8D183784373F9, 979A91773CAA5490C756ED6C, 277CB1A0E93374A8B090370B, A9B486E2313579437139BD3D, 3C15AEC844719F7CCB70539A, BFF1B4EDC8DF7FEDEC4FE8B4 ); runOnlyForDeploymentPostprocessing = 0; };
-		5B09BADF1BDFA2C4CB008125 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( A117460B6B217341CDC71CA9, 987B6E4AC7C210B3A0C9BF0B, BB140A6CC84C49C19722444A, 3C6257F6948C1AB4F7F0F67A, CB86AE085BA5318185D307BD, CFE53C7CA62DA75C92F839EE, 97DB80695668A8F5AF34CD78, 5A2CAD3C19634D04211B5E45, C38488E89B76EC3B09543F37, 5210AAEC79EBAB9CBB5C2E15, 6CAF2BB505D5D9E4E5DC73B4, 2D047AAFFE916397012514C1 ); runOnlyForDeploymentPostprocessing = 0; };
+		6ACE7BC297BF23705D4E5F56 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( A081ED641FC74C3E9A314E1A, E7563494A820776EEA03BDC2, 7BFC76A49ABA81DCF6A30D28, F00357BEFCC6549A3A574FFF, 2935F9C75AF38A344AFF3DBC, 18FA5A5338C8A514C3F9E28D, 0144D27524127F1E765E48AE, B7F849C637691B1EBEF3D0DC, 2B5A13A4E688F35FA33717E4, FB52CD4EF3CD67C7E7953857, 50CA47548647A045629C577B, 5429BC42DB13F1BAB7C08220, 79429CCEADA7FD766B94EB81, 94E31D14D39817B2700D3FE9, 21CBE5DC38693048421D5B32, 73EC6833E31DEAB72B3115FB, D770302E35530593AB229EDD, 7158E467B0E3BE1013BA7B08, 87F9565227C0B68FAA493519, 420DB207FECE61C8343C7A68, A25916463A06C1941F4C287A, BD7AC28B99FC0DCC392C0494, B111E3D117672AF968276388, CD5EDDB67CF8D183784373F9, 979A91773CAA5490C756ED6C, B1CCAEC89CD27EFBBD239598, 277CB1A0E93374A8B090370B, 0B8BB95FC871A83FA2BA266E, B0DE005D5E78EE5FE10B44DD, A9B486E2313579437139BD3D, 27B5983DF79B1DC7D8415EF0, 3C15AEC844719F7CCB70539A, BEA116D496E812E312C42CB3, BFF1B4EDC8DF7FEDEC4FE8B4, BFC82F4A11D68DC939AACB7E ); runOnlyForDeploymentPostprocessing = 0; };
+		5B09BADF1BDFA2C4CB008125 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( A117460B6B217341CDC71CA9, 987B6E4AC7C210B3A0C9BF0B, BB140A6CC84C49C19722444A, 3C6257F6948C1AB4F7F0F67A, 366B6C94FCE3F0B7713ACFA1, CB86AE085BA5318185D307BD, FEA6C0CFA62A87AF3DDA2051, CFE53C7CA62DA75C92F839EE, EBD264642F14902BB4375CF3, 97DB80695668A8F5AF34CD78, 169628D436138FD19FAC558B, B6B58EFF275F372E9B597DBC, 5A2CAD3C19634D04211B5E45, DBC5E1841C6919325BD81298, C38488E89B76EC3B09543F37, 5210AAEC79EBAB9CBB5C2E15, 821E7C73A711CD681658CF17, EA387208E568763FD11C271B, 6CAF2BB505D5D9E4E5DC73B4, 2D047AAFFE916397012514C1 ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
@@ -110,10 +146,10 @@
 
 /* Begin XCBuildConfiguration section */
 		D1EDA48FE1C006B0F30332A0 /* Debug */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; }; name = Debug; };
-		55179AA4F211D1AE3BF13DEE /* Debug */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; PRODUCT_BUNDLE_IDENTIFIER = "com.pulse.menubar"; PRODUCT_NAME = "Pulse"; MARKETING_VERSION = "1.0.0"; CURRENT_PROJECT_VERSION = "1"; OTHER_LDFLAGS = "-lsqlite3 -framework CoreServices"; FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"; LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks"; }; name = Debug; };
+		55179AA4F211D1AE3BF13DEE /* Debug */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; PRODUCT_BUNDLE_IDENTIFIER = "com.pulse.menubar"; PRODUCT_NAME = "Pulse"; MARKETING_VERSION = "2.6.2"; CURRENT_PROJECT_VERSION = "18"; OTHER_LDFLAGS = "-lsqlite3 -framework CoreServices"; FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"; LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks"; }; name = Debug; };
 		21CFF102EC661E7EC9F38C2B /* Debug */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; PRODUCT_BUNDLE_IDENTIFIER = "com.pulse.tests"; PRODUCT_NAME = "PulseCoreTests"; OTHER_LDFLAGS = "-lsqlite3"; }; name = Debug; };
 		C8081D2807F80B04E3F1907F /* Release */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; }; name = Release; };
-		0CE4AE239F952701BF1BEF58 /* Release */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; PRODUCT_BUNDLE_IDENTIFIER = "com.pulse.menubar"; PRODUCT_NAME = "Pulse"; MARKETING_VERSION = "1.0.0"; CURRENT_PROJECT_VERSION = "1"; OTHER_LDFLAGS = "-lsqlite3 -framework CoreServices"; FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"; LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks"; }; name = Release; };
+		0CE4AE239F952701BF1BEF58 /* Release */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; PRODUCT_BUNDLE_IDENTIFIER = "com.pulse.menubar"; PRODUCT_NAME = "Pulse"; MARKETING_VERSION = "2.6.2"; CURRENT_PROJECT_VERSION = "18"; OTHER_LDFLAGS = "-lsqlite3 -framework CoreServices"; FRAMEWORK_SEARCH_PATHS = "$(PROJECT_DIR)/Vendor/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"; LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks"; }; name = Release; };
 		5DE8490238F69B4BCDFBAD8D /* Release */ = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = "26.0"; SDKROOT = "macosx"; SWIFT_VERSION = "6.0"; ARCHS = "arm64"; PRODUCT_BUNDLE_IDENTIFIER = "com.pulse.tests"; PRODUCT_NAME = "PulseCoreTests"; OTHER_LDFLAGS = "-lsqlite3"; }; name = Release; };
 /* End XCBuildConfiguration section */
 

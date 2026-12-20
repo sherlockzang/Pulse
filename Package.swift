@@ -49,12 +49,13 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Charts"),
                 .linkedFramework("SwiftUI"),
-                .linkedFramework("UniformTypeIdentifiers")
+                .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("WidgetKit")
             ]
         ),
         .testTarget(
             name: "PulseCoreTests",
-            dependencies: ["PulseCore"]
+            dependencies: ["PulseCore", "PulseWidgetShared"]
         )
     ]
 )

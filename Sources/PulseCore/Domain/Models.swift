@@ -6,28 +6,37 @@ import CryptoKit
 public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
     case codex
     case antigravity
+    case deepseek
+    case claude
+    case gemini
+    case opencode
     case commandCode
     case tokenHarbor
-    case deepseek
+    case cursor
+    case copilot
     case customCredits
-    case claude
     case muse
-    case gemini
     case doubao
 
     public var id: String { rawValue }
+
+    /// Pay-as-you-go usage still belongs in reports and the Today tab.
+    public var showsQuota: Bool { self != .deepseek && self != .doubao }
 
     public var displayName: String {
         switch self {
         case .codex: "Codex"
         case .antigravity: "Antigravity"
+        case .deepseek: "DeepSeek"
+        case .claude: "Claude Code"
+        case .gemini: "Gemini CLI"
+        case .opencode: "OpenCode"
         case .commandCode: "Command Code"
         case .tokenHarbor: "Token Harbor"
-        case .deepseek: "DeepSeek"
+        case .cursor: "Cursor"
+        case .copilot: "GitHub Copilot"
         case .customCredits: "自定义积分网关"
-        case .claude: "Claude Code"
         case .muse: "Muse"
-        case .gemini: "Gemini CLI"
         case .doubao: "豆包"
         }
     }
@@ -36,13 +45,16 @@ public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .codex: "C"
         case .antigravity: "A"
+        case .deepseek: "DS"
+        case .claude: "CL"
+        case .gemini: "GM"
+        case .opencode: "OC"
         case .commandCode: "CC"
         case .tokenHarbor: "TH"
-        case .deepseek: "DS"
+        case .cursor: "CR"
+        case .copilot: "CP"
         case .customCredits: "G"
-        case .claude: "CL"
         case .muse: "M"
-        case .gemini: "GM"
         case .doubao: "DB"
         }
     }
@@ -51,20 +63,41 @@ public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .codex: "terminal"
         case .antigravity: "sparkles"
-        case .commandCode: "chevron.left.forwardslash.chevron.right"
-        case .tokenHarbor: "shippingbox"
         case .deepseek: "waveform.path.ecg"
-        case .customCredits: "network"
         case .claude: "bubble.left.and.text.bubble.right"
-        case .muse: "wand.and.stars"
         case .gemini: "diamond"
+        case .opencode: "chevron.left.forwardslash.chevron.right"
+        case .commandCode: "apple.terminal"
+        case .tokenHarbor: "shippingbox"
+        case .cursor: "cursorarrow.rays"
+        case .copilot: "person.badge.shield.checkmark"
+        case .customCredits: "network"
+        case .muse: "wand.and.stars"
         case .doubao: "nosign"
+        }
+    }
+
+    public var iconAssetName: String {
+        switch self {
+        case .codex: "provider-codex"
+        case .antigravity: "provider-antigravity"
+        case .deepseek: "provider-deepseek"
+        case .claude: "provider-claude"
+        case .gemini: "provider-gemini"
+        case .opencode: "provider-opencode"
+        case .commandCode: "provider-commandcode"
+        case .tokenHarbor: "provider-tokenharbor"
+        case .cursor: "provider-cursor"
+        case .copilot: "provider-copilot"
+        case .customCredits: "provider-custom"
+        case .muse: "provider-muse"
+        case .doubao: "provider-custom"
         }
     }
 
     public var reasoningIncludedInOutput: Bool {
         switch self {
-        case .codex, .muse:
+        case .codex, .muse, .antigravity:
             true
         default:
             false
@@ -72,7 +105,112 @@ public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     public var isCoreDefaultTracked: Bool {
-        self == .codex || self == .antigravity
+        self == .codex || self == .antigravity || self == .deepseek
+    }
+}
+
+public enum MenuBarMetricID: String, CaseIterable, Codable, Identifiable, Sendable {
+    case session
+    case weekly
+    case claudePool
+    case claudePoolWeekly
+    case argonWeekly
+    case sparkSession
+    case sparkWeekly
+    case sonnet
+    case fable
+    case credits
+    case extraUsage
+    case resets
+    case todayTokens
+    case balance
+
+    public var id: String { rawValue }
+
+    public var compactLabel: String {
+        switch self {
+        case .session: "S"
+        case .weekly: "W"
+        case .claudePool: "Cl"
+        case .claudePoolWeekly: "ClW"
+        case .argonWeekly: "ArW"
+        case .sparkSession: "Sp"
+        case .sparkWeekly: "SpW"
+        case .sonnet: "So"
+        case .fable: "F"
+        case .credits: "C"
+        case .extraUsage: "E"
+        case .resets: "R"
+        case .todayTokens: "Tok"
+        case .balance: "¥/$"
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .session: "5 小时会话"
+        case .weekly: "周额度"
+        case .claudePool: "Claude / GPT 5 小时"
+        case .claudePoolWeekly: "Claude / GPT 周"
+        case .argonWeekly: "Argon 周"
+        case .sparkSession: "Spark 5h"
+        case .sparkWeekly: "Spark 周"
+        case .sonnet: "Sonnet 周"
+        case .fable: "Fable 周"
+        case .credits: "积分"
+        case .extraUsage: "超额消费"
+        case .resets: "重置卡"
+        case .todayTokens: "今日 Token"
+        case .balance: "余额"
+        }
+    }
+
+    public static func selectableMetrics(for provider: ProviderID) -> [MenuBarMetricID] {
+        switch provider {
+        case .codex: [.session, .weekly, .sparkSession, .sparkWeekly, .credits, .resets, .todayTokens]
+        case .antigravity: [.session, .weekly, .claudePool, .claudePoolWeekly, .argonWeekly, .todayTokens]
+        case .deepseek: [.todayTokens]
+        case .claude: [.session, .weekly, .sonnet, .fable, .extraUsage, .resets, .todayTokens]
+        case .gemini: [.session, .weekly, .todayTokens]
+        case .opencode: [.todayTokens]
+        case .commandCode: [.session, .weekly, .credits, .todayTokens]
+        case .tokenHarbor: [.weekly, .session, .credits]
+        case .cursor: [.session, .weekly, .extraUsage]
+        case .copilot: [.session, .weekly]
+        case .customCredits: [.credits, .balance]
+        case .muse: [.session, .weekly, .todayTokens]
+        case .doubao: []
+        }
+    }
+}
+
+public enum TokenUnitStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case english = "english"   // K / M / B
+    case chinese = "chinese"   // 万 / 亿
+    case full = "full"         // 1,234,567
+
+    public var id: String { rawValue }
+    public var localizedLabel: String {
+        switch self {
+        case .english: "英文 (K/M/B)"
+        case .chinese: "中文 (万/亿)"
+        case .full: "完整数字"
+        }
+    }
+}
+
+public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+    public var localizedLabel: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
     }
 }
 
@@ -126,6 +264,12 @@ public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
     public let nextResetExpiry: Date?
     public let sourceKind: String
     public let capturedAt: Date
+    public let startsAt: Date?
+    public let billingKind: String?      // "bounded_spend" | "unbounded_spend" | "flex_credit" | "balance"
+    public let billingUsed: Double?
+    public let billingLimit: Double?
+    public let billingCurrency: String?
+    public let resetExpirations: [Date]
 
     public init(
         provider: ProviderID,
@@ -144,7 +288,13 @@ public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
         resetsAvailableCount: Int? = nil,
         nextResetExpiry: Date? = nil,
         sourceKind: String,
-        capturedAt: Date
+        capturedAt: Date,
+        startsAt: Date? = nil,
+        billingKind: String? = nil,
+        billingUsed: Double? = nil,
+        billingLimit: Double? = nil,
+        billingCurrency: String? = nil,
+        resetExpirations: [Date] = []
     ) {
         self.provider = provider
         self.accountHash = accountHash
@@ -171,10 +321,126 @@ public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
         self.nextResetExpiry = nextResetExpiry
         self.sourceKind = sourceKind
         self.capturedAt = capturedAt
+        if let startsAt {
+            self.startsAt = startsAt
+        } else if let resetsAt, let windowMinutes, windowMinutes > 0 {
+            self.startsAt = resetsAt.addingTimeInterval(-Double(windowMinutes) * 60.0)
+        } else {
+            self.startsAt = nil
+        }
+        self.billingKind = billingKind
+        self.billingUsed = billingUsed
+        self.billingLimit = billingLimit
+        self.billingCurrency = billingCurrency
+        self.resetExpirations = resetExpirations
+    }
+
+    /// Older snapshots store the provider's original pool name. Keep their IDs intact.
+    public var displayPoolName: String {
+        guard provider == .antigravity else { return poolName }
+        switch poolId {
+        case "3p": return "Claude / GPT"
+        case "gemini": return "Gemini"
+        default: return poolName
+        }
+    }
+
+    fileprivate var presentationOrder: (Int, String, Int, String) {
+        let pool: Int = switch (provider, poolId) {
+        case (.antigravity, "gemini"), (.codex, "codex"), (.claude, "claude"): 0
+        case (.antigravity, "argon"), (.codex, "spark"), (.claude, "sonnet"): 1
+        case (.antigravity, "3p"), (.claude, "fable"): 2
+        default: 3
+        }
+        let period: Int = switch windowId {
+        case "session": 0
+        case "weekly": 1
+        default: 2
+        }
+        return (pool, poolId, period, windowId)
     }
 
     public var isEmptyPool: Bool {
-        remainingPercent == nil && usedPercent == nil && creditsRemaining == nil && creditsUSD == nil
+        remainingPercent == nil && usedPercent == nil && creditsRemaining == nil && creditsUSD == nil && billingUsed == nil
+    }
+
+    /// Even-pace expected fraction used (0...1) at the given moment.
+    public func expectedUsedFraction(at now: Date) -> Double? {
+        guard let start = startsAt, let end = resetsAt else { return nil }
+        let length = end.timeIntervalSince(start)
+        guard length > 0 else { return nil }
+        let elapsed = now.timeIntervalSince(start)
+        return min(max(elapsed / length, 0), 1)
+    }
+
+    /// Projected exhaustion time matching `ai-usage-menubar`:
+    /// only for windows <= 24h, once >= 10% elapsed, and 0 < usedPercent < 100.
+    /// Returns nil when quota lasts past reset.
+    public func projectedExhaustion(measuredAt: Date? = nil) -> Date? {
+        let measured = measuredAt ?? capturedAt
+        guard let start = startsAt,
+              let reset = resetsAt,
+              let used = usedPercent,
+              used > 0, used < 100 else {
+            return nil
+        }
+        let length = reset.timeIntervalSince(start)
+        guard length > 0, length <= 86_400 else { return nil }
+        let elapsed = measured.timeIntervalSince(start)
+        guard elapsed >= length * 0.1 else { return nil }
+        let remainingSeconds = ((100.0 - used) * elapsed) / used
+        let exhaustion = measured.addingTimeInterval(remainingSeconds)
+        return exhaustion < reset ? exhaustion : nil
+    }
+
+    public func isAtRisk(measuredAt: Date? = nil, now: Date = Date()) -> Bool {
+        guard let reset = resetsAt, now < reset else { return false }
+        return projectedExhaustion(measuredAt: measuredAt) != nil
+    }
+
+    /// Active banked reset grants filtered against `now`.
+    public func activeResets(at now: Date) -> (availableCount: Int, expirations: [Date], nextExpiration: Date?) {
+        let base = resetsAvailableCount ?? 0
+        guard base > 0 else { return (0, [], nil) }
+        if resetExpirations.count > base { return (base, [], nil) }
+        if resetExpirations.isEmpty {
+            if let exp = nextResetExpiry, exp <= now {
+                return (max(0, base - 1), [], nil)
+            }
+            return (base, nextResetExpiry.map { [$0] } ?? [], nextResetExpiry)
+        }
+        let activeExps = resetExpirations.filter { $0 > now }.sorted()
+        let expiredCount = resetExpirations.count - activeExps.count
+        let remaining = max(0, base - expiredCount)
+        return (remaining, activeExps, activeExps.first)
+    }
+
+    /// Which `MenuBarMetricID` best represents this window.
+    public var metricID: MenuBarMetricID {
+        let pid = poolId.lowercased()
+        let wid = windowId.lowercased()
+        if pid.contains("spark") {
+            return wid == "weekly" ? .sparkWeekly : .sparkSession
+        }
+        if provider == .antigravity && (pid == "3p" || pid.contains("claude")) {
+            return wid == "weekly" ? .claudePoolWeekly : .claudePool
+        }
+        if pid.contains("argon") {
+            return .argonWeekly
+        }
+        if pid.contains("sonnet") {
+            return .sonnet
+        }
+        if pid.contains("fable") {
+            return .fable
+        }
+        if wid == "balance" {
+            return .balance
+        }
+        if wid == "weekly" {
+            return .weekly
+        }
+        return .session
     }
 }
 
@@ -218,10 +484,29 @@ public struct ProviderQuotaState: Equatable, Identifiable, Sendable {
     public var health: ProviderHealthRecord
     public var windows: [QuotaWindowSnapshot]
 
+    /// Independent of capture order and of the lexical order of IDs such as "3p".
+    public var displayWindows: [QuotaWindowSnapshot] {
+        guard provider.showsQuota else { return [] }
+        return windows.filter { !$0.isEmptyPool }.sorted { $0.presentationOrder < $1.presentationOrder }
+    }
+
+    /// A single account-level balance; never add the same cards across two periods.
+    public var resetCardWindow: QuotaWindowSnapshot? {
+        windows.first { ($0.provider != .codex || $0.poolId == "codex") && $0.resetsAvailableCount != nil }
+    }
+
     public init(provider: ProviderID, health: ProviderHealthRecord, windows: [QuotaWindowSnapshot]) {
         self.provider = provider
         self.health = health
-        self.windows = windows
+        // Keep history on disk, but never combine the session from one login with
+        // another login's weekly limit, plan, or reset. Make ties deterministic.
+        let eligible = windows.filter { $0.provider == provider }.sorted {
+            if $0.capturedAt != $1.capturedAt { return $0.capturedAt > $1.capturedAt }
+            return $0.id < $1.id
+        }
+        let account = (eligible.first { !$0.isEmptyPool } ?? eligible.first)?.accountHash
+        var seen = Set<String>()
+        self.windows = eligible.filter { $0.accountHash == account && seen.insert($0.id).inserted }
     }
 }
 
@@ -250,9 +535,22 @@ public struct UsageEvent: Codable, Equatable, Identifiable, Sendable {
     public let reasoningIncludedInOutput: Bool
     public let actualCostUSD: Double?
     public let isAPIBilled: Bool
+    public let cacheWrite1hTokens: Int64
+    public let reasoningEffort: String?
+    public let serviceTier: String?
+    public let compactionCount: Int
+    public let turnCount: Int
+    public let ttftMs: Int?
+    public let generationMs: Int?
 
+    /// Uncached (fresh) input tokens.
+    /// Invariant: `inputTokens = fresh + cachedInputTokens + cacheWriteTokens` (fixes prior cacheWrite double-billing).
     public var freshInputTokens: Int64 {
-        max(0, inputTokens - cachedInputTokens)
+        max(0, inputTokens - cachedInputTokens - cacheWriteTokens)
+    }
+
+    public var cacheWrite5mTokens: Int64 {
+        max(0, cacheWriteTokens - cacheWrite1hTokens)
     }
 
     public init(
@@ -275,7 +573,14 @@ public struct UsageEvent: Codable, Equatable, Identifiable, Sendable {
         totalTokens: Int64,
         reasoningIncludedInOutput: Bool = true,
         actualCostUSD: Double? = nil,
-        isAPIBilled: Bool = false
+        isAPIBilled: Bool = false,
+        cacheWrite1hTokens: Int64 = 0,
+        reasoningEffort: String? = nil,
+        serviceTier: String? = nil,
+        compactionCount: Int = 0,
+        turnCount: Int = 0,
+        ttftMs: Int? = nil,
+        generationMs: Int? = nil
     ) {
         self.eventId = eventId
         self.provider = provider
@@ -297,6 +602,13 @@ public struct UsageEvent: Codable, Equatable, Identifiable, Sendable {
         self.reasoningIncludedInOutput = reasoningIncludedInOutput
         self.actualCostUSD = actualCostUSD
         self.isAPIBilled = isAPIBilled
+        self.cacheWrite1hTokens = cacheWrite1hTokens
+        self.reasoningEffort = reasoningEffort
+        self.serviceTier = serviceTier
+        self.compactionCount = compactionCount
+        self.turnCount = turnCount
+        self.ttftMs = ttftMs
+        self.generationMs = generationMs
     }
 }
 
@@ -368,6 +680,8 @@ public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
     public let outputPerMTok: Double
     public let cacheReadPerMTok: Double
     public let cacheWritePerMTok: Double
+    public let cacheWrite5mPerMTok: Double?
+    public let cacheWrite1hPerMTok: Double?
     public let longContextThresholdInputTokens: Int64?
     public let longContextInputMultiplier: Double?
     public let longContextOutputMultiplier: Double?
@@ -386,6 +700,8 @@ public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
         outputPerMTok: Double,
         cacheReadPerMTok: Double,
         cacheWritePerMTok: Double = 0,
+        cacheWrite5mPerMTok: Double? = nil,
+        cacheWrite1hPerMTok: Double? = nil,
         longContextThresholdInputTokens: Int64? = nil,
         longContextInputMultiplier: Double? = nil,
         longContextOutputMultiplier: Double? = nil,
@@ -403,6 +719,8 @@ public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
         self.outputPerMTok = outputPerMTok
         self.cacheReadPerMTok = cacheReadPerMTok
         self.cacheWritePerMTok = cacheWritePerMTok
+        self.cacheWrite5mPerMTok = cacheWrite5mPerMTok
+        self.cacheWrite1hPerMTok = cacheWrite1hPerMTok
         self.longContextThresholdInputTokens = longContextThresholdInputTokens
         self.longContextInputMultiplier = longContextInputMultiplier
         self.longContextOutputMultiplier = longContextOutputMultiplier
@@ -417,6 +735,7 @@ public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case model, aliases, inputPerMTok, outputPerMTok, cacheReadPerMTok, cacheWritePerMTok
+        case cacheWrite5mPerMTok, cacheWrite1hPerMTok
         case longContextThresholdInputTokens, longContextInputMultiplier, longContextOutputMultiplier
         case deepSeekPeakOffPeak, effectiveDate, endDate, source
     }
@@ -429,6 +748,8 @@ public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
         self.outputPerMTok = try c.decode(Double.self, forKey: .outputPerMTok)
         self.cacheReadPerMTok = try c.decode(Double.self, forKey: .cacheReadPerMTok)
         self.cacheWritePerMTok = try c.decodeIfPresent(Double.self, forKey: .cacheWritePerMTok) ?? 0
+        self.cacheWrite5mPerMTok = try c.decodeIfPresent(Double.self, forKey: .cacheWrite5mPerMTok)
+        self.cacheWrite1hPerMTok = try c.decodeIfPresent(Double.self, forKey: .cacheWrite1hPerMTok)
         self.longContextThresholdInputTokens = try c.decodeIfPresent(Int64.self, forKey: .longContextThresholdInputTokens)
         self.longContextInputMultiplier = try c.decodeIfPresent(Double.self, forKey: .longContextInputMultiplier)
         self.longContextOutputMultiplier = try c.decodeIfPresent(Double.self, forKey: .longContextOutputMultiplier)
@@ -490,6 +811,8 @@ public struct CostBreakdown: Equatable, Sendable {
     public let pricedTokens: Int64
     public let unpricedTokens: Int64
     public let unpricedModels: [String]
+    /// Estimated USD saved thanks to prompt caching (`cached * (inputRate - cacheReadRate) / 1M`).
+    public let cacheSavingsUSD: Double
 
     public var coverageRatio: Double {
         guard totalTokens > 0 else { return 1.0 }
@@ -507,7 +830,8 @@ public struct CostBreakdown: Equatable, Sendable {
         totalTokens: Int64,
         pricedTokens: Int64,
         unpricedTokens: Int64,
-        unpricedModels: [String]
+        unpricedModels: [String],
+        cacheSavingsUSD: Double = 0
     ) {
         self.actualAPIBillUSD = actualAPIBillUSD
         self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
@@ -516,6 +840,7 @@ public struct CostBreakdown: Equatable, Sendable {
         self.pricedTokens = pricedTokens
         self.unpricedTokens = unpricedTokens
         self.unpricedModels = unpricedModels
+        self.cacheSavingsUSD = cacheSavingsUSD
     }
 
     public static let empty = CostBreakdown(
@@ -525,7 +850,8 @@ public struct CostBreakdown: Equatable, Sendable {
         totalTokens: 0,
         pricedTokens: 0,
         unpricedTokens: 0,
-        unpricedModels: []
+        unpricedModels: [],
+        cacheSavingsUSD: 0
     )
 }
 
@@ -533,8 +859,11 @@ public struct CostBreakdown: Equatable, Sendable {
 
 public enum TimeRangePreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case today
+    case hours24
     case days7
     case days30
+    case days90
+    case all
     case custom
 
     public var id: String { rawValue }
@@ -542,15 +871,18 @@ public enum TimeRangePreset: String, CaseIterable, Identifiable, Codable, Sendab
     public var localizedLabel: String {
         switch self {
         case .today: "今日"
+        case .hours24: "24h"
         case .days7: "7 天"
         case .days30: "30 天"
+        case .days90: "90 天"
+        case .all: "全部"
         case .custom: "自定义"
         }
     }
 }
 
 public enum CurrencyCode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case USD, CNY, EUR, GBP, JPY, HKD
+    case USD, CNY, EUR, GBP, JPY, HKD, TWD, KRW, SGD
 
     public var id: String { rawValue }
 
@@ -562,6 +894,9 @@ public enum CurrencyCode: String, CaseIterable, Identifiable, Codable, Sendable 
         case .GBP: "£"
         case .JPY: "JP¥"
         case .HKD: "HK$"
+        case .TWD: "NT$"
+        case .KRW: "₩"
+        case .SGD: "S$"
         }
     }
 
@@ -573,6 +908,9 @@ public enum CurrencyCode: String, CaseIterable, Identifiable, Codable, Sendable 
         case .GBP: 0.79
         case .JPY: 155.0
         case .HKD: 7.8
+        case .TWD: 32.0
+        case .KRW: 1380.0
+        case .SGD: 1.34
         }
     }
 }
@@ -617,6 +955,297 @@ public struct SubscriptionConfig: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct StackedBucketSegment: Equatable, Identifiable, Sendable {
+    public var id: String { "\(bucketId):\(seriesKey)" }
+    public let bucketId: String
+    public let bucketLabel: String
+    public let seriesKey: String
+    public let tokens: Int64
+
+    public init(bucketId: String, bucketLabel: String, seriesKey: String, tokens: Int64) {
+        self.bucketId = bucketId
+        self.bucketLabel = bucketLabel
+        self.seriesKey = seriesKey
+        self.tokens = tokens
+    }
+}
+
+public struct DailyHeatmapCell: Equatable, Identifiable, Sendable {
+    public var id: String { day }
+    public let day: String // YYYY-MM-DD
+    public let date: Date
+    public let totalTokens: Int64
+    public let estimatedUSD: Double
+    public let eventCount: Int
+    public let providerTotals: [ProviderID: Int64]
+    public let level: Int // 0..4
+
+    public init(day: String, date: Date, totalTokens: Int64, estimatedUSD: Double = 0, eventCount: Int = 0, providerTotals: [ProviderID: Int64] = [:], level: Int = 0) {
+        self.day = day
+        self.date = date
+        self.totalTokens = totalTokens
+        self.estimatedUSD = estimatedUSD
+        self.eventCount = eventCount
+        self.providerTotals = providerTotals
+        self.level = level
+    }
+}
+
+public enum ModelCompany: String, CaseIterable, Identifiable, Sendable, Hashable {
+    case openai
+    case google
+    case anthropic
+    case deepseek
+    case xai
+    case meta
+    case zai
+    case other
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .openai: "OpenAI"
+        case .google: "Google"
+        case .anthropic: "Anthropic"
+        case .deepseek: "DeepSeek"
+        case .xai: "xAI"
+        case .meta: "Meta"
+        case .zai: "Z.ai"
+        case .other: "其他"
+        }
+    }
+
+    public static func resolve(modelId: String, fallbackProvider: ProviderID) -> ModelCompany {
+        let m = modelId.lowercased()
+        if m.contains("claude") || m.contains("opus") || m.contains("sonnet") || m.contains("haiku") || m.contains("anthropic") {
+            return .anthropic
+        }
+        if m.contains("gemini") || m.contains("helium") || m.contains("neon") || m.contains("hydrogen") || m.contains("carbon") || m.contains("argon") || m.contains("gemma") || m.contains("google") {
+            return .google
+        }
+        if m.contains("gpt") || m.contains("o1-") || m.contains("o3") || m.contains("o4") || m.contains("codex") || m.contains("chatgpt") || m.contains("openai") {
+            return .openai
+        }
+        if m.contains("deepseek") || m.contains("dsh") {
+            return .deepseek
+        }
+        if m.contains("grok") || m.contains("xai") {
+            return .xai
+        }
+        if m.contains("llama") || m.contains("meta") || m.contains("muse") {
+            return .meta
+        }
+        if m.contains("glm") || m.contains("zai") || m.contains("zhipu") {
+            return .zai
+        }
+        switch fallbackProvider {
+        case .codex: return .openai
+        case .gemini, .antigravity: return .google
+        case .claude: return .anthropic
+        case .deepseek: return .deepseek
+        case .muse: return .meta
+        default: return .other
+        }
+    }
+}
+
+public struct CompanyShareSummary: Equatable, Identifiable, Sendable {
+    public var id: ModelCompany { company }
+    public let company: ModelCompany
+    public let totalTokens: Int64
+    public let freshInputTokens: Int64
+    public let cachedInputTokens: Int64
+    public let cacheWriteTokens: Int64
+    public let outputTokens: Int64
+    public let reasoningTokens: Int64
+    public let estimatedUSD: Double
+    public let cacheSavingsUSD: Double
+    public let eventCount: Int
+    public let share: Double
+    public let models: [ModelSummary]
+    public let hasUnpricedModels: Bool
+
+    public var cacheHitRate: Double {
+        let inp = freshInputTokens + cachedInputTokens + cacheWriteTokens
+        guard inp > 0 else { return 0 }
+        return Double(cachedInputTokens) / Double(inp)
+    }
+
+    public init(
+        company: ModelCompany,
+        totalTokens: Int64,
+        freshInputTokens: Int64,
+        cachedInputTokens: Int64,
+        cacheWriteTokens: Int64,
+        outputTokens: Int64,
+        reasoningTokens: Int64,
+        estimatedUSD: Double,
+        cacheSavingsUSD: Double,
+        eventCount: Int,
+        share: Double,
+        models: [ModelSummary],
+        hasUnpricedModels: Bool
+    ) {
+        self.company = company
+        self.totalTokens = totalTokens
+        self.freshInputTokens = freshInputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.outputTokens = outputTokens
+        self.reasoningTokens = reasoningTokens
+        self.estimatedUSD = estimatedUSD
+        self.cacheSavingsUSD = cacheSavingsUSD
+        self.eventCount = eventCount
+        self.share = share
+        self.models = models
+        self.hasUnpricedModels = hasUnpricedModels
+    }
+}
+
+public struct ProviderShareSummary: Equatable, Identifiable, Sendable {
+    public var id: ProviderID { provider }
+    public let provider: ProviderID
+    public let totalTokens: Int64
+    public let estimatedUSD: Double
+    public let eventCount: Int
+    public let share: Double
+
+    public init(provider: ProviderID, totalTokens: Int64, estimatedUSD: Double, eventCount: Int, share: Double) {
+        self.provider = provider
+        self.totalTokens = totalTokens
+        self.estimatedUSD = estimatedUSD
+        self.eventCount = eventCount
+        self.share = share
+    }
+}
+
+public struct ModelEffortSummary: Equatable, Identifiable, Sendable {
+    public var id: String { "\(provider.rawValue):\(modelId):\(effort)" }
+    public let provider: ProviderID
+    public let modelId: String
+    public let effort: String
+    public let sessions: Int
+    public let projects: Int
+    public let totalTokens: Int64
+    public let avgPerSession: Int64
+    public let p50Tokens: Int64
+    public let p90Tokens: Int64
+    public let maxTokens: Int64
+    public let freshInputTokens: Int64
+    public let cachedInputTokens: Int64
+    public let outputTokens: Int64
+    public let reasoningTokens: Int64
+    public let estimatedUSD: Double
+    public let costPerSessionUSD: Double
+}
+
+public enum CompactionRiskLevel: String, Sendable {
+    case frequent
+    case longRunning
+    case wellSplit
+    case healthy
+
+    public var localizedLabel: String {
+        switch self {
+        case .frequent: "高频压缩"
+        case .longRunning: "超长会话"
+        case .wellSplit: "拆分良好"
+        case .healthy: "健康"
+        }
+    }
+
+    public var recommendation: String {
+        switch self {
+        case .frequent: "建议将复杂任务拆分为独立短会话，降低重复上下文成本。"
+        case .longRunning: "平均轮次偏高，可在阶段里程碑处开新会话并总结关键结论。"
+        case .wellSplit: "会话长度与压缩频率控制得很好，保持当前习惯。"
+        case .healthy: "上下文使用节奏正常。"
+        }
+    }
+}
+
+public struct ProjectHabitSummary: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let sessions: Int
+    public let turns: Int
+    public let totalTokens: Int64
+    public let avgTurnsPerSession: Double
+    public let compactionCount: Int
+    public let compactionRate: Double
+    public let riskLevel: CompactionRiskLevel
+}
+
+public struct SubscriptionROISummary: Equatable, Identifiable, Sendable {
+    public var id: ProviderID { provider }
+    public let provider: ProviderID
+    public let planName: String
+    public let monthlyFeeUSD: Double
+    public let cycleStart: Date
+    public let cycleEnd: Date
+    public let daysRemaining: Int
+    public let cycleProgress: Double
+    public let cycleAPIEquivalentUSD: Double
+    public let roiMultiplier: Double
+    public let savedUSD: Double // positive = saved vs API; negative = unused vs fee
+}
+
+public struct CircadianPeriodSummary: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let rangeText: String
+    public let tokens: Int64
+    public let share: Double
+}
+
+public struct SessionPerfSummary: Equatable, Sendable {
+    public let timedEventCount: Int
+    public let avgTTFTMs: Double?
+    public let medianTTFTMs: Double?
+    public let avgTokensPerSec: Double?
+    public let medianTokensPerSec: Double?
+
+    public static let empty = SessionPerfSummary(timedEventCount: 0, avgTTFTMs: nil, medianTTFTMs: nil, avgTokensPerSec: nil, medianTokensPerSec: nil)
+}
+
+public enum UpstreamServiceHealth: String, Codable, Sendable {
+    case operational
+    case degraded
+    case outage
+    case maintenance
+    case unknown
+
+    public var localizedLabel: String {
+        switch self {
+        case .operational: "正常"
+        case .degraded: "性能降级"
+        case .outage: "服务中断"
+        case .maintenance: "维护中"
+        case .unknown: "未知"
+        }
+    }
+}
+
+public struct ProviderServiceStatus: Equatable, Identifiable, Sendable {
+    public var id: String { serviceKey }
+    public let serviceKey: String
+    public let displayName: String
+    public let status: UpstreamServiceHealth
+    public let incidentTitle: String?
+    public let statusPageURL: String
+    public let checkedAt: Date
+
+    public init(serviceKey: String, displayName: String, status: UpstreamServiceHealth, incidentTitle: String? = nil, statusPageURL: String, checkedAt: Date = Date()) {
+        self.serviceKey = serviceKey
+        self.displayName = displayName
+        self.status = status
+        self.incidentTitle = incidentTitle
+        self.statusPageURL = statusPageURL
+        self.checkedAt = checkedAt
+    }
+}
+
 public struct TimeBucketSummary: Equatable, Identifiable, Sendable {
     public let id: String        // "YYYY-MM-DD" or "YYYY-MM-DD HH:00"
     public let label: String
@@ -629,6 +1258,41 @@ public struct TimeBucketSummary: Equatable, Identifiable, Sendable {
     public let unpricedTokens: Int64
     public let eventCount: Int
     public let isHourly: Bool
+    public let cacheWriteTokens: Int64
+    public let reasoningTokens: Int64
+    public let freshInputTokens: Int64
+
+    public init(
+        id: String,
+        label: String,
+        startDate: Date,
+        totalTokens: Int64,
+        inputTokens: Int64,
+        cachedInputTokens: Int64,
+        outputTokens: Int64,
+        estimatedAPIEquivalentUSD: Double,
+        unpricedTokens: Int64,
+        eventCount: Int,
+        isHourly: Bool,
+        cacheWriteTokens: Int64 = 0,
+        reasoningTokens: Int64 = 0,
+        freshInputTokens: Int64 = 0
+    ) {
+        self.id = id
+        self.label = label
+        self.startDate = startDate
+        self.totalTokens = totalTokens
+        self.inputTokens = inputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.outputTokens = outputTokens
+        self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
+        self.unpricedTokens = unpricedTokens
+        self.eventCount = eventCount
+        self.isHourly = isHourly
+        self.cacheWriteTokens = cacheWriteTokens
+        self.reasoningTokens = reasoningTokens
+        self.freshInputTokens = freshInputTokens > 0 ? freshInputTokens : max(0, inputTokens - cachedInputTokens - cacheWriteTokens)
+    }
 }
 
 public struct ModelSummary: Equatable, Identifiable, Sendable {
@@ -644,6 +1308,41 @@ public struct ModelSummary: Equatable, Identifiable, Sendable {
     public let isPriced: Bool
     public let estimatedAPIEquivalentUSD: Double
     public let priceSource: String?
+    public let sessionCount: Int
+    public let cacheWriteTokens: Int64
+    public let cacheSavingsUSD: Double
+
+    public init(
+        provider: ProviderID,
+        modelId: String,
+        totalTokens: Int64,
+        inputTokens: Int64,
+        cachedInputTokens: Int64,
+        outputTokens: Int64,
+        reasoningTokens: Int64,
+        eventCount: Int,
+        isPriced: Bool,
+        estimatedAPIEquivalentUSD: Double,
+        priceSource: String?,
+        sessionCount: Int = 0,
+        cacheWriteTokens: Int64 = 0,
+        cacheSavingsUSD: Double = 0
+    ) {
+        self.provider = provider
+        self.modelId = modelId
+        self.totalTokens = totalTokens
+        self.inputTokens = inputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.outputTokens = outputTokens
+        self.reasoningTokens = reasoningTokens
+        self.eventCount = eventCount
+        self.isPriced = isPriced
+        self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
+        self.priceSource = priceSource
+        self.sessionCount = sessionCount
+        self.cacheWriteTokens = cacheWriteTokens
+        self.cacheSavingsUSD = cacheSavingsUSD
+    }
 }
 
 public struct ProjectSummary: Equatable, Identifiable, Sendable {
@@ -657,6 +1356,58 @@ public struct ProjectSummary: Equatable, Identifiable, Sendable {
     public let outputTokens: Int64
     public let eventCount: Int
     public let estimatedAPIEquivalentUSD: Double
+    public let freshInputTokens: Int64
+    public let cacheWriteTokens: Int64
+    public let reasoningTokens: Int64
+    public let sessionCount: Int
+    public let activeDays: Int
+
+    public init(
+        id: String,
+        displayName: String,
+        paths: [String],
+        isUnclassified: Bool,
+        isGrouped: Bool,
+        totalTokens: Int64,
+        cachedInputTokens: Int64,
+        outputTokens: Int64,
+        eventCount: Int,
+        estimatedAPIEquivalentUSD: Double,
+        freshInputTokens: Int64 = 0,
+        cacheWriteTokens: Int64 = 0,
+        reasoningTokens: Int64 = 0,
+        sessionCount: Int = 0,
+        activeDays: Int = 0
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.paths = paths
+        self.isUnclassified = isUnclassified
+        self.isGrouped = isGrouped
+        self.totalTokens = totalTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.outputTokens = outputTokens
+        self.eventCount = eventCount
+        self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
+        self.freshInputTokens = freshInputTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.reasoningTokens = reasoningTokens
+        self.sessionCount = sessionCount
+        self.activeDays = activeDays
+    }
+}
+
+public struct SessionModelShare: Equatable, Identifiable, Sendable {
+    public var id: String { modelId }
+    public let modelId: String
+    public let tokens: Int64
+    public let share: Double
+
+    public init(modelId: String, tokens: Int64, share: Double) {
+        self.modelId = modelId
+        self.tokens = tokens
+        self.share = share
+    }
 }
 
 public struct SessionSummary: Equatable, Identifiable, Sendable {
@@ -666,10 +1417,114 @@ public struct SessionSummary: Equatable, Identifiable, Sendable {
     public let projectDisplayName: String
     public let projectPath: String?
     public let primaryModel: String
+    public let firstActive: Date
     public let lastActive: Date
     public let totalTokens: Int64
+    public let freshInputTokens: Int64
+    public let cachedInputTokens: Int64
+    public let cacheWriteTokens: Int64
+    public let outputTokens: Int64
+    public let reasoningTokens: Int64
     public let eventCount: Int
+    public let turnCount: Int
+    public let compactionCount: Int
     public let estimatedAPIEquivalentUSD: Double
+    public let cacheSavingsUSD: Double
+    public let avgTTFTMs: Double?
+    public let avgTokensPerSec: Double?
+    public let modelsUsed: [SessionModelShare]
+    public let unpricedTokens: Int64
+    public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
+        if unpricedTokens > 0 && unpricedTokens >= totalTokens { return "未定价" }
+        return (unpricedTokens > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
+    }
+
+    public var cacheHitRate: Double {
+        let denom = freshInputTokens + cachedInputTokens + cacheWriteTokens
+        guard denom > 0 else { return 0 }
+        return Double(cachedInputTokens) / Double(denom)
+    }
+
+    public init(
+        provider: ProviderID,
+        sessionId: String,
+        projectDisplayName: String,
+        projectPath: String?,
+        primaryModel: String,
+        lastActive: Date,
+        totalTokens: Int64,
+        eventCount: Int,
+        estimatedAPIEquivalentUSD: Double,
+        avgTTFTMs: Double? = nil,
+        avgTokensPerSec: Double? = nil,
+        firstActive: Date? = nil,
+        freshInputTokens: Int64 = 0,
+        cachedInputTokens: Int64 = 0,
+        cacheWriteTokens: Int64 = 0,
+        outputTokens: Int64 = 0,
+        reasoningTokens: Int64 = 0,
+        cacheSavingsUSD: Double = 0,
+        turnCount: Int = 0,
+        compactionCount: Int = 0,
+        unpricedTokens: Int64 = 0,
+        modelsUsed: [SessionModelShare] = []
+    ) {
+        self.provider = provider
+        self.sessionId = sessionId
+        self.projectDisplayName = projectDisplayName
+        self.projectPath = projectPath
+        self.primaryModel = primaryModel
+        self.firstActive = firstActive ?? lastActive
+        self.lastActive = lastActive
+        self.totalTokens = totalTokens
+        self.freshInputTokens = freshInputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.outputTokens = outputTokens
+        self.reasoningTokens = reasoningTokens
+        self.eventCount = eventCount
+        self.turnCount = turnCount
+        self.compactionCount = compactionCount
+        self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
+        self.cacheSavingsUSD = cacheSavingsUSD
+        self.avgTTFTMs = avgTTFTMs
+        self.avgTokensPerSec = avgTokensPerSec
+        self.modelsUsed = modelsUsed
+        self.unpricedTokens = unpricedTokens
+    }
+}
+
+public struct ProviderTodaySummary: Equatable, Sendable {
+    public let totalTokens: Int64
+    public let estimatedUSD: Double
+    public let cachedInputTokens: Int64
+    public let inputTokens: Int64
+    public let topModel: String?
+    public let eventCount: Int
+    public let unpricedEvents: Int
+
+    public var cacheHitRate: Double {
+        guard inputTokens > 0 else { return 0 }
+        return Double(cachedInputTokens) / Double(inputTokens)
+    }
+
+    public init(
+        totalTokens: Int64,
+        estimatedUSD: Double,
+        cachedInputTokens: Int64,
+        inputTokens: Int64,
+        topModel: String? = nil,
+        eventCount: Int = 0,
+        unpricedEvents: Int = 0
+    ) {
+        self.totalTokens = totalTokens
+        self.estimatedUSD = estimatedUSD
+        self.cachedInputTokens = cachedInputTokens
+        self.inputTokens = inputTokens
+        self.topModel = topModel
+        self.eventCount = eventCount
+        self.unpricedEvents = unpricedEvents
+    }
 }
 
 public struct TodayMenuSummary: Equatable, Sendable {
@@ -678,19 +1533,25 @@ public struct TodayMenuSummary: Equatable, Sendable {
     public let hasUnpricedUsage: Bool
     public let unpricedModels: [String]
     public let eventCount: Int
+    public let byProvider: [ProviderID: ProviderTodaySummary]
+    public let cacheSavingsUSD: Double
 
     public init(
         totalTokens: Int64,
         estimatedAPIEquivalentUSD: Double,
         hasUnpricedUsage: Bool,
         unpricedModels: [String],
-        eventCount: Int
+        eventCount: Int,
+        byProvider: [ProviderID: ProviderTodaySummary] = [:],
+        cacheSavingsUSD: Double = 0
     ) {
         self.totalTokens = totalTokens
         self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
         self.hasUnpricedUsage = hasUnpricedUsage
         self.unpricedModels = unpricedModels
         self.eventCount = eventCount
+        self.byProvider = byProvider
+        self.cacheSavingsUSD = cacheSavingsUSD
     }
 
     public static let empty = TodayMenuSummary(
@@ -698,8 +1559,69 @@ public struct TodayMenuSummary: Equatable, Sendable {
         estimatedAPIEquivalentUSD: 0,
         hasUnpricedUsage: false,
         unpricedModels: [],
-        eventCount: 0
+        eventCount: 0,
+        byProvider: [:],
+        cacheSavingsUSD: 0
     )
+}
+
+public struct TopModelRank: Equatable, Identifiable, Sendable {
+    public var id: String { modelId }
+    public let modelId: String
+    public let totalTokens: Int64
+    public let share: Double
+
+    public init(modelId: String, totalTokens: Int64, share: Double) {
+        self.modelId = modelId
+        self.totalTokens = totalTokens
+        self.share = share
+    }
+}
+
+public struct LifetimeOverviewStats: Equatable, Sendable {
+    public let tokens7d: Int64
+    public let tokens30d: Int64
+    public let allTimeTokens: Int64
+    public let avgDailyTokens: Int64
+    public let totalEvents: Int
+    public let totalSessions: Int
+    public let firstUsedDay: String?
+    public let activeDays: Int
+    public let topModels: [TopModelRank]
+
+    public static let empty = LifetimeOverviewStats(
+        tokens7d: 0,
+        tokens30d: 0,
+        allTimeTokens: 0,
+        avgDailyTokens: 0,
+        totalEvents: 0,
+        totalSessions: 0,
+        firstUsedDay: nil,
+        activeDays: 0,
+        topModels: []
+    )
+
+    public init(
+        tokens7d: Int64,
+        tokens30d: Int64,
+        allTimeTokens: Int64 = 0,
+        avgDailyTokens: Int64,
+        totalEvents: Int,
+        totalSessions: Int,
+        firstUsedDay: String?,
+        activeDays: Int,
+        topModels: [TopModelRank]
+    ) {
+        self.tokens7d = tokens7d
+        self.tokens30d = tokens30d
+        self.allTimeTokens = allTimeTokens
+        self.avgDailyTokens = avgDailyTokens
+        self.totalEvents = totalEvents
+        self.totalSessions = totalSessions
+        self.firstUsedDay = firstUsedDay
+        self.activeDays = activeDays
+        self.topModels = topModels
+    }
 }
 
 public struct AnalyticsReport: Equatable, Sendable {
@@ -716,10 +1638,120 @@ public struct AnalyticsReport: Equatable, Sendable {
     public let outputTokens: Int64
     public let reasoningTokens: Int64
     public let eventCount: Int
+    public let cacheWriteTokens: Int64
+    public let providerShares: [ProviderShareSummary]
+    public let stackedByModel: [StackedBucketSegment]
+    public let hourly24: [Int64]
+    public let weekday7: [Int64]
+    public let circadianPeriods: [CircadianPeriodSummary]
+    public let activeDays: Int
+    public let currentStreak: Int
+    public let longestStreak: Int
+    public let modelEfforts: [ModelEffortSummary]
+    public let projectHabits: [ProjectHabitSummary]
+    public let subscriptionROIs: [SubscriptionROISummary]
+    public let sessionPerf: SessionPerfSummary
+    public let modelIdCoverage: Double
 
     public var cacheHitRate: Double {
         guard inputTokens > 0 else { return 0 }
         return Double(cachedInputTokens) / Double(inputTokens)
+    }
+
+    public func companyShares() -> [CompanyShareSummary] {
+        var grouped: [ModelCompany: [ModelSummary]] = [:]
+        for m in models {
+            let company = ModelCompany.resolve(modelId: m.modelId, fallbackProvider: m.provider)
+            grouped[company, default: []].append(m)
+        }
+        let denom = Double(max(1, cost.totalTokens))
+        return grouped.map { company, list in
+            let sortedModels = list.sorted { $0.totalTokens > $1.totalTokens }
+            let total = sortedModels.reduce(Int64(0)) { $0 + $1.totalTokens }
+            let fresh = sortedModels.reduce(Int64(0)) { $0 + max(0, $1.inputTokens - $1.cachedInputTokens - $1.cacheWriteTokens) }
+            let cached = sortedModels.reduce(Int64(0)) { $0 + $1.cachedInputTokens }
+            let cacheWrite = sortedModels.reduce(Int64(0)) { $0 + $1.cacheWriteTokens }
+            let output = sortedModels.reduce(Int64(0)) { $0 + $1.outputTokens }
+            let reasoning = sortedModels.reduce(Int64(0)) { $0 + $1.reasoningTokens }
+            let usd = sortedModels.reduce(0.0) { $0 + $1.estimatedAPIEquivalentUSD }
+            let savings = sortedModels.reduce(0.0) { $0 + $1.cacheSavingsUSD }
+            let events = sortedModels.reduce(0) { $0 + $1.eventCount }
+            let hasUnpriced = sortedModels.contains { !$0.isPriced && $0.totalTokens > 0 }
+            return CompanyShareSummary(
+                company: company,
+                totalTokens: total,
+                freshInputTokens: fresh,
+                cachedInputTokens: cached,
+                cacheWriteTokens: cacheWrite,
+                outputTokens: output,
+                reasoningTokens: reasoning,
+                estimatedUSD: usd,
+                cacheSavingsUSD: savings,
+                eventCount: events,
+                share: Double(total) / denom,
+                models: sortedModels,
+                hasUnpricedModels: hasUnpriced
+            )
+        }
+        .sorted { $0.totalTokens > $1.totalTokens }
+    }
+
+    public init(
+        startDate: Date,
+        endDate: Date,
+        isHourly: Bool,
+        buckets: [TimeBucketSummary],
+        models: [ModelSummary],
+        projects: [ProjectSummary],
+        sessions: [SessionSummary],
+        cost: CostBreakdown,
+        inputTokens: Int64,
+        cachedInputTokens: Int64,
+        outputTokens: Int64,
+        reasoningTokens: Int64,
+        eventCount: Int,
+        cacheWriteTokens: Int64 = 0,
+        providerShares: [ProviderShareSummary] = [],
+        stackedByModel: [StackedBucketSegment] = [],
+        hourly24: [Int64] = Array(repeating: 0, count: 24),
+        weekday7: [Int64] = Array(repeating: 0, count: 7),
+        circadianPeriods: [CircadianPeriodSummary] = [],
+        activeDays: Int = 0,
+        currentStreak: Int = 0,
+        longestStreak: Int = 0,
+        modelEfforts: [ModelEffortSummary] = [],
+        projectHabits: [ProjectHabitSummary] = [],
+        subscriptionROIs: [SubscriptionROISummary] = [],
+        sessionPerf: SessionPerfSummary = .empty,
+        modelIdCoverage: Double = 1.0
+    ) {
+        self.startDate = startDate
+        self.endDate = endDate
+        self.isHourly = isHourly
+        self.buckets = buckets
+        self.models = models
+        self.projects = projects
+        self.sessions = sessions
+        self.cost = cost
+        self.inputTokens = inputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.outputTokens = outputTokens
+        self.reasoningTokens = reasoningTokens
+        self.eventCount = eventCount
+        self.cacheWriteTokens = cacheWriteTokens
+        self.providerShares = providerShares
+        self.stackedByModel = stackedByModel
+        self.hourly24 = hourly24
+        self.weekday7 = weekday7
+        self.circadianPeriods = circadianPeriods
+        self.activeDays = activeDays
+        self.currentStreak = currentStreak
+        self.longestStreak = longestStreak
+        self.modelEfforts = modelEfforts
+        self.projectHabits = projectHabits
+        self.subscriptionROIs = subscriptionROIs
+        self.sessionPerf = sessionPerf
+        self.modelIdCoverage = modelIdCoverage
     }
 
     public static let empty = AnalyticsReport(
@@ -746,20 +1778,54 @@ public struct AlertsConfig: Codable, Equatable, Sendable {
     public var low20Enabled: Bool
     public var low5Enabled: Bool
     public var resetRecoveryEnabled: Bool
+    public var predictiveBurnRateEnabled: Bool
 
     public init(
         enabled: Bool = false,
         low20Enabled: Bool = false,
         low5Enabled: Bool = false,
-        resetRecoveryEnabled: Bool = false
+        resetRecoveryEnabled: Bool = false,
+        predictiveBurnRateEnabled: Bool = false
     ) {
         self.enabled = enabled
         self.low20Enabled = low20Enabled
         self.low5Enabled = low5Enabled
         self.resetRecoveryEnabled = resetRecoveryEnabled
+        self.predictiveBurnRateEnabled = predictiveBurnRateEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, low20Enabled, low5Enabled, resetRecoveryEnabled, predictiveBurnRateEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.low20Enabled = try c.decodeIfPresent(Bool.self, forKey: .low20Enabled) ?? false
+        self.low5Enabled = try c.decodeIfPresent(Bool.self, forKey: .low5Enabled) ?? false
+        self.resetRecoveryEnabled = try c.decodeIfPresent(Bool.self, forKey: .resetRecoveryEnabled) ?? false
+        self.predictiveBurnRateEnabled = try c.decodeIfPresent(Bool.self, forKey: .predictiveBurnRateEnabled) ?? false
     }
 
     public static let defaultOff = AlertsConfig()
+}
+
+public enum CompactCountdown {
+    /// `5d 10h`, `3h 56m`, or `51m`; `nil` once the moment has passed.
+    public static func text(until date: Date, from now: Date) -> String? {
+        let remaining = Int(date.timeIntervalSince(now))
+        guard remaining > 0 else { return nil }
+        let days = remaining / 86_400
+        let hours = (remaining % 86_400) / 3_600
+        let minutes = (remaining % 3_600) / 60
+        if days > 0 {
+            return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+        }
+        if hours > 0 {
+            return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
+        }
+        return "\(max(1, minutes))m"
+    }
 }
 
 public struct AlertNotificationPayload: Equatable, Identifiable, Sendable {
@@ -771,6 +1837,26 @@ public struct AlertNotificationPayload: Equatable, Identifiable, Sendable {
     public let kind: String
     public let title: String
     public let body: String
+
+    public init(
+        id: String,
+        provider: ProviderID,
+        accountHash: String,
+        poolId: String,
+        windowId: String,
+        kind: String,
+        title: String,
+        body: String
+    ) {
+        self.id = id
+        self.provider = provider
+        self.accountHash = accountHash
+        self.poolId = poolId
+        self.windowId = windowId
+        self.kind = kind
+        self.title = title
+        self.body = body
+    }
 }
 
 public struct NetworkEndpointDisclosure: Equatable, Identifiable, Sendable {
@@ -891,11 +1977,20 @@ public enum PulseDateHelpers {
         switch preset {
         case .today:
             return (startOfToday, endOfToday, true)
+        case .hours24:
+            let start = now.addingTimeInterval(-24 * 3600)
+            return (start, now, true)
         case .days7:
             let start = calendar.date(byAdding: .day, value: -6, to: startOfToday) ?? startOfToday
             return (start, endOfToday, false)
         case .days30:
             let start = calendar.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday
+            return (start, endOfToday, false)
+        case .days90:
+            let start = calendar.date(byAdding: .day, value: -89, to: startOfToday) ?? startOfToday
+            return (start, endOfToday, false)
+        case .all:
+            let start = Date(timeIntervalSince1970: 1_577_836_800) // 2020-01-01
             return (start, endOfToday, false)
         case .custom:
             let s = calendar.startOfDay(for: customStart ?? startOfToday)
@@ -906,17 +2001,41 @@ public enum PulseDateHelpers {
         }
     }
 
-    public static func formatCompactTokens(_ tokens: Int64) -> String {
-        let absVal = Double(abs(tokens))
-        let sign = tokens < 0 ? "-" : ""
-        if absVal >= 1_000_000_000 {
-            return String(format: "%@%.2fB", sign, absVal / 1_000_000_000)
-        } else if absVal >= 1_000_000 {
-            return String(format: "%@%.2fM", sign, absVal / 1_000_000)
-        } else if absVal >= 1_000 {
-            return String(format: "%@%.1fK", sign, absVal / 1_000)
+    /// Values next to the endpoints should not imply an empty or completely full pool.
+    public static func percentNumber(_ value: Double) -> String {
+        guard value.isFinite else { return "—" }
+        if value > 0 && value < 1 { return "<1" }
+        if value > 99 && value < 100 { return ">99" }
+        return String(Int(min(100, max(0, value)).rounded()))
+    }
+
+    public static func formatCompactTokens(_ tokens: Int64, unitStyle: TokenUnitStyle = .english) -> String {
+        switch unitStyle {
+        case .full:
+            let fmt = NumberFormatter()
+            fmt.numberStyle = .decimal
+            return fmt.string(from: NSNumber(value: tokens)) ?? "\(tokens)"
+        case .chinese:
+            let absVal = Double(abs(tokens))
+            let sign = tokens < 0 ? "-" : ""
+            if absVal >= 100_000_000 {
+                return String(format: "%@%.2f亿", sign, absVal / 100_000_000)
+            } else if absVal >= 10_000 {
+                return String(format: "%@%.1f万", sign, absVal / 10_000)
+            }
+            return "\(tokens)"
+        case .english:
+            let absVal = Double(abs(tokens))
+            let sign = tokens < 0 ? "-" : ""
+            if absVal >= 1_000_000_000 {
+                return String(format: "%@%.2fB", sign, absVal / 1_000_000_000)
+            } else if absVal >= 1_000_000 {
+                return String(format: "%@%.2fM", sign, absVal / 1_000_000)
+            } else if absVal >= 1_000 {
+                return String(format: "%@%.1fK", sign, absVal / 1_000)
+            }
+            return "\(tokens)"
         }
-        return "\(tokens)"
     }
 
     public static func formatCurrency(_ usd: Double, currency: CurrencyCode = .USD, rateFromUSD: Double? = nil) -> String {
@@ -925,7 +2044,22 @@ public enum PulseDateHelpers {
         if converted > 0 && converted < 0.01 {
             return "<\(currency.symbol)0.01"
         }
-        return String(format: "%@%.2f", currency.symbol, converted)
+        let sign = converted < 0 ? "-" : ""
+        let formatted = String(format: "%.2f", abs(converted))
+        guard abs(converted) >= 1000, let dotIdx = formatted.firstIndex(of: ".") else {
+            return "\(sign)\(currency.symbol)\(formatted)"
+        }
+        let intDigits = Array(formatted[..<dotIdx])
+        let fracPart = formatted[dotIdx...]
+        var grouped = ""
+        grouped.reserveCapacity(intDigits.count + intDigits.count / 3)
+        for (idx, ch) in intDigits.enumerated() {
+            if idx > 0 && (intDigits.count - idx) % 3 == 0 {
+                grouped.append(",")
+            }
+            grouped.append(ch)
+        }
+        return "\(sign)\(currency.symbol)\(grouped)\(fracPart)"
     }
 
     public static func formatCountdown(until date: Date?, now: Date = Date()) -> String {
@@ -955,5 +2089,55 @@ public enum PulseDateHelpers {
             fmt.dateFormat = "MM-dd HH:mm"
         }
         return fmt.string(from: date)
+    }
+}
+
+extension CostBreakdown {
+    public func estimateLabel(currency: CurrencyCode, rate: Double?, includeAPI: Bool = true) -> String {
+        guard totalTokens > 0 else { return "—" }
+        guard pricedTokens > 0 else { return "未定价" }
+        let value = PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
+        return (includeAPI ? "API " : "") + (hasUnpricedUsage ? "≥" : "") + value
+    }
+}
+
+extension ProviderQuotaState {
+    public var hasRefreshIssue: Bool {
+        health.status != .normal || health.missedRefreshes > 0
+    }
+
+    public func requiresConfirmation(at now: Date) -> Bool {
+        hasRefreshIssue || windows.contains { window in
+            guard let reset = window.resetsAt else { return false }
+            return window.capturedAt < reset && reset <= now
+        }
+    }
+}
+
+extension MenuBarMetricID {
+    public static func defaults(for provider: ProviderID) -> [MenuBarMetricID] {
+        switch provider {
+        case .antigravity: [.session, .weekly]
+        case .deepseek, .opencode: [.todayTokens]
+        case .tokenHarbor: [.weekly]
+        case .customCredits: [.credits]
+        default: [.session]
+        }
+    }
+}
+
+extension ProviderTodaySummary {
+    public func estimateText(currency: CurrencyCode, rate: Double?) -> String {
+        guard eventCount > 0 else { return "—" }
+        guard unpricedEvents < eventCount else { return "未定价" }
+        return (unpricedEvents > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedUSD, currency: currency, rateFromUSD: rate)
+    }
+}
+
+extension TodayMenuSummary {
+    public func estimateText(currency: CurrencyCode, rate: Double?) -> String {
+        guard eventCount > 0 else { return "—" }
+        guard byProvider.values.reduce(0, { $0 + $1.unpricedEvents }) < eventCount else { return "未定价" }
+        return (hasUnpricedUsage ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
     }
 }

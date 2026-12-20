@@ -23,6 +23,13 @@ public actor RefreshCoordinator {
         return true
     }
 
+    // Reserve the slot without an actor suspension between checking and claiming.
+    public func claimRefresh(_ provider: ProviderID, now: Date, force: Bool) -> Bool {
+        guard canRefresh(provider, now: now, force: force) else { return false }
+        beginRefresh(provider, now: now)
+        return true
+    }
+
     public func beginRefresh(_ provider: ProviderID, now: Date) {
         inFlight.insert(provider)
         lastAttempt[provider] = now

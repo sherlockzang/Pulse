@@ -1,9 +1,34 @@
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Pulse Updates</title>
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
+    <item>
+      <title>Pulse 2.6.2</title>
+      <pubDate>Sun, 20 Dec 2026 01:19:30 GMT</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>2.6.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v2.6.2</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 2.6.2 · 版本更新</strong></p>
+        <ul>
+          <li>并排查看 Codex 和 Antigravity 的 5 小时及周额度，支持查看 Codex 重置卡到期时间。</li>
+          <li>菜单栏快览独立打开，主窗口侧边栏可以收起。新增六款桌面小组件。</li>
+          <li>DeepSeek 保留按量统计。简化 API 金额显示，优化日志读取和内存占用。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li>Compare five-hour and weekly quotas for Codex and Antigravity. See when Codex reset cards expire.</li>
+          <li>Open the quick panel independently, collapse the sidebar, and choose from six desktop widgets.</li>
+          <li>View DeepSeek usage and simpler API estimates. Log processing and memory use have been improved.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v2.6.2/Pulse-2.6.2.zip" length="3778538" type="application/octet-stream" sparkle:edSignature="3o2bJgjCpeHvZNMaowUA7NT7g1NXvAorplvlv1hQnR7Kp4HgK7q9d0QAHOEheb2Oqs7uiQRm6cv1/dD7THUXDw=="></enclosure>
+    </item>
     <item>
       <title>Pulse 1.1.0</title>
       <pubDate>Sat, 19 Dec 2026 12:01:40 +0000</pubDate>
@@ -11,7 +36,10 @@
       <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
       <description><![CDATA[<div># Pulse v1.1.0 (Build 2)<br/><br/>- Sparkle 2 在线 HTTPS OTA 更新通道实测版本（验证 `v1.0.0 → v1.1.0` EdDSA 签名更新检测与数据保留）<br/>- 完整保留用户设置、SQLite 历史统计、自定义模型与价格配置、项目归并及订阅配置<br/>- `Bundle Identifier` 保持 `com.pulse.menubar` 不变，默认启用每日自动检查更新</div>]]></description>
-      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v1.1.0/Pulse-1.1.0.zip" length="2224055" type="application/octet-stream" sparkle:edSignature="CFKNRnmlTUqFEcC+lHkVvED6eaIuiHn3dk4jgfNMXB3CdwMRFwN5OdpqfYx0IU/NnGbtiBinE7ei76PHvzHoDg=="/>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v1.1.0/Pulse-1.1.0.zip" length="2224055" type="application/octet-stream" sparkle:edSignature="CFKNRnmlTUqFEcC+lHkVvED6eaIuiHn3dk4jgfNMXB3CdwMRFwN5OdpqfYx0IU/NnGbtiBinE7ei76PHvzHoDg=="></enclosure>
     </item>
   </channel>
-</rss>
+</rss><!-- sparkle-signatures:
+edSignature: r/z09Qtdy4J6EIR2H1tzGynTcJYHPSo01bdCxjnz5U4g1xoWWAPG8ZL1M8sSFQkZsqdTR8u4Maa1/mjVcw77Dg==
+length: 3243
+-->

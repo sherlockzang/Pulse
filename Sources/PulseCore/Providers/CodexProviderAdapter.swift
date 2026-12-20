@@ -9,19 +9,29 @@ public struct CodexSyncSummary: Sendable {
 }
 
 /// Unified Codex adapter:
-/// - **Offline default (zero network calls)**: Incrementally parses `~/.codex/sessions` and `archived_sessions`
+/// - **Local import**: Incrementally parses `~/.codex/sessions` and `archived_sessions`
 ///   into SQLite (`usage_events` + `quota_snapshots` separated!).
-/// - **Optional online refresh (default OFF, user opt-in)**: Reads `wham/usage` and `wham/rate-limit-reset-credits`
+/// - **Optional online refresh**: Reads `wham/usage` and `wham/rate-limit-reset-credits`
 ///   read-only using an explicit user-authorized token stored in Keychain (never automatically exports `~/.codex/auth.json`).
-public struct CodexProviderAdapter: ProviderAdapter {
-    public let providerID: ProviderID = .codex
+public actor CodexProviderAdapter: ProviderAdapter {
+    public nonisolated let providerID: ProviderID = .codex
     public let store: PulseSQLiteStore
     public let sessionRoots: [URL]
     public let zstd: (any ZstdDecompressing)?
     public let http: (any HTTPClientProtocol)?
     public let credentials: (any CredentialStoreProtocol)?
+    public let autoAuthEnabled: @Sendable () -> Bool
     public let onlineEnabled: @Sendable () -> Bool
-    public let disclosedEndpoints: [NetworkEndpointDisclosure] = NetworkDisclosures.all.filter { $0.provider == .codex }
+    public nonisolated let disclosedEndpoints: [NetworkEndpointDisclosure] = NetworkDisclosures.all.filter { $0.provider == .codex }
+
+    private struct ResetRead {
+        let account: String
+        let requestedCount: Int
+        let checkedAt: Date
+        let details: CodexResetCards?
+        let complete: Bool
+    }
+    private var lastRead: ResetRead?
 
     public init(
         store: PulseSQLiteStore,
@@ -29,13 +39,15 @@ public struct CodexProviderAdapter: ProviderAdapter {
         zstd: (any ZstdDecompressing)? = nil,
         http: (any HTTPClientProtocol)? = nil,
         credentials: (any CredentialStoreProtocol)? = nil,
-        onlineEnabled: @escaping @Sendable () -> Bool = { false }
+        autoAuthEnabled: @escaping @Sendable () -> Bool = { false },
+        onlineEnabled: @escaping @Sendable () -> Bool = { true }
     ) {
         self.store = store
         self.sessionRoots = sessionRoots
         self.zstd = zstd
         self.http = http
         self.credentials = credentials
+        self.autoAuthEnabled = autoAuthEnabled
         self.onlineEnabled = onlineEnabled
     }
 
@@ -63,8 +75,7 @@ public struct CodexProviderAdapter: ProviderAdapter {
                 if batch.didResetFile {
                     try await store.deleteEvents(forSession: batch.sessionId, provider: .codex)
                 }
-                let supersede: Set<String> = batch.foundTUR ? [batch.sessionId] : []
-                try await store.upsertUsageEvents(batch.events, supersedeLegacyTCForSessions: supersede)
+                try await store.upsertUsageEvents(batch.events)
                 if !batch.quotaSnapshots.isEmpty {
                     try await store.insertQuotaSnapshots(batch.quotaSnapshots)
                 }
@@ -87,20 +98,66 @@ public struct CodexProviderAdapter: ProviderAdapter {
         )
     }
 
+    /// The usage response owns the balance. A missing date never hides a valid count.
+    private func resetDetails(
+        embedded: CodexResetCards?, account: String, http: any HTTPClientProtocol,
+        headers: [String: String], now: Date
+    ) async -> CodexResetCards? {
+        if lastRead?.account != account { lastRead = nil }
+        guard let embedded, embedded.count > 0 else {
+            lastRead = nil
+            return nil
+        }
+        if embedded.dates.count == embedded.count {
+            lastRead = nil
+            return embedded
+        }
+        // On count/account changes invalidate immediately, even inside the normal one-hour TTL.
+        let previous = lastRead.flatMap { $0.requestedCount == embedded.count ? $0 : nil }
+        if let previous {
+            let elapsed = now.timeIntervalSince(previous.checkedAt)
+            let crossedExpiry = previous.details?.dates.contains { previous.checkedAt < $0 && $0 <= now } == true
+            if elapsed >= 0, elapsed < (previous.complete ? 3600 : 300), !crossedExpiry {
+                return previous.details
+            }
+        }
+        guard onlineEnabled(), let url = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits") else { return nil }
+        var detailHeaders = headers
+        detailHeaders["OpenAI-Beta"] = "codex-1"
+        detailHeaders["originator"] = "Codex Desktop"
+        var list: CodexResetCards?
+        if let response = try? await http.send(PulseHTTPRequest(method: "GET", url: url, headers: detailHeaders, timeoutSeconds: 8)),
+           (200..<300).contains(response.statusCode),
+           let parsed = CodexResetCards.parse(response.body), parsed.count == embedded.count {
+            list = parsed
+        }
+        // A recycled balance may have the same count after an older card expired.
+        let usablePrevious = previous?.details.flatMap { old in
+            old.dates.contains(where: { $0 <= now }) ? nil : old
+        }
+        let selected = list ?? usablePrevious
+        lastRead = ResetRead(account: account, requestedCount: embedded.count, checkedAt: now,
+                             details: selected, complete: list?.dates.count == embedded.count)
+        return selected
+    }
+
     public func fetchQuota(now: Date) async -> ProviderFetchResult {
         let sync = await syncLocalSessions()
 
-        // Optional online refresh ONLY if explicitly enabled by user AND authorized token exists in Pulse Keychain.
-        if onlineEnabled(),
+        // Online refresh: prefers Pulse Keychain, then strictly read-only `~/.codex/auth.json` auto-discovery.
+        let online = onlineEnabled()
+        var fallback = online ? "未读取到 Codex 登录信息" : nil
+        if !online { lastRead = nil }
+        if online,
            let http,
-           let token = credentials?.readSecret(account: "codex.oauth.accessToken"),
-           !token.isEmpty {
-            let accountId = credentials?.readSecret(account: "codex.oauth.accountId")
+           let auth = resolveAuth() {
+            let token = auth.accessToken
+            let accountId = auth.accountId
             let accountHash = PulseCrypto.anonymousHash(accountId ?? token)
             var headers: [String: String] = [
                 "Authorization": "Bearer \(token)",
                 "Accept": "application/json",
-                "User-Agent": "Pulse/1.0"
+                "User-Agent": "Pulse/2.0"
             ]
             if let accountId, !accountId.isEmpty {
                 headers["ChatGPT-Account-Id"] = accountId
@@ -108,40 +165,31 @@ public struct CodexProviderAdapter: ProviderAdapter {
             if let usageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage") {
                 do {
                     let resp = try await http.send(PulseHTTPRequest(method: "GET", url: usageURL, headers: headers))
-                    if (200..<300).contains(resp.statusCode) {
-                        var resetData: Data?
-                        if let resetURL = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits") {
-                            var rHeaders = headers
-                            rHeaders["OpenAI-Beta"] = "codex-1"
-                            rHeaders["originator"] = "Codex Desktop"
-                            if let rResp = try? await http.send(PulseHTTPRequest(method: "GET", url: resetURL, headers: rHeaders)),
-                               (200..<300).contains(rResp.statusCode) {
-                                resetData = rResp.body
-                            }
-                        }
+                    fallback = "Codex 在线查询失败（HTTP \(resp.statusCode)）"
+                    if (200..<300).contains(resp.statusCode),
+                       let body = (try? JSONSerialization.jsonObject(with: resp.body)) as? [String: Any] {
+                        fallback = "在线响应缺少可用额度窗口"
+                        let cards = await resetDetails(embedded: CodexResetCards.embedded(in: body),
+                                                       account: accountHash, http: http, headers: headers, now: now)
                         let onlineWindows = CodexQuotaMapper.fromWhamUsage(
-                            usageData: resp.body,
-                            resetCreditsData: resetData,
+                            body: body,
+                            details: cards,
                             headers: resp.headers,
                             accountHash: accountHash,
                             capturedAt: now
                         )
-                        if !onlineWindows.isEmpty {
+                        if onlineEnabled(), !onlineWindows.isEmpty {
                             return ProviderFetchResult(
                                 provider: .codex,
                                 status: .normal,
-                                sourceLabel: "ChatGPT 在线端点 + 本地日志",
+                                sourceLabel: "ChatGPT 额度 · 本地用量",
                                 windows: onlineWindows,
                                 diagnosticsDetail: "已扫描 \(sync.filesDiscovered) 个会话文件，本次新增解析 \(sync.filesParsed) 个。"
                             )
                         }
                     } else if resp.statusCode == 401 || resp.statusCode == 403 {
-                        return ProviderFetchResult(
-                            provider: .codex,
-                            status: .permissionDenied,
-                            sourceLabel: "ChatGPT 在线端点",
-                            errorMessage: "授权已失效（HTTP \(resp.statusCode)），请在 设置 → 数据源 重新授权"
-                        )
+                        lastRead = nil
+                        fallback = "请在 Codex 中确认登录状态"
                     } else if resp.statusCode == 429 {
                         return ProviderFetchResult(
                             provider: .codex,
@@ -152,17 +200,17 @@ public struct CodexProviderAdapter: ProviderAdapter {
                         )
                     }
                 } catch {
-                    // Fall through to local snapshot with diagnostic note.
+                    fallback = "暂时无法连接 Codex"
                 }
             }
         }
 
         // Default offline path: read latest local rollout rate_limits snapshots stored in SQLite.
-        let latestLocal = (try? await store.fetchLatestQuotaSnapshots(for: .codex)) ?? []
+        let latestLocal = (try? await store.fetchLatestQuotaSnapshots(for: .codex, sourceKind: "codex_local_log")) ?? []
         if !latestLocal.isEmpty {
             let newest = latestLocal.map(\.capturedAt).max() ?? now
             let ageMinutes = Int(max(0, now.timeIntervalSince(newest)) / 60)
-            let detail = "已扫描 \(sync.filesDiscovered) 个文件，本次增量更新 \(sync.filesParsed) 个，新增 \(sync.eventsIngested) 条事件；最近本地额度采样距今 \(ageMinutes) 分钟。"
+            let detail = (fallback.map { $0 + " · " } ?? "") + "已扫描 \(sync.filesDiscovered) 个文件，本次增量更新 \(sync.filesParsed) 个，新增 \(sync.eventsIngested) 条事件；最近本地额度采样距今 \(ageMinutes) 分钟。"
             return ProviderFetchResult(
                 provider: .codex,
                 status: .normal,
@@ -177,14 +225,42 @@ public struct CodexProviderAdapter: ProviderAdapter {
                 provider: .codex,
                 status: .disconnected,
                 sourceLabel: "本地 Codex 会话日志",
-                errorMessage: "未在 ~/.codex/sessions 找到会话日志"
+                errorMessage: fallback ?? "未在 ~/.codex/sessions 找到会话日志"
             )
         }
         return ProviderFetchResult(
             provider: .codex,
             status: .stale,
             sourceLabel: "本地 Codex 会话日志",
-            errorMessage: "已发现日志但尚无 rate_limits 额度快照"
+            errorMessage: fallback ?? "已发现日志但尚无 rate_limits 额度快照"
         )
+    }
+
+    private func resolveAuth() -> (accessToken: String, accountId: String?)? {
+        if let token = credentials?.readSecret(account: "codex.oauth.accessToken"), !token.isEmpty {
+            return (token, credentials?.readSecret(account: "codex.oauth.accountId"))
+        }
+        guard autoAuthEnabled() else { return nil }
+        // Strictly read-only discovery of local Codex CLI `auth.json` (never writes or rotates).
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var candidates: [URL] = []
+        if let codexHome = ProcessInfo.processInfo.environment["CODEX_HOME"], !codexHome.isEmpty {
+            candidates.append(URL(fileURLWithPath: codexHome).appendingPathComponent("auth.json"))
+        }
+        candidates.append(home.appendingPathComponent(".config/codex/auth.json"))
+        candidates.append(home.appendingPathComponent(".codex/auth.json"))
+
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            guard let data = try? Data(contentsOf: url),
+                  let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            if let tokens = root["tokens"] as? [String: Any],
+               let access = tokens["access_token"] as? String, !access.isEmpty {
+                return (access, tokens["account_id"] as? String)
+            }
+            if let access = root["access_token"] as? String, !access.isEmpty {
+                return (access, root["account_id"] as? String)
+            }
+        }
+        return nil
     }
 }

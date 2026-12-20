@@ -54,7 +54,15 @@ fi
 
 ditto "$SPARKLE_FW_SRC" "$FRAMEWORKS/Sparkle.framework"
 cp "$SPARKLE_LICENSE" "$LICENSES/Sparkle-LICENSE.txt"
+cp "$ROOT/LICENSE" "$LICENSES/Pulse-LICENSE.txt"
+cp "$ROOT/NOTICE" "$LICENSES/NOTICE.txt"
 cp "$ROOT/Resources/AppIcon.icns" "$RESOURCES/AppIcon.icns"
+if [[ -d "$ROOT/Resources/ProviderIcons" ]]; then
+  cp -R "$ROOT/Resources/ProviderIcons" "$RESOURCES/ProviderIcons"
+fi
+if [[ -d "$ROOT/Resources/ProviderIconsColor" ]]; then
+  cp -R "$ROOT/Resources/ProviderIconsColor" "$RESOURCES/ProviderIconsColor"
+fi
 cp "$ROOT/Contracts/schema.sql" "$RESOURCES/schema.sql"
 cp "$ROOT/Contracts/pricing-overrides.json" "$RESOURCES/pricing-overrides.json"
 
@@ -95,6 +103,17 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <false/>
   <key>NSHumanReadableCopyright</key>
   <string>Pulse — Native macOS AI Quota &amp; Token Monitor</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>${BUNDLE_ID}</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>pulse</string>
+      </array>
+    </dict>
+  </array>
   <key>SUFeedURL</key>
   <string>${FEED_URL}</string>
   <key>SUPublicEDKey</key>
@@ -113,7 +132,70 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "[4/5] Signing inside-out (Sparkle helpers + framework + app)..."
+# Build & embed native macOS WidgetKit extension (no paid Developer Account or Xcode.app required)
+WIDGET_BUNDLE_ID="${BUNDLE_ID}.widget"
+WIDGET_APPEX="$CONTENTS/PlugIns/PulseWidget.appex"
+WIDGET_CONTENTS="$WIDGET_APPEX/Contents"
+WIDGET_MACOS="$WIDGET_CONTENTS/MacOS"
+WIDGET_ENTITLEMENTS="$ROOT/Resources/PulseWidget.entitlements"
+mkdir -p "$WIDGET_MACOS"
+
+echo "[3.5/5] Building native WidgetKit extension (${WIDGET_BUNDLE_ID})..."
+swiftc -O -swift-version 6 -parse-as-library -application-extension \
+  -target arm64-apple-macos26.0 \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  -framework SwiftUI -framework WidgetKit -framework Foundation \
+  "$ROOT/Sources/PulseWidgetShared/PulseWidgetSnapshot.swift" \
+  "$ROOT/Sources/PulseWidgetExtension"/*.swift \
+  -o "$WIDGET_MACOS/PulseWidget"
+chmod +x "$WIDGET_MACOS/PulseWidget"
+
+cat > "$WIDGET_CONTENTS/Info.plist" <<WIDGET_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleDisplayName</key>
+  <string>Pulse 小组件</string>
+  <key>CFBundleExecutable</key>
+  <string>PulseWidget</string>
+  <key>CFBundleIdentifier</key>
+  <string>${WIDGET_BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>PulseWidget</string>
+  <key>CFBundlePackageType</key>
+  <string>XPC!</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${MARKETING_VERSION}</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
+  <key>CFBundleVersion</key>
+  <string>${BUILD_NUMBER}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>26.0</string>
+  <key>NSExtension</key>
+  <dict>
+    <key>NSExtensionPointIdentifier</key>
+    <string>com.apple.widgetkit-extension</string>
+  </dict>
+</dict>
+</plist>
+WIDGET_PLIST
+
+# Remove debug symbols and local source paths from the distributed copies before signing.
+strip -S -x "$MACOS/Pulse"
+strip -S -x "$WIDGET_MACOS/PulseWidget"
+
+# File Provider metadata on copied bundles prevents local code signing.
+xattr -dr com.apple.FinderInfo "$APP" 2>/dev/null || true
+xattr -dr com.apple.ResourceFork "$APP" 2>/dev/null || true
+echo "[4/5] Signing inside-out (WidgetKit extension + Sparkle helpers + framework + app)..."
 SIGN_ID="${PULSE_CODESIGN_IDENTITY:-}"
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ { print $2; exit }' || true)"
@@ -123,6 +205,7 @@ SPARKLE_V="$FRAMEWORKS/Sparkle.framework/Versions/B"
 if [[ -n "$SIGN_ID" ]]; then
   echo "Using Developer ID identity: $SIGN_ID (Hardened Runtime + Timestamp)"
   SIGN_OPTS=(--force --sign "$SIGN_ID" --options runtime --timestamp)
+  codesign "${SIGN_OPTS[@]}" --entitlements "$WIDGET_ENTITLEMENTS" "$WIDGET_APPEX"
   codesign "${SIGN_OPTS[@]}" "$SPARKLE_V/XPCServices/Installer.xpc"
   codesign "${SIGN_OPTS[@]}" --preserve-metadata=entitlements "$SPARKLE_V/XPCServices/Downloader.xpc"
   codesign "${SIGN_OPTS[@]}" "$SPARKLE_V/Autoupdate"
@@ -132,6 +215,7 @@ if [[ -n "$SIGN_ID" ]]; then
 else
   echo "No Developer ID identity found; using ad-hoc signature (without Hardened Runtime so Sparkle loads cleanly)."
   SIGN_OPTS=(--force --sign -)
+  codesign "${SIGN_OPTS[@]}" --entitlements "$WIDGET_ENTITLEMENTS" "$WIDGET_APPEX"
   codesign "${SIGN_OPTS[@]}" "$SPARKLE_V/XPCServices/Installer.xpc"
   codesign "${SIGN_OPTS[@]}" --preserve-metadata=entitlements "$SPARKLE_V/XPCServices/Downloader.xpc"
   codesign "${SIGN_OPTS[@]}" "$SPARKLE_V/Autoupdate"

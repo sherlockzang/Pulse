@@ -1,4 +1,4 @@
--- Pulse Unified Cross-Platform Database Schema (v2)
+-- Pulse Unified Cross-Platform Database Schema (v3)
 -- Compatible with macOS (libsqlite3) and future Windows (Microsoft.Data.Sqlite / WinUI 3)
 
 PRAGMA foreign_keys = ON;
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     value TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '2');
+INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '4');
 
 -- 1. Quota snapshots (strictly separated from usage events)
 CREATE TABLE IF NOT EXISTS quota_snapshots (
@@ -31,7 +31,13 @@ CREATE TABLE IF NOT EXISTS quota_snapshots (
     resets_available_count INTEGER,
     next_reset_expiry_epoch REAL,
     source_kind TEXT NOT NULL,
-    captured_at_epoch REAL NOT NULL
+    captured_at_epoch REAL NOT NULL,
+    starts_at_epoch REAL,
+    billing_kind TEXT,
+    billing_used REAL,
+    billing_limit REAL,
+    billing_currency TEXT,
+    reset_expirations_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_quota_latest
@@ -74,7 +80,14 @@ CREATE TABLE IF NOT EXISTS usage_events (
     total_tokens INTEGER NOT NULL,
     reasoning_included_in_output INTEGER NOT NULL DEFAULT 1,
     actual_cost_usd REAL,
-    is_api_billed INTEGER NOT NULL DEFAULT 0
+    is_api_billed INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_effort TEXT,
+    service_tier TEXT,
+    compaction_count INTEGER NOT NULL DEFAULT 0,
+    turn_count INTEGER NOT NULL DEFAULT 0,
+    ttft_ms INTEGER,
+    generation_ms INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_day
@@ -165,4 +178,10 @@ CREATE TABLE IF NOT EXISTS reset_baselines (
     last_used_percent REAL,
     last_reset_epoch REAL,
     last_alert_epoch REAL
+);
+
+-- 9. Cross-fork DeepSeek Harness (dsh) message deduplication ledger
+CREATE TABLE IF NOT EXISTS dsh_message_owners (
+    message_key TEXT PRIMARY KEY,
+    owner_session_id TEXT NOT NULL
 );

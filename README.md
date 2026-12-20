@@ -1,60 +1,60 @@
-# Pulse
+<p align="center">
+  <img src="Docs/assets/pulse.png" width="88" height="88" alt="Pulse">
+</p>
 
-Native macOS menu bar app for tracking AI quota windows, token usage, and API-equivalent cost estimates.
+<h1 align="center">Pulse</h1>
 
-**Mac First, Native Always.** Built with Swift 6, SwiftUI, AppKit, Swift Charts, SF Symbols, and native macOS 26/27 Liquid Glass — zero Electron, zero WebView, zero bundled Node.js runtime.
+<p align="center">
+  在 macOS 菜单栏查看 AI 额度、Token 用量和预估费用。<br>
+  Track AI quotas, token usage, and estimated API costs from the macOS menu bar.
+</p>
 
-## Highlights
+<p align="center">
+  <strong>macOS 26+ · Apple Silicon · SwiftUI · WidgetKit</strong><br>
+  <a href="https://github.com/sherlockzang/Pulse/releases/latest">下载最新版 · Download</a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/sherlockzang/Pulse/releases">版本记录 · Releases</a>
+  &nbsp; · &nbsp;
+  <a href="LICENSE">MIT</a>
+</p>
 
-- **Ultra-lightweight**: `6.8 MB` app bundle (including embedded Sparkle 2.11.0 framework). Warm idle footprint **`19.7 MB`** (`phys_footprint`), **`0.000%`** steady-state idle CPU, **`0` leaks**.
-- **Constant-RAM streaming log parser**: Fixed 64 KB chunked POSIX scanner with 512-byte prefix filtering for both `.jsonl` and `.jsonl.zst` archives (`1.8 GB` / 619 files cold-scanned in **`4.76s`**, peak **`27.9 MB`**).
-- **Accurate token accounting**: Primary `token_usage_record` + `response_id` global deduplication (avoids interleaved `total_token_usage` counter jumps), nested cache/reasoning invariants, and `last_token_usage` fallback.
-- **Separated cost & pricing engine**: Late-2026 pricing catalog (`Contracts/pricing-overrides.json`) including `gemini-helium` & `gemini-4-helium`, date-aware effective boundaries, long-context tiers, DeepSeek peak/off-peak, and custom overrides. Strictly separates actual API bills, estimated API equivalents, and fixed subscriptions.
-- **Native Sparkle 2 OTA updates**: EdDSA-signed updates via GitHub Releases and HTTPS `appcast.xml`, Stable & Beta channels, automatic daily checks, background downloads, and `Settings → 软件更新`.
-- **Safe local deployment & migrations**: WAL-safe SQLite backups, `v1 → v2` schema migration with automatic online backup, and `./scripts/deploy-local.sh` with automatic rollback on launch failure.
-- **Privacy-first**: Default offline Codex local rollout parsing, macOS Keychain storage for optional API keys, zero prompts/responses/secrets collected, and full network endpoint transparency inside Diagnostics.
+## 用 Pulse 能看到什么？ · What can you see?
 
-## Architecture
+单击菜单栏图标，查看 Codex 和 Antigravity 还剩多少额度、何时重置。切到「今日用量」即可查看各工具消耗的 Token，包括按量计费的 DeepSeek。想知道哪个项目花得最多，点图表按钮打开总览。
 
-- `Sources/PulseCore/` — Platform-independent domain models, streaming JSONL parser, pricing, SQLite store, aggregation, quota mappers, alert engine, and refresh scheduler.
-- `Sources/PulseMacServices/` — macOS integrations: Keychain, `FSEvents`, `NSWorkspace` wake/sleep + `NWPathMonitor`, `SMAppService`, `UNUserNotificationCenter`, streaming `zstd`, and Sparkle 2 `PulseUpdateManager`.
-- `Sources/PulseWidgetShared/` — App Group snapshot contract reserved for a future WidgetKit extension.
-- `Sources/PulseApp/` — Native SwiftUI + AppKit UI (Menu bar popover, `NavigationSplitView` Dashboard with Swift Charts, Settings window).
-- `Contracts/` — Cross-platform SQLite schema (`schema.sql`) and pricing catalog (`pricing-overrides.json`).
+Click the menu bar icon to see how much Codex and Antigravity quota you have left and when it resets. Switch to **Today** for token counts, including pay-as-you-go DeepSeek usage. Open the dashboard with the chart button to see which projects cost the most.
 
-## Build, Test & Deploy
+| 功能 · Feature | 中文 | English |
+| --- | --- | --- |
+| Codex | 并排查看 5 小时和周额度，展开可用重置卡的到期明细。 | Compare five-hour and weekly limits. Expand the reset cards to see when each one expires. |
+| Antigravity | 分别查看 Gemini 和 Claude / GPT 的额度与重置时间。 | See separate quota windows and reset times for Gemini and Claude / GPT. |
+| DeepSeek | 查看今日用量、近 30 天用量及 API 费用估算。 | Check today’s usage, 30-day totals, and estimated API costs. |
+| 分析 · Analytics | 按工具、模型、项目或会话筛选，查看热力图，导出 CSV 或 JSON。 | Filter by tool, model, project, or session. Explore the heatmap and export CSV or JSON. |
+| 费用 · Costs | 对比 API 估算、实际账单和订阅月费。金额前的 `≥` 表示只计入已定价的用量。 | Compare API estimates, recorded charges, and subscriptions. A `≥` marks a lower bound when some usage lacks pricing. |
+| 小组件 · Widgets | 六款桌面小组件，涵盖今日用量、配额、模型排行和活跃热力图。 | Six desktop widgets cover daily usage, quotas, model rankings, and activity. |
+
+## 安装与更新 · Install and update
+
+- **首次安装 · First install**　从 [Releases](https://github.com/sherlockzang/Pulse/releases/latest) 下载 DMG，打开后将 Pulse 拖至「应用程序」。<br>Download the DMG, open it, and drag Pulse to Applications.
+- **已有用户 · Existing users**　在「设置 → 软件更新」检查更新，下载后选择安装并重新启动。<br>Open **Settings → Software Update** in Pulse, check for updates, then install and relaunch.
+- **签名 · Signing**　2.6.2 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 2.6.2 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+
+## 数据来源 · Data sources
+
+Pulse 从本机会话日志增量统计用量，记录保存在本地 SQLite 数据库中。全新安装默认启用本机登录状态读取和 Codex 联网查询，可在「设置 → 数据源」关闭。重置卡查询只读。Antigravity 实时配额优先通过已登录的 `agy usage --json` 获取，也可导入额度快照。导出文件可能含项目路径和会话标识，分享前请检查。
+
+Pulse reads local session logs incrementally and stores usage in SQLite. New installs enable local sign-in detection and online Codex quota checks by default. Manage both under **Settings → Data Sources**. Reset card lookups are read-only. For Antigravity quotas, Pulse prefers an authenticated `agy usage --json` command and also accepts imported snapshots. Review exports before sharing, as they may include project paths and session IDs.
+
+## 从源码构建 · Build from source
+
+macOS 26+ · Apple Silicon · Swift 6.2+ · Xcode Command Line Tools
 
 ```bash
-# 1. Fetch official Sparkle 2.11.0 (framework + CLI signing tools)
 ./scripts/fetch-sparkle.sh
-
-# 2. Run Swift Testing suite (15/15 tests)
-./scripts/run-tests.sh
-
-# 3. Build Release Pulse.app (arm64, embedded Sparkle 2)
 ./scripts/build-app.sh
-
-# 4. Local one-click dev deploy to /Applications/Pulse.app (backup + atomic swap + auto-rollback)
-./scripts/deploy-local.sh
-
-# 5. Stage a signed GitHub release (never auto-publishes)
-./scripts/release.sh 1.1.0
 ```
 
-## Documentation
+生成的应用位于 `build/Pulse.app`。开发者可运行 `./scripts/run-tests.sh` 检查核心逻辑。<br>
+The build produces `build/Pulse.app`. Developers can run `./scripts/run-tests.sh` to check the core logic.
 
-- [01 · Reference Comparison](Docs/01-reference-comparison.md)
-- [02 · Data Sources Probe](Docs/02-data-sources-probe.md)
-- [03 · Cross-Platform Architecture](Docs/03-cross-platform-architecture.md)
-- [04 · Verification Report](Docs/04-verification-report.md)
-- [05 · Performance & Memory Report](Docs/05-performance-memory-report.md)
-- [06 · Sparkle 2 Updates & Local Deployment](Docs/06-updates-and-deployment.md)
-
-## Requirements
-
-- macOS 26.0+ (Apple Silicon `arm64`)
-- Swift 6.2+ / Command Line Tools
-
-## License
-
-MIT License — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+[架构 · Architecture](Docs/03-cross-platform-architecture.md) · [更新与部署 · Updates](Docs/06-updates-and-deployment.md) · [许可证 · License](LICENSE) · [致谢 · Credits](NOTICE)

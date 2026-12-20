@@ -6,12 +6,20 @@ public struct PulseHTTPRequest: Sendable {
     public let method: String
     public let url: URL
     public let headers: [String: String]
+    public let body: Data?
     public let timeoutSeconds: TimeInterval
 
-    public init(method: String = "GET", url: URL, headers: [String: String] = [:], timeoutSeconds: TimeInterval = 15) {
+    public init(
+        method: String = "GET",
+        url: URL,
+        headers: [String: String] = [:],
+        body: Data? = nil,
+        timeoutSeconds: TimeInterval = 15
+    ) {
         self.method = method
         self.url = url
         self.headers = headers
+        self.body = body
         self.timeoutSeconds = timeoutSeconds
     }
 }
@@ -62,6 +70,13 @@ public struct CommandResult: Sendable {
 public protocol CommandRunnerProtocol: Sendable {
     func findExecutable(named name: String, extraDirectories: [String]) -> String?
     func run(executable: String, arguments: [String], timeoutSeconds: TimeInterval) async throws -> CommandResult
+    func readExternalKeychainPassword(service: String, account: String) async -> String?
+    func environmentValue(_ key: String) -> String?
+}
+
+public extension CommandRunnerProtocol {
+    func readExternalKeychainPassword(service: String, account: String) async -> String? { nil }
+    func environmentValue(_ key: String) -> String? { ProcessInfo.processInfo.environment[key] }
 }
 
 public protocol CredentialStoreProtocol: Sendable {
@@ -125,20 +140,90 @@ public enum NetworkDisclosures {
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
-            purpose: "只读获取额外重置次数与过期时间（绝不触发兑换）",
+            purpose: "只读查询重置卡到期时间（有卡时按需获取，通常缓存 1 小时，不兑换）",
+            nature: "内部端点（可选授权）",
+            requiresOptIn: true
+        ),
+        NetworkEndpointDisclosure(
+            provider: .codex,
+            endpoint: "GET https://chatgpt.com/backend-api/wham/profiles/me",
+            purpose: "可选读取跨设备累计 Token 与连续活跃天数",
             nature: "内部端点（可选授权）",
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .antigravity,
+            endpoint: "POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+            purpose: "读取套餐名称（如 Google AI Pro）与所属 Cloud 项目（缓存 1 小时）",
+            nature: "官方 Cloud Code 接口（读本机钥匙串）",
+            requiresOptIn: true
+        ),
+        NetworkEndpointDisclosure(
+            provider: .antigravity,
+            endpoint: "POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+            purpose: "读取 Gemini、Claude / GPT 和 Argon 的独立配额窗口",
+            nature: "官方 Cloud Code 接口（读本机钥匙串）",
+            requiresOptIn: true
+        ),
+        NetworkEndpointDisclosure(
+            provider: .antigravity,
+            endpoint: "本地 ~/.gemini/antigravity*/brain/**/transcript.jsonl + conversation_summaries.db",
+            purpose: "增量读取 Antigravity Token 用量与工作区归属（绝不存储对话内容）",
+            nature: "仅本地（默认）",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .antigravity,
             endpoint: "本机官方 agy usage --json / 状态栏快照",
-            purpose: "读取独立模型组配额（Gemini / Claude 池 / Argon）",
+            purpose: "读取独立模型组配额（回退方案）",
             nature: "官方 CLI（仅本机）",
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
+            provider: .deepseek,
+            endpoint: "本地 ~/.dsh/sessions/**/session[.vN].jsonl[.zstd]",
+            purpose: "增量读取 DeepSeek Harness (dsh) Token 用量与 TTFT/吞吐（不含正文）",
+            nature: "仅本地（默认）",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .deepseek,
+            endpoint: "GET https://api.deepseek.com/user/balance",
+            purpose: "查询 DeepSeek 按量 API 余额（赠送/充值分项）",
+            nature: "官方公开 API",
+            requiresOptIn: true
+        ),
+        NetworkEndpointDisclosure(
+            provider: .claude,
+            endpoint: "本地 ~/.claude/projects/**/*.jsonl",
+            purpose: "按消息 ID/requestId 去重统计用量（区分 5m/1h 缓存写入）",
+            nature: "仅本地（默认）",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .claude,
+            endpoint: "GET https://api.anthropic.com/api/oauth/usage",
+            purpose: "只读读取 5h / 7d / Sonnet / Fable / 超额消费（最少 15 分钟间隔）",
+            nature: "官方 OAuth 接口（读本机凭据）",
+            requiresOptIn: true
+        ),
+        NetworkEndpointDisclosure(
+            provider: .gemini,
+            endpoint: "本地 ~/.gemini/tmp/*/chats/session-*.json[l]",
+            purpose: "增量读取 Gemini CLI 会话 Token 用量",
+            nature: "仅本地（默认）",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .opencode,
+            endpoint: "本地 ~/.local/share/opencode/opencode.db",
+            purpose: "只读查询 OpenCode Token 用量",
+            nature: "仅本地（默认）",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
             provider: .commandCode,
-            endpoint: "GET https://api.commandcode.ai/alpha/billing/credits",
+            endpoint: "GET https://api.commandcode.ai/alpha/whoami?limits=1 & /alpha/billing/credits",
             purpose: "查询 Command Code 5h/7d 滚动额度或积分余额",
             nature: "CLI Alpha 接口",
             requiresOptIn: true
@@ -146,117 +231,43 @@ public enum NetworkDisclosures {
         NetworkEndpointDisclosure(
             provider: .tokenHarbor,
             endpoint: "GET https://tokenharbor.ai/api/cli/free-tier",
-            purpose: "查询 Token Harbor 免费额度余量",
+            purpose: "查询 Token Harbor 免费/套餐额度余量",
             nature: "官方 CLI 文档接口",
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
-            provider: .deepseek,
-            endpoint: "GET https://api.deepseek.com/user/balance",
-            purpose: "查询 DeepSeek 按量 API 余额",
-            nature: "官方公开 API",
-            requiresOptIn: true
-        ),
-        NetworkEndpointDisclosure(
             provider: .customCredits,
-            endpoint: "GET <用户配置网关>/v1/usage/by-model",
+            endpoint: "GET <用户配置网关>/v1/usage/by-model & /v1/usage/daily-credit",
             purpose: "读取用户自定义网关积分用量",
             nature: "用户自定义网关",
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .muse,
-            endpoint: "本机官方 muse usage --json",
+            endpoint: "本机官方 muse usage --json & ~/.local/share/muse/sessions",
             purpose: "读取 Muse 用量与额度",
-            nature: "官方 CLI（仅本机）",
+            nature: "官方 CLI / 仅本地",
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
-            provider: .claude,
-            endpoint: "本地 ~/.claude/projects/**/*.jsonl + 状态栏 hook",
-            purpose: "按消息 ID 去重统计本地用量与状态栏额度",
-            nature: "仅本地",
+            provider: .codex,
+            endpoint: "GET https://openrouter.ai/api/v1/models & https://open.er-api.com/v6/latest/USD",
+            purpose: "可选按日更新回退模型价格与实时汇率（失败时回退内置表）",
+            nature: "公开只读目录",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .codex,
+            endpoint: "GET status.openai.com / status.claude.com / status.deepseek.com / status.cloud.google.com",
+            purpose: "读取上游服务状态与故障公告（5 分钟缓存）",
+            nature: "公开状态页",
             requiresOptIn: false
         )
     ]
 }
 
 // MARK: - Concrete Adapters
-
-public struct AntigravityProviderAdapter: ProviderAdapter {
-    public let providerID: ProviderID = .antigravity
-    public let commandRunner: any CommandRunnerProtocol
-    public let store: PulseSQLiteStore
-    public let disclosedEndpoints: [NetworkEndpointDisclosure] = NetworkDisclosures.all.filter { $0.provider == .antigravity }
-
-    public init(commandRunner: any CommandRunnerProtocol, store: PulseSQLiteStore) {
-        self.commandRunner = commandRunner
-        self.store = store
-    }
-
-    public func fetchQuota(now: Date) async -> ProviderFetchResult {
-        let extraDirs = [
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
-            "/opt/homebrew/bin",
-            "/usr/local/bin"
-        ]
-        if let binary = commandRunner.findExecutable(named: "agy", extraDirectories: extraDirs) {
-            do {
-                let help = try await commandRunner.run(executable: binary, arguments: ["usage", "--help"], timeoutSeconds: 3)
-                let helpText = String(data: help.stdout + help.stderr, encoding: .utf8) ?? ""
-                if help.exitCode == 0 && helpText.localizedCaseInsensitiveContains("usage") {
-                    let result = try await commandRunner.run(executable: binary, arguments: ["usage", "--json"], timeoutSeconds: 12)
-                    if result.exitCode == 0 {
-                        let windows = AntigravityQuotaMapper.fromOfficialCLIJSON(result.stdout, capturedAt: now)
-                        if !windows.isEmpty {
-                            return ProviderFetchResult(
-                                provider: .antigravity,
-                                status: .normal,
-                                sourceLabel: "官方 agy CLI",
-                                windows: windows
-                            )
-                        }
-                    }
-                    return ProviderFetchResult(
-                        provider: .antigravity,
-                        status: .disconnected,
-                        sourceLabel: "官方 agy CLI",
-                        errorMessage: "agy usage 未返回有效配额（可能未登录或无可用窗口）"
-                    )
-                }
-            } catch {
-                return ProviderFetchResult(
-                    provider: .antigravity,
-                    status: .stale,
-                    sourceLabel: "官方 agy CLI",
-                    errorMessage: "agy 查询超时或执行失败：\(error.localizedDescription)"
-                )
-            }
-        }
-
-        // Fallback to any previously imported statusline / user-export snapshot stored in Pulse DB
-        if let cached = try? await store.fetchLatestQuotaSnapshots(for: .antigravity), !cached.isEmpty {
-            let newest = cached.map(\.capturedAt).max() ?? now
-            let isOld = now.timeIntervalSince(newest) > 30 * 60
-            return ProviderFetchResult(
-                provider: .antigravity,
-                status: isOld ? .stale : .normal,
-                sourceLabel: "状态栏快照 / 手动导入",
-                windows: cached,
-                errorMessage: isOld ? "未检测到官方 agy CLI，当前为历史快照" : nil,
-                diagnosticsDetail: "本机未安装官方 agy CLI，可通过 `Pulse --antigravity-statusline` 或手动导入 JSON 更新。"
-            )
-        }
-
-        return ProviderFetchResult(
-            provider: .antigravity,
-            status: .disconnected,
-            sourceLabel: "官方 agy CLI",
-            errorMessage: "未检测到官方 agy CLI（当前不探测未公开本机端口）",
-            diagnosticsDetail: "请安装官方 Antigravity CLI 并登录后刷新，或使用状态栏 hook / JSON 导入。"
-        )
-    }
-}
+// (`AntigravityProviderAdapter`, `CodexProviderAdapter`, `DeepSeekProviderAdapter`, and others live in dedicated files.)
 
 public struct APIKeyQuotaAdapter: ProviderAdapter {
     public let providerID: ProviderID

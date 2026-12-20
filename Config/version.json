@@ -1,6 +1,6 @@
 {
-  "marketingVersion": "1.1.0",
-  "buildNumber": 2,
+  "marketingVersion": "2.6.2",
+  "buildNumber": 18,
   "bundleIdentifier": "com.pulse.menubar",
   "githubRepo": "sherlockzang/Pulse",
   "feedURL": "https://raw.githubusercontent.com/sherlockzang/Pulse/main/appcast.xml",

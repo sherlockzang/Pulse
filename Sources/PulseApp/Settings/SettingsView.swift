@@ -1,16 +1,58 @@
+import AppKit
 import PulseCore
 import PulseMacServices
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case general
+    case menuBar
+    case sources
+    case pricing
+    case alerts
+    case updates
+    case about
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: "通用"
+        case .menuBar: "菜单栏"
+        case .sources: "数据源"
+        case .pricing: "模型价格"
+        case .alerts: "提醒"
+        case .updates: "软件更新"
+        case .about: "关于与致谢"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .general: "gearshape"
+        case .menuBar: "menubar.rectangle"
+        case .sources: "externaldrive.connected.to.line.below"
+        case .pricing: "dollarsign.circle"
+        case .alerts: "bell"
+        case .updates: "arrow.triangle.2.circlepath"
+        case .about: "info.circle"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class SettingsUIState {
+    var selectedSection: SettingsSection = .general
     var newModel = ""
+    var priceDate = Date()
     var newInput = ""
     var newOutput = ""
     var newCacheRead = ""
     var newSource = "用户自定义"
+    var pricingSearchQuery = ""
+    var isSyncingPricing = false
+    var isSyncingRates = false
     var apiKeyRows: [String: APIKeyRowState] = [:]
 
     func apiKeyRow(for account: String, saved: @autoclosure () -> Bool) -> APIKeyRowState {
@@ -28,23 +70,30 @@ struct SettingsView: View {
     @Bindable var ui: SettingsUIState
 
     var body: some View {
-        TabView {
-            generalTab
-                .tabItem { Label("通用", systemImage: "gearshape") }
-            menuBarTab
-                .tabItem { Label("菜单栏", systemImage: "menubar.rectangle") }
-            sourcesTab
-                .tabItem { Label("数据源", systemImage: "externaldrive.connected.to.line.below") }
-            pricingTab
-                .tabItem { Label("模型价格", systemImage: "dollarsign.circle") }
-            alertsTab
-                .tabItem { Label("提醒", systemImage: "bell") }
-            updatesTab
-                .tabItem { Label("软件更新", systemImage: "arrow.triangle.2.circlepath") }
-            aboutTab
-                .tabItem { Label("关于与致谢", systemImage: "info.circle") }
+        NavigationSplitView {
+            List(SettingsSection.allCases, selection: $ui.selectedSection) { section in
+                Label(section.title, systemImage: section.symbolName)
+                    .tag(section)
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 168, ideal: 184, max: 210)
+        } detail: {
+            Group {
+                switch ui.selectedSection {
+                case .general: generalTab
+                case .menuBar: menuBarTab
+                case .sources: sourcesTab
+                case .pricing: pricingTab
+                case .alerts: alertsTab
+                case .updates: updatesTab
+                case .about: aboutTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .navigationTitle(ui.selectedSection.title)
         }
-        .frame(width: 660, height: 520)
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 720, minHeight: 500)
     }
 
     // MARK: - 通用
@@ -56,33 +105,96 @@ struct SettingsView: View {
                     get: { appState.launchAtLoginEnabled },
                     set: { appState.setLaunchAtLogin($0) }
                 ))
+                if appState.launchAtLoginRequiresApproval {
+                    Text("请在系统设置 → 通用 → 登录项 中允许 Pulse 后台运行。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Picker("后台刷新间隔", selection: $appState.preferences.refreshIntervalSeconds) {
                     Text("1 分钟（推荐）").tag(60.0)
                     Text("2 分钟").tag(120.0)
                     Text("5 分钟").tag(300.0)
                     Text("15 分钟").tag(900.0)
+                    Text("30 分钟").tag(1800.0)
+                    Text("1 小时").tag(3600.0)
                 }
                 .onChange(of: appState.preferences.refreshIntervalSeconds) { _, _ in
                     appState.restartCadenceLoop()
                 }
                 Toggle("系统睡眠唤醒后立即刷新", isOn: $appState.preferences.wakeRefreshEnabled)
             }
-            Section("显示货币与语言") {
-                Picker("估值币种", selection: $appState.preferences.currency) {
-                    ForEach(CurrencyCode.allCases) { c in
-                        Text("\(c.rawValue) (\(c.symbol))").tag(c)
+            Section("外观与显示格式") {
+                Picker("外观模式", selection: $appState.preferences.appearanceMode) {
+                    ForEach(AppAppearanceMode.allCases) { m in
+                        Text(m.localizedLabel).tag(m)
                     }
                 }
-                LabeledContent("界面语言", value: "简体中文（跟随系统区域）")
+                .onChange(of: appState.preferences.appearanceMode) { _, _ in
+                    appState.applyAppearance()
+                }
+                Picker("Token 数字单位", selection: $appState.preferences.tokenUnitStyle) {
+                    ForEach(TokenUnitStyle.allCases) { s in
+                        Text(s.localizedLabel).tag(s)
+                    }
+                }
+                .onChange(of: appState.preferences.tokenUnitStyle) { _, _ in
+                    appState.triggerWidgetSnapshotRefresh()
+                }
+                HStack {
+                    Picker("估值币种", selection: $appState.preferences.currency) {
+                        ForEach(CurrencyCode.allCases) { c in
+                            Text("\(c.rawValue) (\(c.symbol))").tag(c)
+                        }
+                    }
+                    .onChange(of: appState.preferences.currency) { _, _ in
+                        appState.triggerWidgetSnapshotRefresh()
+                    }
+                    Button(ui.isSyncingRates ? "同步中…" : "同步汇率") {
+                        ui.isSyncingRates = true
+                        Task {
+                            await appState.syncExchangeRates()
+                            ui.isSyncingRates = false
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(ui.isSyncingRates)
+                }
+                if let cny = appState.exchangeRates[.CNY] {
+                    Text(String(format: "当前参考汇率：1 USD ≈ ¥%.3f", cny))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section("与其他应用共享") {
+                Toggle("导出只读 usage.json（不含密钥与对话内容）", isOn: Binding(
+                    get: { appState.preferences.sharingEnabled },
+                    set: { appState.setSharingEnabled($0) }
+                ))
+                if appState.preferences.sharingEnabled {
+                    HStack {
+                        Text(UsageSharingExporter.defaultURL().path)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([UsageSharingExporter.defaultURL()])
+                        }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
     }
 
-    // MARK: - 菜单栏
+    // MARK: - 菜单栏（图标 + 多指标勾选 + 顺序调整）
 
     private var menuBarTab: some View {
         Form {
+            Section("菜单栏实时预览") {
+                menuBarLivePreview
+            }
             Section("外观与数值") {
                 Picker("菜单栏样式", selection: $appState.preferences.displayStyle) {
                     ForEach(MenuBarDisplayStyle.allCases) { style in
@@ -94,42 +206,25 @@ struct SettingsView: View {
                         Text(mode.label).tag(mode)
                     }
                 }
+                .onChange(of: appState.preferences.valueMode) { _, _ in
+                    appState.triggerWidgetSnapshotRefresh()
+                }
                 Toggle("紧凑间距", isOn: $appState.preferences.compactMenuBar)
-                Picker("Antigravity 固定模型组", selection: $appState.preferences.antigravityPinnedPoolId) {
-                    Text("Gemini").tag("gemini")
-                    Text("Claude / 第三方池").tag("3p")
-                    Text("Gemini 4 Argon").tag("argon")
+            }
+            let indexedOrder = Array(appState.preferences.providerOrder.enumerated()).filter { $0.element != .doubao }
+            let detected = indexedOrder.filter { appState.hasValidData(for: $0.element) }
+            let others = indexedOrder.filter { !appState.hasValidData(for: $0.element) }
+            if !detected.isEmpty {
+                Section("已检测到数据的平台") {
+                    ForEach(detected, id: \.element.id) { idx, pid in
+                        providerRow(idx: idx, pid: pid)
+                    }
                 }
             }
-            Section("平台追踪与菜单栏常显") {
-                ForEach(appState.preferences.providerOrder) { pid in
-                    HStack {
-                        Label(pid.displayName, systemImage: pid.symbolName)
-                        Spacer()
-                        Toggle("追踪", isOn: Binding(
-                            get: { appState.preferences.trackedProviders.contains(pid) },
-                            set: { on in
-                                if on { appState.preferences.trackedProviders.insert(pid) }
-                                else { appState.preferences.trackedProviders.remove(pid) }
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .disabled(pid == .doubao)
-
-                        Toggle("常显", isOn: Binding(
-                            get: { appState.preferences.menuBarVisibleProviders.contains(pid) },
-                            set: { on in
-                                if on {
-                                    if !appState.preferences.menuBarVisibleProviders.contains(pid) {
-                                        appState.preferences.menuBarVisibleProviders.append(pid)
-                                    }
-                                } else {
-                                    appState.preferences.menuBarVisibleProviders.removeAll { $0 == pid }
-                                }
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .disabled(pid == .doubao)
+            if !others.isEmpty {
+                Section("其他支持的平台") {
+                    ForEach(others, id: \.element.id) { idx, pid in
+                        providerRow(idx: idx, pid: pid)
                     }
                 }
             }
@@ -137,38 +232,235 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    private var menuBarLivePreview: some View {
+        let visible = appState.preferences.providerOrder.filter {
+            appState.preferences.trackedProviders.contains($0) && appState.preferences.menuBarVisibleProviders.contains($0)
+        }
+        let targets = appState.preferences.displayStyle == .singlePrimary ? Array(visible.prefix(1)) : visible
+        return HStack(spacing: 8) {
+            Spacer()
+            HStack(spacing: appState.preferences.compactMenuBar ? 6 : 10) {
+                if appState.preferences.displayStyle == .iconOnly || targets.isEmpty {
+                    Image(systemName: "chart.bar.fill")
+                        .font(.system(size: 13, weight: .medium))
+                } else {
+                    ForEach(targets) { pid in
+                        HStack(spacing: 3) {
+                            ProviderIconView(provider: pid, size: 13.5)
+                            if let valueText = previewValueText(for: pid) {
+                                Text(valueText)
+                                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                            }
+                        }
+                    }
+                    if appState.preferences.displayStyle == .withTodayStats {
+                        Text(PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.quaternary.opacity(0.65), in: Capsule())
+            Spacer()
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func previewValueText(for pid: ProviderID) -> String? {
+        if let w = appState.primaryWindow(for: pid),
+           let pct = (appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
+            return "\(Int(pct.rounded()))%"
+        }
+        let selected = appState.preferences.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)
+        if selected.contains(.todayTokens),
+           let tok = appState.todaySummary.byProvider[pid]?.totalTokens,
+           tok > 0 {
+            return PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle)
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func providerRow(idx: Int, pid: ProviderID) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ProviderIconView(provider: pid, size: 16)
+                Text(pid.displayName)
+                    .font(.subheadline.weight(.medium))
+                if let st = appState.quotaStates[pid] {
+                    Text(st.health.status.localizedLabel)
+                        .font(.caption2)
+                        .foregroundStyle(st.health.status == .normal ? Color.green : Color.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                }
+                Spacer()
+                Button { appState.moveProvider(from: idx, direction: -1) } label: {
+                    Image(systemName: "arrow.up").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .disabled(idx == 0)
+                Button { appState.moveProvider(from: idx, direction: 1) } label: {
+                    Image(systemName: "arrow.down").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .disabled(idx == appState.preferences.providerOrder.count - 1)
+
+                Toggle("追踪", isOn: Binding(
+                    get: { appState.preferences.trackedProviders.contains(pid) },
+                    set: { appState.setProviderTracked(pid, enabled: $0) }
+                ))
+                .toggleStyle(.checkbox)
+
+                Toggle("常显", isOn: Binding(
+                    get: { appState.preferences.menuBarVisibleProviders.contains(pid) },
+                    set: { on in
+                        if on {
+                            if !appState.preferences.menuBarVisibleProviders.contains(pid) {
+                                appState.preferences.menuBarVisibleProviders.append(pid)
+                            }
+                        } else {
+                            appState.preferences.menuBarVisibleProviders.removeAll { $0 == pid }
+                        }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+            }
+
+            if appState.preferences.trackedProviders.contains(pid), let state = appState.quotaStates[pid] {
+                HStack {
+                    Text(state.health.sourceLabel).lineLimit(1)
+                    Spacer()
+                    Button("单独刷新") { Task { await appState.refreshProvider(pid) } }
+                        .disabled(appState.isRefreshing)
+                }
+                .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
+            }
+            // Per-provider multi-metric menu bar checkboxes
+            let metrics = MenuBarMetricID.selectableMetrics(for: pid)
+            if appState.preferences.menuBarVisibleProviders.contains(pid) && !metrics.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(metrics) { metric in
+                            let isOn = (appState.preferences.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)).contains(metric)
+                            Toggle(metric.localizedTitle, isOn: Binding(
+                                get: { isOn },
+                                set: { _ in appState.toggleMenuBarMetric(metric, for: pid) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.leading, 24)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
     // MARK: - 数据源
 
     private var sourcesTab: some View {
         Form {
+            Section("自动读取本机已登录会话（只读）") {
+                Toggle("自动复用 Codex / Antigravity / Claude 本机凭据", isOn: $appState.preferences.autoAuthEnabled)
+                    .onChange(of: appState.preferences.autoAuthEnabled) { _, _ in
+                        Task { await appState.refreshAll(force: true) }
+                    }
+                HStack {
+                    Text("已索引 \(appState.dbEventCount) 条事件 · \(appState.dbCursorCount) 个文件游标")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(appState.isRefreshing ? "扫描中…" : "立即重新扫描") {
+                        Task { await appState.refreshAll(force: true) }
+                    }
+                    .controlSize(.small)
+                    .disabled(appState.isRefreshing)
+                }
+                Text("开启后可读取已登录工具的凭据，向对应平台查询额度。关闭后仍可使用手动配置的凭据。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("Codex") {
-                LabeledContent("本地会话日志", value: "~/.codex/sessions（只读增量）")
-                Toggle("允许联网查询实时额度与重置次数（可选）", isOn: $appState.preferences.codexOnlineOptIn)
+                LabeledContent("本地会话日志", value: "~/.codex/sessions & archived_sessions（增量只读）")
+                Toggle("只读查询实时额度与重置卡", isOn: $appState.preferences.codexOnlineOptIn)
+                    .onChange(of: appState.preferences.codexOnlineOptIn) { _, _ in
+                        if appState.preferences.trackedProviders.contains(.codex) {
+                            Task { await appState.refreshProvider(.codex) }
+                        }
+                    }
+                Text("显示可用张数和到期时间。Pulse 不会兑换重置卡。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if appState.preferences.codexOnlineOptIn {
-                    APIKeyRow(label: "Access Token", account: "codex.oauth.accessToken", appState: appState, row: ui.apiKeyRow(for: "codex.oauth.accessToken", saved: appState.keychain.readSecret(account: "codex.oauth.accessToken") != nil))
+                    APIKeyRow(label: "Access Token（可选）", account: "codex.oauth.accessToken", appState: appState, row: ui.apiKeyRow(for: "codex.oauth.accessToken", saved: appState.keychain.readSecret(account: "codex.oauth.accessToken") != nil))
                     APIKeyRow(label: "Account ID（可选）", account: "codex.oauth.accountId", appState: appState, row: ui.apiKeyRow(for: "codex.oauth.accountId", saved: appState.keychain.readSecret(account: "codex.oauth.accountId") != nil))
                 }
-                Text("默认仅读取本地日志中的 rate_limits 快照（零外联）。开启后仅在您于钥匙串存入授权凭据时查询 chatgpt.com/backend-api/wham/usage。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-            Section("Antigravity（仅使用官方接口）") {
-                LabeledContent("状态", value: appState.quotaStates[.antigravity]?.health.status.localizedLabel ?? "未连接")
-                Button("导入 Antigravity 配额 JSON…") {
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [.json]
-                    if panel.runModal() == .OK, let url = panel.url {
-                        Task { _ = await appState.importAntigravityQuotaJSON(from: url) }
+            Section("Antigravity & DeepSeek (dsh)") {
+                HStack {
+                    LabeledContent("Antigravity 额度", value: appState.quotaStates[.antigravity]?.health.sourceLabel ?? "未连接")
+                    Button("同步额度") { Task { await appState.refreshProvider(.antigravity) } }
+                        .disabled(appState.isRefreshing || appState.refreshingProviders.contains(.antigravity) ||
+                                  !appState.preferences.trackedProviders.contains(.antigravity))
+                }
+                if let state = appState.quotaStates[.antigravity], !state.windows.isEmpty {
+                    ForEach(["gemini", "argon", "3p"], id: \.self) { pool in
+                        let windows = state.windows.filter { $0.poolId == pool }
+                        if let first = windows.first {
+                            LabeledContent(first.displayPoolName) {
+                                ForEach(["session", "weekly"], id: \.self) { key in
+                                    if let item = windows.first(where: { $0.windowId == key }),
+                                       let value = item.remainingPercent {
+                                        let stale = state.hasRefreshIssue || (item.resetsAt.map { $0 <= Date() } ?? false)
+                                        let amount = stale ? "待刷新" : "余 \(quotaPercentage(value))"
+                                        Text("\(key == "session" ? "5 小时" : "周") \(amount)")
+                                            .monospacedDigit().help("重置 " + PulseDateHelpers.formatLocalClock(item.resetsAt))
+                                    }
+                                }
+                            }.font(.caption)
+                        }
+                    }
+                } else {
+                    Text(appState.preferences.autoAuthEnabled
+                         ? "请确认已登录 Antigravity，并安装支持 usage 的官方 agy。也可导入额度文件。"
+                         : "自动复用本机登录已关闭。可打开上方开关，或导入额度文件。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Link("官方额度命令说明", destination: URL(string: "https://antigravity.google/docs/cli/commands/usage/")!)
+                }
+                Text("5 小时和周额度来自官方 agy usage 或已授权的额度源。各模型组独立计算，本地 Token 记录仅用于用量统计。")
+                    .font(.caption).foregroundStyle(.secondary)
+                LabeledContent("DeepSeek (dsh) 状态", value: appState.quotaStates[.deepseek]?.health.sourceLabel ?? "未连接")
+                HStack {
+                    Button("导入额度 JSON…") { chooseQuotaFile(watch: false) }
+                    Button("持续读取文件…") { chooseQuotaFile(watch: true) }
+                    if !appState.preferences.watchedQuotaPath.isEmpty {
+                        Button("停止读取") {
+                            appState.preferences.watchedQuotaPath = ""
+                            appState.quotaFileStatus = "已停止同步，历史快照仍保留"
+                        }
                     }
                 }
-                Text("Pulse 不探测未公开的本机端口。安装官方 agy CLI 后可自动调用 `agy usage --json`，也可通过 `Pulse --antigravity-statusline` 接收状态栏快照。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !appState.preferences.watchedQuotaPath.isEmpty {
+                    Text(appState.preferences.watchedQuotaPath).lineLimit(1).truncationMode(.middle).font(.caption.monospaced())
+                }
+                if let msg = appState.quotaFileStatus { Text(msg).font(.caption) }
+                Text("支持 Antigravity 用量或状态栏 JSON。持续读取会在刷新时检查选中的文件，快照按文件的修改时间计算。仅有本地日志时只统计用量。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("自定义积分网关") {
+                TextField("网关名称", text: $appState.preferences.customGatewayName)
+                TextField("网关 Base URL（如 https://gateway.example.com）", text: $appState.preferences.customGatewayURL)
+                TextField("每日限额（可选）", text: $appState.preferences.customGatewayDailyLimit)
+                APIKeyRow(label: "网关 API Key", account: "customCredits.apiKey", appState: appState, row: ui.apiKeyRow(for: "customCredits.apiKey", saved: appState.keychain.readSecret(account: "customCredits.apiKey") != nil))
             }
             Section("API Key（存入 macOS 钥匙串）") {
+                APIKeyRow(label: "DeepSeek 官方余额", account: "deepseek.apiKey", appState: appState, row: ui.apiKeyRow(for: "deepseek.apiKey", saved: appState.keychain.readSecret(account: "deepseek.apiKey") != nil))
                 APIKeyRow(label: "Command Code", account: "commandCode.apiKey", appState: appState, row: ui.apiKeyRow(for: "commandCode.apiKey", saved: appState.keychain.readSecret(account: "commandCode.apiKey") != nil))
                 APIKeyRow(label: "Token Harbor", account: "tokenHarbor.apiKey", appState: appState, row: ui.apiKeyRow(for: "tokenHarbor.apiKey", saved: appState.keychain.readSecret(account: "tokenHarbor.apiKey") != nil))
-                APIKeyRow(label: "DeepSeek 官方余额", account: "deepseek.apiKey", appState: appState, row: ui.apiKeyRow(for: "deepseek.apiKey", saved: appState.keychain.readSecret(account: "deepseek.apiKey") != nil))
             }
         }
         .formStyle(.grouped)
@@ -176,64 +468,130 @@ struct SettingsView: View {
 
     // MARK: - 模型价格
 
+    private func chooseQuotaFile(watch: Bool) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            if await appState.importAntigravityQuotaJSON(from: url), watch {
+                appState.preferences.watchedQuotaPath = url.path
+            }
+        }
+    }
+
+    private var validPrice: Bool {
+        guard !ui.newModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return [ui.newInput, ui.newOutput, ui.newCacheRead].allSatisfy {
+            guard let number = Double($0) else { return false }
+            return number.isFinite && number >= 0
+        }
+    }
+
     private var pricingTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            GroupBox("添加或覆盖自定义模型价格（USD / 百万 Token）") {
+        let unpricedSet = Set(appState.activeReport.cost.unpricedModels + appState.todaySummary.unpricedModels)
+        let unpricedList = unpricedSet.sorted()
+        let q = ui.pricingSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rules = appState.pricingEngine.allDisplayRules().filter { r in
+            guard !q.isEmpty else { return true }
+            return r.model.lowercased().contains(q) || r.source.lowercased().contains(q)
+        }
+
+        return Form {
+            Section("添加或覆盖自定义模型价格（USD / 百万 Token）") {
                 HStack(spacing: 8) {
-                    TextField("模型名（如 codex-auto-review）", text: $ui.newModel)
+                    TextField("模型名", text: $ui.newModel)
                     TextField("输入", text: $ui.newInput).frame(width: 60)
                     TextField("输出", text: $ui.newOutput).frame(width: 60)
                     TextField("缓存读", text: $ui.newCacheRead).frame(width: 60)
-                    TextField("来源备注", text: $ui.newSource).frame(width: 110)
+                    TextField("来源备注", text: $ui.newSource).frame(width: 100)
                     Button("保存") {
-                        guard !ui.newModel.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                        guard validPrice else { return }
                         let rule = CustomPricingRecord(
                             modelPattern: ui.newModel.trimmingCharacters(in: .whitespaces),
                             inputPerMTok: Double(ui.newInput) ?? 0,
                             outputPerMTok: Double(ui.newOutput) ?? 0,
                             cacheReadPerMTok: Double(ui.newCacheRead) ?? 0,
-                            effectiveDate: PulseDateHelpers.localDayString(from: Date()),
+                            effectiveDate: PulseDateHelpers.localDayString(from: ui.priceDate),
                             sourceNote: ui.newSource
                         )
                         Task { await appState.saveCustomPricing(rule) }
                         ui.newModel = ""; ui.newInput = ""; ui.newOutput = ""; ui.newCacheRead = ""
-                    }
+                    }.disabled(!validPrice)
                 }
-                .padding(6)
-            }
+                DatePicker("价格生效日期", selection: $ui.priceDate, in: ...Date(), displayedComponents: .date)
+                Text("补历史价格时，请选首次使用之前的日期。三项单价都需填写，免费项目请填 0。")
+                    .font(.caption).foregroundStyle(.secondary)
 
-            List(appState.pricingEngine.allDisplayRules()) { r in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(r.model).font(.body.monospaced())
-                            if r.isCustom {
-                                Text("自定义").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1).background(.tint.opacity(0.2), in: Capsule())
+                if !unpricedList.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("检测到未定价模型（点击填入上方输入框）：")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(unpricedList, id: \.self) { m in
+                                    Button(m) {
+                                        ui.newModel = m
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
                             }
                         }
-                        Text("\(r.effectiveDate) · \(r.source)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
-                    Spacer()
-                    Text(String(format: "$%.2f / $%.2f / $%.3f", r.inputPerMTok, r.outputPerMTok, r.cacheReadPerMTok))
-                        .font(.caption.monospacedDigit())
-                    if r.isCustom, let cid = r.customRuleId {
-                        Button {
-                            Task { await appState.deleteCustomPricing(id: cid) }
-                        } label: {
-                            Image(systemName: "trash")
+                }
+            }
+
+            Section {
+                ForEach(rules) { r in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(r.model).font(.body.monospaced())
+                                if r.isCustom {
+                                    Text("自定义").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1).background(.tint.opacity(0.2), in: Capsule())
+                                }
+                            }
+                            Text("\(r.effectiveDate) · \(r.source)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help("删除此自定义价格规则")
-                        .accessibilityLabel("删除自定义价格规则 \(r.model)")
+                        Spacer()
+                        Text(String(format: "$%.2f / $%.2f / $%.3f", r.inputPerMTok, r.outputPerMTok, r.cacheReadPerMTok))
+                            .font(.caption.monospacedDigit())
+                        if r.isCustom, let cid = r.customRuleId {
+                            Button {
+                                Task { await appState.deleteCustomPricing(id: cid) }
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                        }
                     }
+                }
+            } header: {
+                HStack(spacing: 10) {
+                    Text("当前生效价格表（\(rules.count)）")
+                    Spacer()
+                    TextField("搜索模型或来源…", text: $ui.pricingSearchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 180)
+                    Button(ui.isSyncingPricing ? "同步中…" : "同步 OpenRouter") {
+                        ui.isSyncingPricing = true
+                        Task {
+                            await appState.syncOpenRouterPricing()
+                            ui.isSyncingPricing = false
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(ui.isSyncingPricing)
                 }
             }
         }
-        .padding(16)
+        .formStyle(.grouped)
     }
 
     // MARK: - 提醒（默认关闭）
@@ -251,6 +609,8 @@ struct SettingsView: View {
                 Toggle("剩余低于 20% 时提醒", isOn: $appState.preferences.alertsConfig.low20Enabled)
                     .disabled(!appState.preferences.alertsConfig.enabled)
                 Toggle("剩余低于 5% 时提醒", isOn: $appState.preferences.alertsConfig.low5Enabled)
+                    .disabled(!appState.preferences.alertsConfig.enabled)
+                Toggle("按当前速率预计重置前耗尽时提醒", isOn: $appState.preferences.alertsConfig.predictiveBurnRateEnabled)
                     .disabled(!appState.preferences.alertsConfig.enabled)
                 Toggle("额度恢复后提醒（需重新读取确认）", isOn: $appState.preferences.alertsConfig.resetRecoveryEnabled)
                     .disabled(!appState.preferences.alertsConfig.enabled)
@@ -274,8 +634,7 @@ struct SettingsView: View {
                     if let last = appState.updater.lastUpdateCheckDate {
                         Text(last, style: .relative)
                     } else {
-                        Text("尚未检查")
-                            .foregroundStyle(.secondary)
+                        Text("尚未检查").foregroundStyle(.secondary)
                     }
                 }
                 if let newVer = appState.updater.availableVersion {
@@ -284,11 +643,6 @@ struct SettingsView: View {
                             .fontWeight(.semibold)
                             .foregroundStyle(Color.accentColor)
                     }
-                }
-                if let err = appState.updater.lastErrorMessage {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
                 }
                 HStack(spacing: 12) {
                     Button(appState.updater.isChecking ? "正在检查…" : "立即检查更新…") {
@@ -302,7 +656,6 @@ struct SettingsView: View {
                     .disabled(!appState.updater.isAvailableInCurrentBundle)
                 }
             }
-
             Section("更新策略与通道") {
                 Toggle("启动时自动检查更新", isOn: $appState.updater.checkOnLaunch)
                 Toggle("定期自动检查更新", isOn: $appState.updater.automaticallyChecksForUpdates)
@@ -319,19 +672,12 @@ struct SettingsView: View {
                         Text(ch.displayName).tag(ch)
                     }
                 }
-                Text(appState.updater.channel.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-
             Section("更新源（HTTPS + EdDSA）") {
                 Text(appState.updater.feedURLString)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
-                Text("通过 Sparkle 2 验证 EdDSA 签名与安装包完整性，更新前自动保留全部用户设置、历史数据库、自定义模型与价格配置。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -342,19 +688,21 @@ struct SettingsView: View {
     private var aboutTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Image(systemName: "waveform.path.ecg.rectangle")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.tint)
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 14) {
+                    if let icon = NSApp.applicationIconImage {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 56, height: 56)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("Pulse")
                             .font(.title2.weight(.semibold))
-                        Text("原生 macOS AI 额度与 Token 追踪工具 · v1.0.0")
+                        Text("原生 macOS AI 额度与 Token 追踪工具 · v\(appState.updater.currentVersion) (Build \(appState.updater.currentBuild))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text("Mac First, Native Always. 基于 Swift 6、SwiftUI、AppKit 与 Swift Charts 构建，零 Node.js、零 WebView、零外部运行时依赖。")
+                Text("Mac First, Native Always. 基于 Swift 6、SwiftUI、AppKit 与 Swift Charts 构建，支持 macOS 26/27 Liquid Glass，零 Node.js、零 WebView。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
@@ -362,42 +710,19 @@ struct SettingsView: View {
                 Text("开源致谢").font(.headline)
 
                 Text("""
-                Pulse 在研发过程中参考并改编了以下 MIT 开源项目的设计与算法，特此致谢并保留其版权与许可声明：
+                Pulse 在研发过程中参考并复用了以下 MIT 开源项目的设计、算法与单色矢量图标，特此致谢并保留其版权与许可声明：
 
                 • AI Token Meter (codex-token-meter) — Copyright (c) 2026 prefect12 (MIT License)
                 • AI Usage (ai-usage-menubar) — Copyright (c) 2026 Burak Gon (MIT License)
+                  - 包含单色矢量平台图标、菜单栏合成渲染与耗尽速率预测算法
                   - 上游参考 OpenUsage — Copyright (c) 2026 Robin Ebers (MIT License)
                   - 上游参考 CodexBar — Copyright (c) 2026 Peter Steinberger (MIT License)
                 • TokenTracker — Copyright (c) 2026 xiufengsun (MIT License)
+                  - 包含官方品牌矢量图标（deepseek、gemini、opencode、muse、commandcode）
+                  - 参考 DeepSeek Harness (dsh) 会话格式、多源解析与洞察设计
                 • Sparkle 2 — Copyright (c) 2006–2026 Andy Matuschak and Sparkle Project contributors (MIT License)
 
-                注：Pulse 未使用任何 Commons Clause 组件、Apache-2.0 动画帧、第三方商标图标、私有数据库或原有应用二进制代码。
-
-                MIT License
-
-                Copyright (c) 2026 prefect12 (AI Token Meter / codex-token-meter)
-                Copyright (c) 2026 Burak Gon (AI Usage / ai-usage-menubar)
-                Copyright (c) 2026 Robin Ebers (OpenUsage)
-                Copyright (c) 2026 Peter Steinberger (CodexBar)
-                Copyright (c) 2026 xiufengsun (TokenTracker)
-
-                Permission is hereby granted, free of charge, to any person obtaining a copy
-                of this software and associated documentation files (the "Software"), to deal
-                in the Software without restriction, including without limitation the rights
-                to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-                copies of the Software, and to permit persons to whom the Software is
-                furnished to do so, subject to the following conditions:
-
-                The above copyright notice and this permission notice shall be included in all
-                copies or substantial portions of the Software.
-
-                THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-                IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-                FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-                AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-                LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-                OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-                SOFTWARE.
+                注：Pulse 未使用任何 Commons Clause 组件、Apache-2.0 动画帧、未公开本机端口探测或硬编码 OAuth 客户端密钥。
                 """)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -424,8 +749,8 @@ private struct APIKeyRow: View {
 
     var body: some View {
         HStack {
-            Text(label).frame(width: 140, alignment: .leading)
-            SecureField("粘贴 API Key", text: $row.input)
+            Text(label).frame(width: 150, alignment: .leading)
+            SecureField("粘贴 API Key / Token", text: $row.input)
             Button("保存") {
                 if appState.keychain.writeSecret(row.input.trimmingCharacters(in: .whitespacesAndNewlines), account: account) {
                     row.input = ""

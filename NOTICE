@@ -11,16 +11,21 @@ open-source projects. Their copyright notices are preserved below:
 - AI Usage (ai-usage-menubar)
   Copyright (c) 2026 Burak Gon — MIT License
   https://github.com/burakgon/ai-usage-menubar
+  - Includes monochrome vector provider icons (`Resources/ProviderIcons/`), menu bar
+    status-image compositing layout, and quota burn-rate forecast algorithm.
   - Upstream OpenUsage — Copyright (c) 2026 Robin Ebers (MIT License)
   - Upstream CodexBar — Copyright (c) 2026 Peter Steinberger (MIT License)
 
 - TokenTracker
   Copyright (c) 2026 xiufengsun — MIT License
   https://github.com/xiufengsun/TokenTracker
+  - Includes official monochrome brand logo vectors (`deepseek`, `gemini`, `opencode`,
+    `muse`, `commandcode`) normalized from `dashboard/public/brand-logos/`, and design
+    reference for DeepSeek Harness (`dsh`) session format and insights.
 
 - Sparkle 2
   Copyright (c) 2006–2026 Andy Matuschak and Sparkle Project contributors — MIT License
   https://github.com/sparkle-project/Sparkle
 
 Note: Pulse does not include any Commons Clause components, Apache-2.0 animation
-frames, third-party brand icons, private databases, or binaries from other apps.
+frames, private databases, hardcoded OAuth client secrets, or binaries from other apps.

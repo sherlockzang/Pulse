@@ -70,6 +70,8 @@ public struct URLSessionHTTPClient: HTTPClientProtocol {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.timeoutIntervalForRequest = request.timeoutSeconds
         config.timeoutIntervalForResource = request.timeoutSeconds + 5
         let session = URLSession(configuration: config)
@@ -77,6 +79,7 @@ public struct URLSessionHTTPClient: HTTPClientProtocol {
 
         var req = URLRequest(url: request.url)
         req.httpMethod = request.method
+        req.httpBody = request.body
         for (k, v) in request.headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
@@ -92,21 +95,131 @@ public struct URLSessionHTTPClient: HTTPClientProtocol {
     }
 }
 
-// MARK: - Bounded Subprocess Runner (agy, muse, zstd)
+// MARK: - Login Shell Environment Capture
+
+public final class LoginShellEnvironment: @unchecked Sendable {
+    public static let shared = LoginShellEnvironment()
+
+    private let lock = NSLock()
+    private var captured: [String: String]?
+
+    private static let trackedKeys: Set<String> = [
+        "PATH", "CODEX_HOME", "DSH_HOME", "TOKENTRACKER_DSH_HOME",
+        "CLAUDE_CONFIG_DIR", "DEEPSEEK_API_KEY", "COMMAND_CODE_API_KEY",
+        "TOKENHARBOR_API_KEY", "ZAI_API_KEY", "XDG_CONFIG_HOME", "XDG_DATA_HOME"
+    ]
+
+    public func prewarm() {
+        _ = allValues()
+    }
+
+    public func value(for key: String) -> String? {
+        if let v = allValues()[key], !v.isEmpty {
+            return v
+        }
+        let env = ProcessInfo.processInfo.environment[key]
+        return env?.isEmpty == false ? env : nil
+    }
+
+    public func allValues() -> [String: String] {
+        lock.lock()
+        if let captured {
+            lock.unlock()
+            return captured
+        }
+        lock.unlock()
+
+        let result = Self.captureFromLoginShell()
+        lock.lock()
+        captured = result
+        lock.unlock()
+        return result
+    }
+
+    private static func captureFromLoginShell() -> [String: String] {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let begin = "__PULSE_ENV_BEGIN__"
+        let end = "__PULSE_ENV_END__"
+        let script = "printf '%s' '\(begin)'; env -0; printf '%s' '\(end)'"
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell)
+        process.arguments = ["-ilc", script]
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+
+        let timer = DispatchWorkItem {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3.0, execute: timer)
+
+        guard (try? process.run()) != nil else {
+            timer.cancel()
+            return [:]
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        timer.cancel()
+
+        guard let bRange = data.range(of: Data(begin.utf8)),
+              let eRange = data.range(of: Data(end.utf8), in: bRange.upperBound..<data.endIndex) else {
+            return [:]
+        }
+        let slice = data[bRange.upperBound..<eRange.lowerBound]
+        var dict: [String: String] = [:]
+        for entry in slice.split(separator: 0) {
+            guard let text = String(bytes: entry, encoding: .utf8),
+                  let eq = text.firstIndex(of: "=") else { continue }
+            let k = String(text[..<eq])
+            if trackedKeys.contains(k) {
+                dict[k] = String(text[text.index(after: eq)...])
+            }
+        }
+        return dict
+    }
+}
+
+// MARK: - Bounded Subprocess Runner (deadlock-free stdout/stderr + process-tree timeout kill)
 
 public struct SystemCommandRunner: CommandRunnerProtocol {
     public init() {}
 
+    public func environmentValue(_ key: String) -> String? {
+        LoginShellEnvironment.shared.value(for: key)
+    }
+
     public func findExecutable(named name: String, extraDirectories: [String] = []) -> String? {
         let fm = FileManager.default
-        let envPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        for dir in extraDirectories + envPaths {
+        let shellPath = LoginShellEnvironment.shared.value(for: "PATH") ?? ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let envPaths = shellPath.split(separator: ":").map(String.init)
+        let home = fm.homeDirectoryForCurrentUser.path
+        let common = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        for dir in extraDirectories + envPaths + common {
             let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
             if fm.isExecutableFile(atPath: candidate) {
                 return candidate
             }
         }
         return nil
+    }
+
+    public func readExternalKeychainPassword(service: String, account: String) async -> String? {
+        do {
+            let result = try await run(
+                executable: "/usr/bin/security",
+                arguments: ["find-generic-password", "-s", service, "-a", account, "-w"],
+                timeoutSeconds: 8
+            )
+            // 44 = errSecItemNotFound
+            guard result.exitCode == 0 else { return nil }
+            let raw = String(data: result.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw?.isEmpty == false ? raw : nil
+        } catch {
+            return nil
+        }
     }
 
     public func run(executable: String, arguments: [String], timeoutSeconds: TimeInterval) async throws -> CommandResult {
@@ -116,6 +229,16 @@ public struct SystemCommandRunner: CommandRunnerProtocol {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
+                process.standardInput = FileHandle.nullDevice
+                if arguments == ["usage", "--json"] && URL(fileURLWithPath: executable).lastPathComponent == "agy" {
+                    // Read-only CLI in a neutral directory. Never show a browser on a timer.
+                    process.currentDirectoryURL = URL(fileURLWithPath: executable).deletingLastPathComponent()
+                    var environment = ProcessInfo.processInfo.environment
+                    environment["BROWSER"] = "/usr/bin/false"
+                    environment["NO_COLOR"] = "1"
+                    process.environment = environment
+                    process.qualityOfService = .utility
+                }
                 let outPipe = Pipe()
                 let errPipe = Pipe()
                 process.standardOutput = outPipe
@@ -123,34 +246,78 @@ public struct SystemCommandRunner: CommandRunnerProtocol {
 
                 final class State: @unchecked Sendable {
                     var completed = false
+                    var outData = Data()
+                    var errData = Data()
                     let lock = NSLock()
                 }
                 let state = State()
                 let timeoutItem = DispatchWorkItem {
                     state.lock.lock()
-                    defer { state.lock.unlock() }
-                    if !state.completed && process.isRunning {
-                        process.terminate()
+                    let shouldKill = !state.completed && process.isRunning
+                    state.lock.unlock()
+                    if shouldKill {
+                        Self.killProcessTree(pid: process.processIdentifier)
                     }
                 }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
 
                 do {
                     try process.run()
-                    let stdout = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let stderr = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    // Drain stdout and stderr concurrently to eliminate pipe-buffer deadlocks.
+                    let group = DispatchGroup()
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        let d = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        state.lock.lock(); state.outData = d; state.lock.unlock()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        let d = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        state.lock.lock(); state.errData = d; state.lock.unlock()
+                        group.leave()
+                    }
+                    group.wait()
                     process.waitUntilExit()
                     timeoutItem.cancel()
                     state.lock.lock()
                     state.completed = true
+                    let out = state.outData
+                    let err = state.errData
                     state.lock.unlock()
-                    continuation.resume(returning: CommandResult(exitCode: process.terminationStatus, stdout: stdout, stderr: stderr))
+                    continuation.resume(returning: CommandResult(exitCode: process.terminationStatus, stdout: out, stderr: err))
                 } catch {
                     timeoutItem.cancel()
                     continuation.resume(throwing: error)
                 }
             }
         }
+    }
+
+    private static func killProcessTree(pid: Int32) {
+        guard pid > 1 else { return }
+        let children = childPIDs(of: pid)
+        for child in children {
+            killProcessTree(pid: child)
+        }
+        Darwin.kill(pid, SIGTERM)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+            Darwin.kill(pid, SIGKILL)
+        }
+    }
+
+    private static func childPIDs(of pid: Int32) -> [Int32] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-P", "\(pid)"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
     }
 }
 
@@ -337,8 +504,16 @@ public final class SystemLifecycleMonitor: @unchecked Sendable {
 // MARK: - Launch at Login (SMAppService.mainApp)
 
 public enum LaunchAtLoginService {
+    public static var status: SMAppService.Status {
+        SMAppService.mainApp.status
+    }
+
     public static var isEnabled: Bool {
         SMAppService.mainApp.status == .enabled
+    }
+
+    public static var requiresApproval: Bool {
+        SMAppService.mainApp.status == .requiresApproval
     }
 
     public static func setEnabled(_ enabled: Bool) throws {

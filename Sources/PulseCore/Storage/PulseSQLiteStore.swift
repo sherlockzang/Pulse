@@ -29,6 +29,18 @@ public struct ResetBaselineRecord: Equatable, Sendable {
 }
 
 public actor PulseSQLiteStore {
+    private var usageRevision: UInt64 = 0
+
+    /// Track both local writes and commits by another connection, even when row counts stay equal.
+    public func usageCacheKey() -> String? {
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA data_version", -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return "\(usageRevision):\(sqlite3_column_int64(stmt, 0))"
+    }
+
     private var db: OpaquePointer?
     public nonisolated let databaseURL: URL
 
@@ -67,7 +79,7 @@ public actor PulseSQLiteStore {
         }
     }
 
-    public static let targetSchemaVersion = 2
+    public static let targetSchemaVersion = 4
 
     private static func openHandle(at url: URL) throws -> OpaquePointer {
         var handle: OpaquePointer?
@@ -160,6 +172,35 @@ public actor PulseSQLiteStore {
                     sqlite3_free(errMsg)
                     throw PulseStorageError.executionFailed(msg)
                 }
+            }
+            if oldVersion < 3 {
+                let alterStatements = [
+                    "ALTER TABLE usage_events ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;",
+                    "ALTER TABLE usage_events ADD COLUMN reasoning_effort TEXT;",
+                    "ALTER TABLE usage_events ADD COLUMN service_tier TEXT;",
+                    "ALTER TABLE usage_events ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 0;",
+                    "ALTER TABLE usage_events ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0;",
+                    "ALTER TABLE usage_events ADD COLUMN ttft_ms INTEGER;",
+                    "ALTER TABLE usage_events ADD COLUMN generation_ms INTEGER;",
+                    "ALTER TABLE quota_snapshots ADD COLUMN starts_at_epoch REAL;",
+                    "ALTER TABLE quota_snapshots ADD COLUMN billing_kind TEXT;",
+                    "ALTER TABLE quota_snapshots ADD COLUMN billing_used REAL;",
+                    "ALTER TABLE quota_snapshots ADD COLUMN billing_limit REAL;",
+                    "ALTER TABLE quota_snapshots ADD COLUMN billing_currency TEXT;",
+                    "ALTER TABLE quota_snapshots ADD COLUMN reset_expirations_json TEXT;"
+                ]
+                for sql in alterStatements {
+                    // Ignore duplicate-column errors so re-running migration is idempotent.
+                    sqlite3_exec(db, sql, nil, nil, nil)
+                }
+                sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS dsh_message_owners (message_key TEXT PRIMARY KEY, owner_session_id TEXT NOT NULL);", nil, nil, nil)
+            }
+            if oldVersion < 4 {
+                // Rebuild Codex usage_events & cursors cleanly after fixing subagent session_id isolation
+                // and mixed pre-TUR -> TUR session preservation. Antigravity, DeepSeek, quotas, accounts,
+                // subscriptions, and custom pricing rules are completely untouched.
+                sqlite3_exec(db, "DELETE FROM usage_events WHERE provider_id = 'codex';", nil, nil, nil)
+                sqlite3_exec(db, "DELETE FROM file_cursors WHERE provider_id = 'codex';", nil, nil, nil)
             }
             try Self.applySchema(db: db, stripPragmas: true)
             Self.writeSchemaVersion(db: db, version: Self.targetSchemaVersion)
@@ -278,16 +319,16 @@ public actor PulseSQLiteStore {
     }
 
     private static func schemaSQL() -> String {
-        let candidates: [URL] = [
+        var candidates: [URL] = [
             Bundle.main.url(forResource: "schema", withExtension: "sql"),
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Contracts/schema.sql"),
-            URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("Contracts/schema.sql")
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Contracts/schema.sql")
         ].compactMap { $0 }
+        #if DEBUG
+        candidates.append(URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Contracts/schema.sql"))
+        #endif
 
         for url in candidates {
             if let text = try? String(contentsOf: url, encoding: .utf8) {
@@ -360,6 +401,7 @@ public actor PulseSQLiteStore {
 
     public func upsertUsageEvents(_ events: [UsageEvent], supersedeLegacyTCForSessions sessions: Set<String> = []) throws {
         guard let db, (!events.isEmpty || !sessions.isEmpty) else { return }
+        usageRevision &+= 1
         try inTransaction {
             if !sessions.isEmpty {
                 let delSQL = "DELETE FROM usage_events WHERE session_id = ? AND source_kind = 'codex_token_count';"
@@ -381,8 +423,10 @@ public actor PulseSQLiteStore {
                 project_path, model_id, timestamp_epoch, local_day, local_hour,
                 input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
                 reasoning_output_tokens, total_tokens, reasoning_included_in_output,
-                actual_cost_usd, is_api_billed
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                actual_cost_usd, is_api_billed,
+                cache_write_1h_tokens, reasoning_effort, service_tier,
+                compaction_count, turn_count, ttft_ms, generation_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -416,6 +460,13 @@ public actor PulseSQLiteStore {
                     sqlite3_bind_null(stmt, 19)
                 }
                 sqlite3_bind_int(stmt, 20, ev.isAPIBilled ? 1 : 0)
+                sqlite3_bind_int64(stmt, 21, ev.cacheWrite1hTokens)
+                bindOptionalText(stmt, 22, ev.reasoningEffort)
+                bindOptionalText(stmt, 23, ev.serviceTier)
+                sqlite3_bind_int(stmt, 24, Int32(ev.compactionCount))
+                sqlite3_bind_int(stmt, 25, Int32(ev.turnCount))
+                bindOptionalInt(stmt, 26, ev.ttftMs)
+                bindOptionalInt(stmt, 27, ev.generationMs)
                 if sqlite3_step(stmt) != SQLITE_DONE {
                     throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
                 }
@@ -460,6 +511,7 @@ public actor PulseSQLiteStore {
     }
 
     public func deleteEvents(forSession sessionId: String, provider: ProviderID) throws {
+        usageRevision &+= 1
         guard let db else { return }
         let sql = "DELETE FROM usage_events WHERE session_id = ? AND provider_id = ?;"
         var stmt: OpaquePointer?
@@ -491,7 +543,9 @@ public actor PulseSQLiteStore {
                project_path, model_id, timestamp_epoch, local_day, local_hour,
                input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
                reasoning_output_tokens, total_tokens, reasoning_included_in_output,
-               actual_cost_usd, is_api_billed
+               actual_cost_usd, is_api_billed,
+               cache_write_1h_tokens, reasoning_effort, service_tier,
+               compaction_count, turn_count, ttft_ms, generation_ms
         FROM usage_events
         WHERE timestamp_epoch >= ? AND timestamp_epoch < ?
         ORDER BY timestamp_epoch ASC;
@@ -539,13 +593,243 @@ public actor PulseSQLiteStore {
                         totalTokens: sqlite3_column_int64(stmt, 16),
                         reasoningIncludedInOutput: sqlite3_column_int(stmt, 17) != 0,
                         actualCostUSD: actual,
-                        isAPIBilled: sqlite3_column_int(stmt, 19) != 0
+                        isAPIBilled: sqlite3_column_int(stmt, 19) != 0,
+                        cacheWrite1hTokens: sqlite3_column_int64(stmt, 20),
+                        reasoningEffort: colText(stmt, 21),
+                        serviceTier: colText(stmt, 22),
+                        compactionCount: Int(sqlite3_column_int(stmt, 23)),
+                        turnCount: Int(sqlite3_column_int(stmt, 24)),
+                        ttftMs: colOptionalInt(stmt, 25),
+                        generationMs: colOptionalInt(stmt, 26)
                     )
                     body(ev)
                 }
             }
         }
         _ = rowCounter
+    }
+
+    // MARK: - Fast SQL Aggregations (Heatmap & Cross-Fork DSH Owners)
+
+    /// Fast constant-RAM SQL `GROUP BY local_day, provider_id` for the 53-week contribution heatmap.
+    public func fetchDailyTotals(since startDate: Date, calendar: Calendar = .current, provider: ProviderID? = nil) throws -> [DailyHeatmapCell] {
+        guard let db else { return [] }
+        let sql = """
+        SELECT local_day, provider_id, SUM(total_tokens), COUNT(*)
+        FROM usage_events
+        WHERE timestamp_epoch >= ?
+        GROUP BY local_day, provider_id
+        ORDER BY local_day ASC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, startDate.timeIntervalSince1970)
+
+        var byDay: [String: (total: Int64, count: Int, providers: [ProviderID: Int64])] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let day = colText(stmt, 0) else { continue }
+            let pid = colText(stmt, 1).flatMap(ProviderID.init(rawValue:))
+            if let provider, pid != provider { continue }
+            let sumTokens = sqlite3_column_int64(stmt, 2)
+            let cnt = Int(sqlite3_column_int(stmt, 3))
+            var entry = byDay[day] ?? (0, 0, [:])
+            entry.total += sumTokens
+            entry.count += cnt
+            if let pid {
+                entry.providers[pid, default: 0] += sumTokens
+            }
+            byDay[day] = entry
+        }
+
+        let maxTokens = byDay.values.map(\.total).max() ?? 0
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.calendar = calendar
+        df.dateFormat = "yyyy-MM-dd"
+
+        return byDay.keys.sorted().compactMap { day in
+            guard let entry = byDay[day], let date = df.date(from: day) else { return nil }
+            let level: Int
+            if entry.total <= 0 || maxTokens <= 0 {
+                level = 0
+            } else {
+                let ratio = Double(entry.total) / Double(maxTokens)
+                if ratio >= 0.65 { level = 4 }
+                else if ratio >= 0.35 { level = 3 }
+                else if ratio >= 0.15 { level = 2 }
+                else { level = 1 }
+            }
+            return DailyHeatmapCell(
+                day: day,
+                date: date,
+                totalTokens: entry.total,
+                estimatedUSD: 0,
+                eventCount: entry.count,
+                providerTotals: entry.providers,
+                level: level
+            )
+        }
+    }
+
+    /// Fast constant-RAM SQL summary for popover local-log fallback cards (e.g. DSH / Antigravity / Gemini CLI).
+    public func fetchProviderRecentTotals(since startDate: Date) throws -> [ProviderID: (tokens: Int64, sessions: Int)] {
+        guard let db else { return [:] }
+        let sql = """
+        SELECT provider_id, SUM(total_tokens), COUNT(DISTINCT session_id)
+        FROM usage_events
+        WHERE timestamp_epoch >= ?
+        GROUP BY provider_id;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, startDate.timeIntervalSince1970)
+        var out: [ProviderID: (tokens: Int64, sessions: Int)] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let pid = colText(stmt, 0).flatMap(ProviderID.init(rawValue:)) else { continue }
+            out[pid] = (sqlite3_column_int64(stmt, 1), Int(sqlite3_column_int(stmt, 2)))
+        }
+        return out
+    }
+
+    public func fetchProvidersWithUsageEvents() throws -> Set<ProviderID> {
+        guard let db else { return [] }
+        let sql = "SELECT DISTINCT provider_id FROM usage_events;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: Set<ProviderID> = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let pid = colText(stmt, 0).flatMap(ProviderID.init(rawValue:)) {
+                out.insert(pid)
+            }
+        }
+        return out
+    }
+
+    public func fetchLifetimeOverviewStats(now: Date = Date(), calendar: Calendar = .current) throws -> LifetimeOverviewStats {
+        guard let db else { return .empty }
+        let startOfToday = calendar.startOfDay(for: now)
+        let start7d = calendar.date(byAdding: .day, value: -6, to: startOfToday) ?? startOfToday
+        let start30d = calendar.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday
+
+        let sql = """
+        SELECT
+            COALESCE(SUM(CASE WHEN timestamp_epoch >= ? THEN total_tokens ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN timestamp_epoch >= ? THEN total_tokens ELSE 0 END), 0),
+            COALESCE(SUM(total_tokens), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id),
+            MIN(local_day),
+            COUNT(DISTINCT local_day)
+        FROM usage_events;
+        """
+        var tokens7d: Int64 = 0
+        var tokens30d: Int64 = 0
+        var allTokens: Int64 = 0
+        var totalEvents = 0
+        var totalSessions = 0
+        var firstUsedDay: String?
+        var activeDays = 0
+
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_double(stmt, 1, start7d.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 2, start30d.timeIntervalSince1970)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                tokens7d = sqlite3_column_int64(stmt, 0)
+                tokens30d = sqlite3_column_int64(stmt, 1)
+                allTokens = sqlite3_column_int64(stmt, 2)
+                totalEvents = Int(sqlite3_column_int(stmt, 3))
+                totalSessions = Int(sqlite3_column_int(stmt, 4))
+                firstUsedDay = colText(stmt, 5)
+                activeDays = Int(sqlite3_column_int(stmt, 6))
+            }
+        }
+
+        let topSQL = """
+        SELECT model_id, SUM(total_tokens) AS s
+        FROM usage_events
+        GROUP BY model_id
+        ORDER BY s DESC
+        LIMIT 3;
+        """
+        var topModels: [TopModelRank] = []
+        var topStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, topSQL, -1, &topStmt, nil) == SQLITE_OK, let topStmt {
+            defer { sqlite3_finalize(topStmt) }
+            while sqlite3_step(topStmt) == SQLITE_ROW {
+                guard let modelId = colText(topStmt, 0) else { continue }
+                let tok = sqlite3_column_int64(topStmt, 1)
+                let share = allTokens > 0 ? Double(tok) / Double(allTokens) : 0
+                topModels.append(TopModelRank(modelId: modelId, totalTokens: tok, share: share))
+            }
+        }
+
+        let avgDailyTokens = activeDays > 0 ? allTokens / Int64(activeDays) : 0
+        return LifetimeOverviewStats(
+            tokens7d: tokens7d,
+            tokens30d: tokens30d,
+            allTimeTokens: allTokens,
+            avgDailyTokens: avgDailyTokens,
+            totalEvents: totalEvents,
+            totalSessions: totalSessions,
+            firstUsedDay: firstUsedDay,
+            activeDays: activeDays,
+            topModels: topModels
+        )
+    }
+
+    /// Returns existing owner session for a DSH message key, or atomically claims it for `sessionId`.
+    public func claimDshMessageOwner(messageKey: String, sessionId: String) throws -> String {
+        guard let db else { return sessionId }
+        var qStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT owner_session_id FROM dsh_message_owners WHERE message_key = ? LIMIT 1;", -1, &qStmt, nil) == SQLITE_OK, let qStmt {
+            defer { sqlite3_finalize(qStmt) }
+            bindText(qStmt, 1, messageKey)
+            if sqlite3_step(qStmt) == SQLITE_ROW, let existing = colText(qStmt, 0) {
+                return existing
+            }
+        }
+        var iStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO dsh_message_owners (message_key, owner_session_id) VALUES (?, ?);", -1, &iStmt, nil) == SQLITE_OK, let iStmt {
+            defer { sqlite3_finalize(iStmt) }
+            bindText(iStmt, 1, messageKey)
+            bindText(iStmt, 2, sessionId)
+            sqlite3_step(iStmt)
+        }
+        return sessionId
+    }
+
+    public func fetchDshMessageOwners() throws -> [String: String] {
+        guard let db else { return [:] }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT message_key, owner_session_id FROM dsh_message_owners;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: String] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let k = colText(stmt, 0), let v = colText(stmt, 1) {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    public func upsertDshMessageOwners(_ owners: [String: String]) throws {
+        guard let db, !owners.isEmpty else { return }
+        try inTransaction {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO dsh_message_owners (message_key, owner_session_id) VALUES (?, ?);", -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+            defer { sqlite3_finalize(stmt) }
+            for (k, v) in owners {
+                sqlite3_reset(stmt)
+                bindText(stmt, 1, k)
+                bindText(stmt, 2, v)
+                sqlite3_step(stmt)
+            }
+        }
     }
 
     public func quotaSnapshotCount() throws -> Int {
@@ -582,8 +866,9 @@ public actor PulseSQLiteStore {
                 provider_id, account_hash, pool_id, pool_name, window_id, window_label,
                 window_minutes, remaining_percent, used_percent, resets_at_epoch, plan_name,
                 credits_remaining, credits_usd, resets_available_count, next_reset_expiry_epoch,
-                source_kind, captured_at_epoch
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                source_kind, captured_at_epoch,
+                starts_at_epoch, billing_kind, billing_used, billing_limit, billing_currency, reset_expirations_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -609,6 +894,19 @@ public actor PulseSQLiteStore {
                 bindOptionalDouble(stmt, 15, s.nextResetExpiry?.timeIntervalSince1970)
                 bindText(stmt, 16, s.sourceKind)
                 sqlite3_bind_double(stmt, 17, s.capturedAt.timeIntervalSince1970)
+                bindOptionalDouble(stmt, 18, s.startsAt?.timeIntervalSince1970)
+                bindOptionalText(stmt, 19, s.billingKind)
+                bindOptionalDouble(stmt, 20, s.billingUsed)
+                bindOptionalDouble(stmt, 21, s.billingLimit)
+                bindOptionalText(stmt, 22, s.billingCurrency)
+                let expJSON: String?
+                if !s.resetExpirations.isEmpty,
+                   let data = try? JSONEncoder().encode(s.resetExpirations.map(\.timeIntervalSince1970)) {
+                    expJSON = String(data: data, encoding: .utf8)
+                } else {
+                    expJSON = nil
+                }
+                bindOptionalText(stmt, 23, expJSON)
                 if sqlite3_step(stmt) != SQLITE_DONE {
                     throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
                 }
@@ -616,18 +914,24 @@ public actor PulseSQLiteStore {
         }
     }
 
-    public func fetchLatestQuotaSnapshots(for provider: ProviderID? = nil) throws -> [QuotaWindowSnapshot] {
+    public func fetchLatestQuotaSnapshots(for provider: ProviderID? = nil, sourceKind: String? = nil) throws -> [QuotaWindowSnapshot] {
         guard let db else { return [] }
-        let whereClause = provider != nil ? "WHERE q.provider_id = ?" : ""
+        var filters: [String] = []
+        var values: [String] = []
+        if let provider { filters.append("provider_id = ?"); values.append(provider.rawValue) }
+        if let sourceKind { filters.append("source_kind = ?"); values.append(sourceKind) }
+        let whereClause = filters.isEmpty ? "" : "WHERE " + filters.joined(separator: " AND ")
         let sql = """
         SELECT q.provider_id, q.account_hash, q.pool_id, q.pool_name, q.window_id, q.window_label,
                q.window_minutes, q.remaining_percent, q.used_percent, q.resets_at_epoch, q.plan_name,
                q.credits_remaining, q.credits_usd, q.resets_available_count, q.next_reset_expiry_epoch,
-               q.source_kind, q.captured_at_epoch
+               q.source_kind, q.captured_at_epoch,
+               q.starts_at_epoch, q.billing_kind, q.billing_used, q.billing_limit, q.billing_currency, q.reset_expirations_json
         FROM quota_snapshots q
         INNER JOIN (
             SELECT provider_id, account_hash, pool_id, window_id, MAX(captured_at_epoch) AS max_ts
             FROM quota_snapshots
+            \(whereClause)
             GROUP BY provider_id, account_hash, pool_id, window_id
         ) latest
         ON q.provider_id = latest.provider_id
@@ -635,7 +939,7 @@ public actor PulseSQLiteStore {
            AND q.pool_id = latest.pool_id
            AND q.window_id = latest.window_id
            AND q.captured_at_epoch = latest.max_ts
-        \(whereClause)
+        \(sourceKind == nil ? "" : "WHERE q.source_kind = ?")
         ORDER BY q.captured_at_epoch DESC, q.provider_id, q.pool_id, q.window_id;
         """
         var stmt: OpaquePointer?
@@ -643,13 +947,22 @@ public actor PulseSQLiteStore {
             throw PulseStorageError.prepareFailed(String(cString: sqlite3_errmsg(db)))
         }
         defer { sqlite3_finalize(stmt) }
-        if let provider {
-            bindText(stmt, 1, provider.rawValue)
+        if let sourceKind { values.append(sourceKind) }
+        for (index, value) in values.enumerated() {
+            bindText(stmt, Int32(index + 1), value)
         }
         var seen = Set<String>()
         var out: [QuotaWindowSnapshot] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let pid = ProviderID(rawValue: colText(stmt, 0) ?? "") else { continue }
+            let expDates: [Date]
+            if let expStr = colText(stmt, 22),
+               let expData = expStr.data(using: .utf8),
+               let epochs = try? JSONDecoder().decode([Double].self, from: expData) {
+                expDates = epochs.map { Date(timeIntervalSince1970: $0) }
+            } else {
+                expDates = []
+            }
             let snap = QuotaWindowSnapshot(
                 provider: pid,
                 accountHash: colText(stmt, 1) ?? "default",
@@ -667,11 +980,62 @@ public actor PulseSQLiteStore {
                 resetsAvailableCount: colOptionalInt(stmt, 13),
                 nextResetExpiry: colOptionalDouble(stmt, 14).map { Date(timeIntervalSince1970: $0) },
                 sourceKind: colText(stmt, 15) ?? "",
-                capturedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16))
+                capturedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16)),
+                startsAt: colOptionalDouble(stmt, 17).map { Date(timeIntervalSince1970: $0) },
+                billingKind: colText(stmt, 18),
+                billingUsed: colOptionalDouble(stmt, 19),
+                billingLimit: colOptionalDouble(stmt, 20),
+                billingCurrency: colText(stmt, 21),
+                resetExpirations: expDates
             )
             if seen.insert(snap.id).inserted {
                 out.append(snap)
             }
+        }
+        return out
+    }
+
+    public func fetchQuotaHistory(for provider: ProviderID, since startDate: Date, limit: Int = 240) throws -> [QuotaWindowSnapshot] {
+        guard let db else { return [] }
+        let sql = """
+        SELECT provider_id, account_hash, pool_id, pool_name, window_id, window_label,
+               window_minutes, remaining_percent, used_percent, resets_at_epoch, plan_name,
+               credits_remaining, credits_usd, resets_available_count, next_reset_expiry_epoch,
+               source_kind, captured_at_epoch, starts_at_epoch
+        FROM quota_snapshots
+        WHERE provider_id = ? AND captured_at_epoch >= ?
+        ORDER BY captured_at_epoch ASC
+        LIMIT ?;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, provider.rawValue)
+        sqlite3_bind_double(stmt, 2, startDate.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 3, Int32(limit))
+        var out: [QuotaWindowSnapshot] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let pid = ProviderID(rawValue: colText(stmt, 0) ?? "") else { continue }
+            out.append(QuotaWindowSnapshot(
+                provider: pid,
+                accountHash: colText(stmt, 1) ?? "default",
+                poolId: colText(stmt, 2) ?? "default",
+                poolName: colText(stmt, 3) ?? "默认",
+                windowId: colText(stmt, 4) ?? "default",
+                windowLabel: colText(stmt, 5) ?? "窗口",
+                windowMinutes: colOptionalInt(stmt, 6),
+                remainingPercent: colOptionalDouble(stmt, 7),
+                usedPercent: colOptionalDouble(stmt, 8),
+                resetsAt: colOptionalDouble(stmt, 9).map { Date(timeIntervalSince1970: $0) },
+                planName: colText(stmt, 10),
+                creditsRemaining: colOptionalDouble(stmt, 11),
+                creditsUSD: colOptionalDouble(stmt, 12),
+                resetsAvailableCount: colOptionalInt(stmt, 13),
+                nextResetExpiry: colOptionalDouble(stmt, 14).map { Date(timeIntervalSince1970: $0) },
+                sourceKind: colText(stmt, 15) ?? "",
+                capturedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16)),
+                startsAt: colOptionalDouble(stmt, 17).map { Date(timeIntervalSince1970: $0) }
+            ))
         }
         return out
     }
@@ -978,11 +1342,12 @@ public actor PulseSQLiteStore {
     // MARK: - Clear Pulse Data & Export
 
     public func clearAllPulseData() throws {
+        usageRevision &+= 1
         try inTransaction {
             for table in [
                 "quota_snapshots", "provider_health", "usage_events", "file_cursors",
                 "custom_pricing_rules", "project_group_paths", "project_groups",
-                "subscriptions", "alert_dedup", "reset_baselines"
+                "subscriptions", "alert_dedup", "reset_baselines", "dsh_message_owners"
             ] {
                 try exec("DELETE FROM \(table);")
             }
@@ -990,10 +1355,23 @@ public actor PulseSQLiteStore {
         try? exec("VACUUM;")
     }
 
-    public func exportJSON(from start: Date, to end: Date) throws -> Data {
-        let events = try fetchUsageEvents(from: start, to: end)
-        let snapshots = try fetchLatestQuotaSnapshots()
-        let groups = try fetchProjectGroups()
+    private func exportEvents(from start: Date, to end: Date, selection: UsageSelection) throws -> [UsageEvent] {
+        var groups: [String: ProjectGroup] = [:]
+        if selection.projectID != nil || !selection.query.isEmpty {
+            for group in try fetchProjectGroups() { for path in group.paths { groups[path] = group } }
+        }
+        let providers = selection.provider.map { Set([$0]) }
+        return try fetchUsageEvents(from: start, to: end, providers: providers).filter { event in
+            let path = event.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return selection.includes(event, group: groups[path])
+        }
+    }
+
+    public func exportJSON(from start: Date, to end: Date, selection: UsageSelection? = nil) throws -> Data {
+        let events = try exportEvents(from: start, to: end, selection: selection ?? UsageSelection())
+        // A selected data export must not leak unrelated accounts or project paths.
+        let snapshots = try selection == nil ? fetchLatestQuotaSnapshots() : []
+        let groups = try selection == nil ? fetchProjectGroups() : []
         let payload = ExportBundle(exportedAt: Date(), usageEvents: events, latestQuotas: snapshots, projectGroups: groups)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1001,15 +1379,20 @@ public actor PulseSQLiteStore {
         return try encoder.encode(payload)
     }
 
-    public func exportCSV(from start: Date, to end: Date) throws -> Data {
-        let events = try fetchUsageEvents(from: start, to: end)
-        var lines = ["event_id,provider,account_hash,local_day,local_hour,model,project_path,input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens,total_tokens,actual_cost_usd"]
-        for ev in events {
-            let escapedPath = (ev.projectPath ?? "").replacingOccurrences(of: "\"", with: "\"\"")
-            let actualStr = ev.actualCostUSD.map { String(format: "%.6f", $0) } ?? ""
-            lines.append("\(ev.eventId),\(ev.provider.rawValue),\(ev.accountHash),\(ev.localDay),\(ev.localHour),\(ev.modelId),\"\(escapedPath)\",\(ev.inputTokens),\(ev.cachedInputTokens),\(ev.outputTokens),\(ev.reasoningOutputTokens),\(ev.totalTokens),\(actualStr)")
+    public func exportCSV(from start: Date, to end: Date, selection: UsageSelection = UsageSelection()) throws -> Data {
+        let events = try exportEvents(from: start, to: end, selection: selection)
+        func quoted(_ text: String) -> String {
+            let first = text.drop(while: { $0.isWhitespace }).first
+            let prefix = first.map { "=+-@".contains($0) } == true ? "'" : ""
+            if prefix.isEmpty && !text.contains(where: { ",\"\n\r".contains($0) }) { return text }
+            return "\"" + prefix + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
-        return Data(lines.joined(separator: "\n").utf8)
+        var csv = "event_id,provider,account_hash,local_day,local_hour,model,project_path,input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens,total_tokens,actual_cost_usd,session_id,cache_write_tokens\n"
+        for ev in events {
+            let actualStr = ev.actualCostUSD.map { String(format: "%.6f", $0) } ?? ""
+            csv += "\(quoted(ev.eventId)),\(ev.provider.rawValue),\(quoted(ev.accountHash)),\(ev.localDay),\(ev.localHour),\(quoted(ev.modelId)),\(quoted(ev.projectPath ?? "")),\(ev.inputTokens),\(ev.cachedInputTokens),\(ev.outputTokens),\(ev.reasoningOutputTokens),\(ev.totalTokens),\(actualStr),\(quoted(ev.sessionId)),\(ev.cacheWriteTokens)\n"
+        }
+        return Data(csv.utf8)
     }
 
     // MARK: - Helpers
@@ -1066,10 +1449,10 @@ public actor PulseSQLiteStore {
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS quota_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, pool_name TEXT NOT NULL, window_id TEXT NOT NULL, window_label TEXT NOT NULL, window_minutes INTEGER, remaining_percent REAL, used_percent REAL, resets_at_epoch REAL, plan_name TEXT, credits_remaining REAL, credits_usd REAL, resets_available_count INTEGER, next_reset_expiry_epoch REAL, source_kind TEXT NOT NULL, captured_at_epoch REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS quota_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, pool_name TEXT NOT NULL, window_id TEXT NOT NULL, window_label TEXT NOT NULL, window_minutes INTEGER, remaining_percent REAL, used_percent REAL, resets_at_epoch REAL, plan_name TEXT, credits_remaining REAL, credits_usd REAL, resets_available_count INTEGER, next_reset_expiry_epoch REAL, source_kind TEXT NOT NULL, captured_at_epoch REAL NOT NULL, starts_at_epoch REAL, billing_kind TEXT, billing_used REAL, billing_limit REAL, billing_currency TEXT, reset_expirations_json TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_quota_unique ON quota_snapshots (provider_id, account_hash, pool_id, window_id, captured_at_epoch);
     CREATE TABLE IF NOT EXISTS provider_health (provider_id TEXT PRIMARY KEY, status TEXT NOT NULL, source_label TEXT NOT NULL, last_attempt_epoch REAL, last_success_epoch REAL, missed_refreshes INTEGER NOT NULL DEFAULT 0, retry_after_epoch REAL, error_message TEXT, diagnostics_json TEXT);
-    CREATE TABLE IF NOT EXISTS usage_events (event_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, source_kind TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT, project_path TEXT, model_id TEXT NOT NULL, timestamp_epoch REAL NOT NULL, local_day TEXT NOT NULL, local_hour INTEGER NOT NULL, input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL, reasoning_output_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL, reasoning_included_in_output INTEGER NOT NULL DEFAULT 1, actual_cost_usd REAL, is_api_billed INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS usage_events (event_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, source_kind TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT, project_path TEXT, model_id TEXT NOT NULL, timestamp_epoch REAL NOT NULL, local_day TEXT NOT NULL, local_hour INTEGER NOT NULL, input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL, reasoning_output_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL, reasoning_included_in_output INTEGER NOT NULL DEFAULT 1, actual_cost_usd REAL, is_api_billed INTEGER NOT NULL DEFAULT 0, cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0, reasoning_effort TEXT, service_tier TEXT, compaction_count INTEGER NOT NULL DEFAULT 0, turn_count INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER, generation_ms INTEGER);
     CREATE TABLE IF NOT EXISTS file_cursors (file_path TEXT PRIMARY KEY, provider_id TEXT NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL, byte_offset INTEGER NOT NULL, file_size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, has_tur INTEGER NOT NULL DEFAULT 0, last_total_in INTEGER NOT NULL DEFAULT 0, last_total_cached INTEGER NOT NULL DEFAULT 0, last_total_out INTEGER NOT NULL DEFAULT 0, last_total_reasoning INTEGER NOT NULL DEFAULT 0, last_total_all INTEGER NOT NULL DEFAULT 0, last_model TEXT, last_cwd TEXT, last_account_hash TEXT, updated_at_epoch REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS custom_pricing_rules (id TEXT PRIMARY KEY, provider_id TEXT, model_pattern TEXT NOT NULL, input_per_mtok REAL NOT NULL, output_per_mtok REAL NOT NULL, cache_read_per_mtok REAL NOT NULL, cache_write_per_mtok REAL NOT NULL DEFAULT 0, effective_date TEXT NOT NULL, source_note TEXT NOT NULL, updated_at_epoch REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS project_groups (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, created_at_epoch REAL NOT NULL);
@@ -1077,5 +1460,6 @@ public actor PulseSQLiteStore {
     CREATE TABLE IF NOT EXISTS subscriptions (provider_id TEXT PRIMARY KEY, plan_name TEXT NOT NULL, monthly_amount REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'USD', billing_day INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS alert_dedup (dedup_key TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, window_id TEXT NOT NULL, threshold_kind TEXT NOT NULL, window_reset_epoch REAL, triggered_at_epoch REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS reset_baselines (baseline_key TEXT PRIMARY KEY, provider_id TEXT NOT NULL, account_hash TEXT NOT NULL, pool_id TEXT NOT NULL, window_id TEXT NOT NULL, last_used_percent REAL, last_reset_epoch REAL, last_alert_epoch REAL);
+    CREATE TABLE IF NOT EXISTS dsh_message_owners (message_key TEXT PRIMARY KEY, owner_session_id TEXT NOT NULL);
     """
 }
