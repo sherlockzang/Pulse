@@ -25,6 +25,7 @@ Write-Host "==> Building Pulse for Windows v$Version (Build $BuildNum, $Runtime,
 if (-not $SkipTests) {
     Write-Host "[1/5] Running Pulse.Core.Tests (xUnit)..."
     dotnet test (Join-Path $Root "src\Pulse.Core.Tests\Pulse.Core.Tests.csproj") -c $Configuration --no-restore
+    if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }
 }
 
 $PublishAppDir = Join-Path $OutputDir "publish-app"
@@ -41,6 +42,7 @@ dotnet publish (Join-Path $Root "src\Pulse.Windows.App\Pulse.Windows.App.csproj"
     -p:Version=$Version `
     -p:InformationalVersion="$Version+build.$BuildNum" `
     -o $PublishAppDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish (App) failed with exit code $LASTEXITCODE" }
 
 Write-Host "[3/5] Publishing Windows 11 native Widgets provider ($Runtime)..."
 dotnet publish (Join-Path $Root "src\Pulse.Windows.Widgets\Pulse.Windows.Widgets.csproj") `
@@ -48,6 +50,7 @@ dotnet publish (Join-Path $Root "src\Pulse.Windows.Widgets\Pulse.Windows.Widgets
     -r $Runtime `
     --self-contained true `
     -o $PublishWidgetsDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish (Widgets) failed with exit code $LASTEXITCODE" }
 
 # Copy Widgets provider beside main app so user can optionally register Win11 Widgets Board
 $WidgetsTarget = Join-Path $PublishAppDir "Widgets"
@@ -84,6 +87,7 @@ if (-not $SkipPack) {
         --packTitle "Pulse" `
         --channel $VpkChannel `
         --outputDir $VelopackOut
+    if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
 
     # Generate manifest JSON (and detached ECDSA P-256 signature if private key env var is set)
     $Assets = @()
