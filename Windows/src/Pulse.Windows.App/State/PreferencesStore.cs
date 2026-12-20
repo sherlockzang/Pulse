@@ -1,0 +1,130 @@
+using System.Text.Json;
+using Pulse.Core.Abstractions;
+using Pulse.Core.Domain;
+using Pulse.Core.Widgets;
+using Pulse.Windows.Services.Paths;
+using Pulse.Windows.Services.Updates;
+
+namespace Pulse.Windows.App.State;
+
+public sealed class FloatingWidgetConfig
+{
+    public string KindId { get; set; } = "PulseSummary";
+    public bool Enabled { get; set; }
+    public string Size { get; set; } = "small"; // small | medium | large
+    public double? X { get; set; }
+    public double? Y { get; set; }
+    public double Width { get; set; } = 220;
+    public double Height { get; set; } = 160;
+    public bool Locked { get; set; }
+    public double Opacity { get; set; } = 0.94;
+}
+
+public sealed class PulsePreferences
+{
+    // Parity with macOS v2.6.2 PulsePreferences
+    public string DisplayStyle { get; set; } = "dualCompact"; // dualCompact | singlePrimary | iconOnly | withTodayStats
+    public bool ShowRemainingMode { get; set; } = true;
+    public string TokenUnitStyle { get; set; } = "english";
+    public string AppearanceMode { get; set; } = "system"; // system | light | dark
+    public double RefreshIntervalSeconds { get; set; } = 60.0;
+    public bool WakeRefreshEnabled { get; set; } = true;
+    public string Currency { get; set; } = "USD";
+    public bool CompactTray { get; set; }
+    public bool SidebarHidden { get; set; }
+    public bool QuickPanelTodayMode { get; set; }
+    public bool QuickPanelPinnedOnly { get; set; }
+
+    public List<string> TrackedProviders { get; set; } = ["codex", "antigravity", "deepseek", "claude", "gemini", "opencode"];
+    public List<string> TrayVisibleProviders { get; set; } = ["codex", "antigravity"];
+    public List<string> ProviderOrder { get; set; } = ProviderIdExtensions.All.Select(p => p.ToIdString()).ToList();
+    public Dictionary<string, List<string>> TrayMetrics { get; set; } = new()
+    {
+        ["codex"] = ["session"],
+        ["antigravity"] = ["session", "weekly"],
+        ["deepseek"] = ["todayTokens"],
+        ["claude"] = ["session"]
+    };
+
+    public string AntigravityPinnedPoolId { get; set; } = "gemini";
+    public string AntigravityWatchFile { get; set; } = "";
+    public bool CodexOnlineOptIn { get; set; } = true;
+    public bool AutoAuthEnabled { get; set; } = true;
+    public bool SharingEnabled { get; set; }
+    public string CustomGatewayUrl { get; set; } = "";
+    public string CustomGatewayName { get; set; } = "自定义积分网关";
+    public string CustomGatewayDailyLimit { get; set; } = "";
+
+    public AlertsConfig Alerts { get; set; } = AlertsConfig.DefaultOff;
+
+    // Update settings (Velopack, independent from macOS Sparkle)
+    public bool UpdateCheckOnLaunch { get; set; } = true;
+    public bool UpdateAutoCheck { get; set; } = true;
+    public int UpdateIntervalHours { get; set; } = 24;
+    public bool UpdateAutoDownload { get; set; }
+    public string UpdateChannel { get; set; } = "stable";
+    public string UpdateCustomFeedUrl { get; set; } = "";
+    public string? UpdateSkippedVersion { get; set; }
+
+    // Windows-specific settings
+    public WslScanMode WslMode { get; set; } = WslScanMode.AutoUnion;
+    public CustomDataPaths CustomPaths { get; set; } = new();
+
+    /// <summary>Floating desktop widgets are strictly OFF by default (zero extra window/process).</summary>
+    public bool FloatingWidgetsEnabled { get; set; } = false;
+    public List<FloatingWidgetConfig> FloatingWidgets { get; set; } =
+    [
+        new() { KindId = PulseWidgetKind.Summary.ToIdString(), Size = "small", Width = 190, Height = 165 },
+        new() { KindId = PulseWidgetKind.Quotas.ToIdString(), Size = "medium", Width = 340, Height = 190 },
+        new() { KindId = PulseWidgetKind.AntigravityQuotas.ToIdString(), Size = "medium", Width = 340, Height = 190 },
+        new() { KindId = PulseWidgetKind.DailyModels.ToIdString(), Size = "small", Width = 210, Height = 175 },
+        new() { KindId = PulseWidgetKind.TopModels.ToIdString(), Size = "medium", Width = 320, Height = 195 },
+        new() { KindId = PulseWidgetKind.Heatmap.ToIdString(), Size = "medium", Width = 380, Height = 195 }
+    ];
+
+    public static PulsePreferences Load()
+    {
+        var path = PulseDataPaths.SettingsPath();
+        if (!File.Exists(path)) return new PulsePreferences();
+        try
+        {
+            var p = JsonSerializer.Deserialize<PulsePreferences>(File.ReadAllBytes(path)) ?? new PulsePreferences();
+            p.Normalize();
+            return p;
+        }
+        catch { return new PulsePreferences(); }
+    }
+
+    public void Save()
+    {
+        var path = PulseDataPaths.SettingsPath();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var tmp = path + ".tmp";
+        File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(this, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(tmp, path, true);
+    }
+
+    private void Normalize()
+    {
+        // Auto-migrate legacy DeepSeek balance pin to todayTokens (matching macOS v2.6.1)
+        if (TrayMetrics.TryGetValue("deepseek", out var ds))
+        {
+            ds.RemoveAll(m => m == "balance");
+            if (ds.Count == 0) ds.Add("todayTokens");
+        }
+        foreach (var id in ProviderIdExtensions.All.Select(p => p.ToIdString()))
+        {
+            if (!ProviderOrder.Contains(id)) ProviderOrder.Add(id);
+        }
+    }
+
+    public CurrencyCode CurrencyEnum => CurrencyCodeExtensions.Parse(Currency);
+    public TokenUnitStyle TokenUnitEnum => TokenUnitStyleExtensions.Parse(TokenUnitStyle);
+    public UpdateChannel UpdateChannelEnum => UpdateChannel == "beta" ? Services.Updates.UpdateChannel.Beta : Services.Updates.UpdateChannel.Stable;
+    public AppAppearanceMode AppearanceEnum => AppearanceMode switch
+    {
+        "light" => AppAppearanceMode.Light,
+        "dark" => AppAppearanceMode.Dark,
+        _ => AppAppearanceMode.System
+    };
+}

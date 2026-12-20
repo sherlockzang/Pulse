@@ -1,0 +1,383 @@
+using System.Globalization;
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Pulse.Core.Domain;
+using Pulse.Windows.App.FloatingWidgets;
+using Pulse.Windows.App.State;
+using Pulse.Windows.Services.Paths;
+using Pulse.Windows.Services.System;
+using Pulse.Windows.Services.Updates;
+using Windows.Graphics;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+
+namespace Pulse.Windows.App.Views;
+
+/// <summary>
+/// Native Fluent Settings window with all 8 sections:
+/// 通用, 托盘与快速面板, 桌面小组件, 数据源与 WSL, 模型价格, 通知提醒, 软件更新 (Velopack + ECDSA), 关于与致谢.
+/// </summary>
+public sealed class SettingsWindow : Window
+{
+    private readonly PulseAppState _state;
+    private readonly FloatingWidgetManager _floating;
+    private readonly NavigationView _nav;
+    private readonly ContentPresenter _host = new();
+    private string _section = "general";
+    private string? _pricingDraft;
+
+    public SettingsWindow(PulseAppState state, FloatingWidgetManager floating, string? initialSection = null)
+    {
+        _state = state;
+        _floating = floating;
+        if (!string.IsNullOrEmpty(initialSection))
+        {
+            if (initialSection.StartsWith("pricing:")) { _section = "pricing"; _pricingDraft = initialSection["pricing:".Length..]; }
+            else _section = initialSection;
+        }
+
+        Title = "Pulse 设置";
+        SystemBackdrop = new MicaBackdrop();
+        AppWindow.Resize(new SizeInt32(860, 620));
+
+        _nav = new NavigationView
+        {
+            IsSettingsVisible = false,
+            IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+            PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
+            OpenPaneLength = 190,
+            IsPaneToggleButtonVisible = false
+        };
+        _nav.MenuItems.Add(Item("general", "通用", "\uE713"));
+        _nav.MenuItems.Add(Item("tray", "托盘与快速面板", "\uE7F4"));
+        _nav.MenuItems.Add(Item("widgets", "桌面小组件", "\uE71E"));
+        _nav.MenuItems.Add(Item("sources", "数据源与 WSL", "\uE8B7"));
+        _nav.MenuItems.Add(Item("pricing", "模型价格", "\uE8C7"));
+        _nav.MenuItems.Add(Item("alerts", "通知提醒", "\uEA8F"));
+        _nav.MenuItems.Add(Item("updates", "软件更新", "\uE895"));
+        _nav.MenuItems.Add(Item("about", "关于与致谢", "\uE946"));
+
+        _nav.Content = new ScrollViewer { Content = _host, Padding = new Thickness(24, 16, 24, 24) };
+        _nav.SelectionChanged += (_, e) =>
+        {
+            if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) { _section = t; Render(); }
+        };
+
+        Content = _nav;
+        foreach (var o in _nav.MenuItems)
+            if (o is NavigationViewItem i && i.Tag is string t && t == _section) { _nav.SelectedItem = i; break; }
+        Render();
+    }
+
+    private void Render()
+    {
+        _host.Content = _section switch
+        {
+            "tray" => BuildTraySection(),
+            "widgets" => BuildWidgetsSection(),
+            "sources" => BuildSourcesSection(),
+            "pricing" => BuildPricingSection(),
+            "alerts" => BuildAlertsSection(),
+            "updates" => BuildUpdatesSection(),
+            "about" => BuildAboutSection(),
+            _ => BuildGeneralSection()
+        };
+    }
+
+    private UIElement BuildGeneralSection()
+    {
+        var p = new StackPanel { Spacing = 14 };
+        p.Children.Add(TitleBlock("通用设置"));
+
+        var loginToggle = new ToggleSwitch { Header = "开机自启动（静默驻留托盘）", IsOn = LaunchAtStartupService.IsEnabled };
+        loginToggle.Toggled += (_, _) => { try { LaunchAtStartupService.SetEnabled(loginToggle.IsOn); } catch { } };
+        p.Children.Add(loginToggle);
+
+        var wakeToggle = new ToggleSwitch { Header = "系统从睡眠唤醒后立即刷新", IsOn = _state.Preferences.WakeRefreshEnabled };
+        wakeToggle.Toggled += (_, _) => { _state.Preferences.WakeRefreshEnabled = wakeToggle.IsOn; _state.SavePreferences(); };
+        p.Children.Add(wakeToggle);
+
+        var intervalBox = new ComboBox { Header = "后台刷新间隔", ItemsSource = new[] { "60 秒（推荐）", "120 秒", "300 秒", "900 秒", "1800 秒" } };
+        intervalBox.SelectedIndex = _state.Preferences.RefreshIntervalSeconds switch { <= 60 => 0, <= 120 => 1, <= 300 => 2, <= 900 => 3, _ => 4 };
+        intervalBox.SelectionChanged += (_, _) =>
+        {
+            _state.Preferences.RefreshIntervalSeconds = intervalBox.SelectedIndex switch { 1 => 120, 2 => 300, 3 => 900, 4 => 1800, _ => 60 };
+            _state.SavePreferences(); _state.RestartCadence();
+        };
+        p.Children.Add(intervalBox);
+
+        var themeBox = new ComboBox { Header = "外观主题", ItemsSource = new[] { "跟随系统", "浅色", "深色" } };
+        themeBox.SelectedIndex = _state.Preferences.AppearanceMode switch { "light" => 1, "dark" => 2, _ => 0 };
+        themeBox.SelectionChanged += (_, _) =>
+        {
+            _state.Preferences.AppearanceMode = themeBox.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" };
+            _state.SavePreferences();
+        };
+        p.Children.Add(themeBox);
+
+        var unitBox = new ComboBox { Header = "Token 数字单位", ItemsSource = new[] { "英文 (K/M/B)", "中文 (万/亿)", "完整数字" } };
+        unitBox.SelectedIndex = _state.Preferences.TokenUnitStyle switch { "chinese" => 1, "full" => 2, _ => 0 };
+        unitBox.SelectionChanged += (_, _) =>
+        {
+            _state.Preferences.TokenUnitStyle = unitBox.SelectedIndex switch { 1 => "chinese", 2 => "full", _ => "english" };
+            _state.SavePreferences();
+        };
+        p.Children.Add(unitBox);
+
+        var shareToggle = new ToggleSwitch { Header = "导出只读 usage.json（不含密钥与对话内容）", IsOn = _state.Preferences.SharingEnabled };
+        shareToggle.Toggled += (_, _) =>
+        {
+            _state.Preferences.SharingEnabled = shareToggle.IsOn;
+            if (shareToggle.IsOn) _state.WriteSharedUsageJsonIfEnabled();
+            else Pulse.Core.Sharing.UsageSharingExporter.Remove();
+            _state.SavePreferences();
+        };
+        p.Children.Add(shareToggle);
+        return p;
+    }
+
+    private UIElement BuildTraySection()
+    {
+        var p = new StackPanel { Spacing = 14 };
+        p.Children.Add(TitleBlock("托盘与快速面板"));
+        var modeBox = new ComboBox { Header = "百分比口径", ItemsSource = new[] { "剩余比例", "已用比例" }, SelectedIndex = _state.Preferences.ShowRemainingMode ? 0 : 1 };
+        modeBox.SelectionChanged += (_, _) => { _state.Preferences.ShowRemainingMode = modeBox.SelectedIndex == 0; _state.SavePreferences(); };
+        p.Children.Add(modeBox);
+
+        p.Children.Add(new TextBlock { Text = "追踪与常显平台", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+        foreach (var pid in ProviderIdExtensions.All.Where(x => x != ProviderId.Doubao))
+        {
+            var idStr = pid.ToIdString();
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
+            var tr = new CheckBox { Content = $"{pid.DisplayName()} · 追踪", IsChecked = _state.Preferences.TrackedProviders.Contains(idStr), Width = 200 };
+            tr.Click += (_, _) =>
+            {
+                if (tr.IsChecked == true && !_state.Preferences.TrackedProviders.Contains(idStr)) _state.Preferences.TrackedProviders.Add(idStr);
+                else if (tr.IsChecked == false) _state.Preferences.TrackedProviders.Remove(idStr);
+                _state.SavePreferences();
+            };
+            var pin = new CheckBox { Content = "快速面板常显", IsChecked = _state.Preferences.TrayVisibleProviders.Contains(idStr) };
+            pin.Click += (_, _) =>
+            {
+                if (pin.IsChecked == true && !_state.Preferences.TrayVisibleProviders.Contains(idStr)) _state.Preferences.TrayVisibleProviders.Add(idStr);
+                else if (pin.IsChecked == false) _state.Preferences.TrayVisibleProviders.Remove(idStr);
+                _state.SavePreferences();
+            };
+            row.Children.Add(tr); row.Children.Add(pin);
+            p.Children.Add(row);
+        }
+        return p;
+    }
+
+    private UIElement BuildWidgetsSection()
+    {
+        var p = new StackPanel { Spacing = 14 };
+        p.Children.Add(TitleBlock("桌面小组件与 Windows 11 Widgets"));
+        p.Children.Add(new TextBlock
+        {
+            Text = "Windows 11 原生小组件通过 PulseWidgetProvider.exe 接入系统小组件面板（共享缓存 JSON，零重复扫描）。如需传统桌面悬浮卡片，可开启下方开关（默认关闭，关闭时不创建任何额外窗口或常驻进程）。",
+            FontSize = 12, Opacity = 0.72, TextWrapping = TextWrapping.Wrap
+        });
+
+        var masterToggle = new ToggleSwitch { Header = "启用桌面悬浮小组件（默认关闭）", IsOn = _state.Preferences.FloatingWidgetsEnabled };
+        masterToggle.Toggled += (_, _) =>
+        {
+            _state.Preferences.FloatingWidgetsEnabled = masterToggle.IsOn;
+            _state.SavePreferences();
+            _floating.SyncWithPreferences();
+            Render();
+        };
+        p.Children.Add(masterToggle);
+
+        foreach (var cfg in _state.Preferences.FloatingWidgets)
+        {
+            var kind = Pulse.Core.Widgets.PulseWidgetKindExtensions.Parse(cfg.KindId);
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var cb = new CheckBox { Content = kind.DisplayName(), IsChecked = cfg.Enabled, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
+            cb.Click += (_, _) => { cfg.Enabled = cb.IsChecked == true; _state.SavePreferences(); _floating.SyncWithPreferences(); };
+
+            var sz = new ComboBox { ItemsSource = new[] { "小", "中", "大" }, SelectedIndex = cfg.Size switch { "medium" => 1, "large" => 2, _ => 0 }, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
+            sz.SelectionChanged += (_, _) =>
+            {
+                cfg.Size = sz.SelectedIndex switch { 1 => "medium", 2 => "large", _ => "small" };
+                _state.SavePreferences(); _floating.SyncWithPreferences();
+            };
+
+            var op = new Slider { Minimum = 0.45, Maximum = 1.0, StepFrequency = 0.05, Value = cfg.Opacity, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
+            op.ValueChanged += (_, _) => { cfg.Opacity = op.Value; _state.SavePreferences(); _floating.SyncWithPreferences(); };
+
+            var lk = new CheckBox { Content = "锁定位置", IsChecked = cfg.Locked, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
+            lk.Click += (_, _) => { cfg.Locked = lk.IsChecked == true; _state.SavePreferences(); _floating.SyncWithPreferences(); };
+
+            Grid.SetColumn(sz, 1); Grid.SetColumn(op, 2); Grid.SetColumn(lk, 3);
+            row.Children.Add(cb); row.Children.Add(sz); row.Children.Add(op); row.Children.Add(lk);
+            p.Children.Add(row);
+        }
+        return p;
+    }
+
+    private UIElement BuildSourcesSection()
+    {
+        var p = new StackPanel { Spacing = 14 };
+        p.Children.Add(TitleBlock("数据源、凭据与 WSL 兼容"));
+
+        var autoAuth = new ToggleSwitch { Header = "只读复用本机已登录会话凭据（Codex / Antigravity / Claude）", IsOn = _state.Preferences.AutoAuthEnabled };
+        autoAuth.Toggled += (_, _) => { _state.Preferences.AutoAuthEnabled = autoAuth.IsOn; _state.SavePreferences(); };
+        p.Children.Add(autoAuth);
+
+        var codexOnline = new ToggleSwitch { Header = "Codex · 只读查询实时额度与重置卡（不兑换、不改写登录信息）", IsOn = _state.Preferences.CodexOnlineOptIn };
+        codexOnline.Toggled += (_, _) => { _state.Preferences.CodexOnlineOptIn = codexOnline.IsOn; _state.SavePreferences(); };
+        p.Children.Add(codexOnline);
+
+        var wslBox = new ComboBox { Header = "WSL 扫描模式", ItemsSource = new[] { "自动合并（Windows 原生 + WSL）", "仅 Windows 原生目录", "仅 WSL 发行版" } };
+        wslBox.SelectedIndex = _state.Preferences.WslMode switch { WslScanMode.WindowsOnly => 1, WslScanMode.WslOnly => 2, _ => 0 };
+        wslBox.SelectionChanged += (_, _) =>
+        {
+            _state.Preferences.WslMode = wslBox.SelectedIndex switch { 1 => WslScanMode.WindowsOnly, 2 => WslScanMode.WslOnly, _ => WslScanMode.AutoUnion };
+            _state.SavePreferences();
+        };
+        p.Children.Add(wslBox);
+
+        var agyWatch = new TextBox { Header = "Antigravity 持续读取额度 JSON 文件（可选）", Text = _state.Preferences.AntigravityWatchFile, PlaceholderText = @"例如：C:\Users\you\.gemini\antigravity-usage.json" };
+        agyWatch.TextChanged += (_, _) => { _state.Preferences.AntigravityWatchFile = agyWatch.Text.Trim(); _state.Preferences.Save(); };
+        p.Children.Add(agyWatch);
+
+        p.Children.Add(new TextBlock { Text = "安全凭据（存入 Windows 凭据管理器 / DPAPI，禁止明文落盘）", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+        p.Children.Add(SecretField("Codex OAuth Access Token（可选）", "codex.oauth.accessToken"));
+        p.Children.Add(SecretField("Antigravity Access Token（可选）", "antigravity.oauth.accessToken"));
+        p.Children.Add(SecretField("DeepSeek API Key（仅可选查余额）", "deepseek.apiKey"));
+        p.Children.Add(SecretField("Command Code API Key", "commandCode.apiKey"));
+        p.Children.Add(SecretField("Token Harbor API Key", "tokenHarbor.apiKey"));
+        p.Children.Add(SecretField("自定义积分网关 API Key", "customCredits.apiKey"));
+        return p;
+    }
+
+    private UIElement SecretField(string label, string key)
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var box = new PasswordBox { Header = label, Password = _state.Credentials.Read(key) ?? "" };
+        var save = new Button { Content = "保存", VerticalAlignment = VerticalAlignment.Bottom };
+        save.Click += (_, _) => _state.Credentials.Write(key, box.Password);
+        Grid.SetColumn(save, 1);
+        row.Children.Add(box); row.Children.Add(save);
+        return row;
+    }
+
+    private UIElement BuildPricingSection()
+    {
+        var p = new StackPanel { Spacing = 12 };
+        p.Children.Add(TitleBlock("模型价格与自定义覆盖"));
+
+        var modelBox = new TextBox { Header = "模型名称", Text = _pricingDraft ?? "", PlaceholderText = "如 codex-auto-review" };
+        var inBox = new TextBox { Header = "输入 ($/MTok)", Text = "0" };
+        var outBox = new TextBox { Header = "输出 ($/MTok)", Text = "0" };
+        var crBox = new TextBox { Header = "缓存读 ($/MTok)", Text = "0" };
+        var saveBtn = new Button { Content = "保存自定义价格" };
+        saveBtn.Click += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(modelBox.Text)) return;
+            double.TryParse(inBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var i);
+            double.TryParse(outBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var o);
+            double.TryParse(crBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var c);
+            var rec = new CustomPricingRecord($"custom:{modelBox.Text.Trim().ToLowerInvariant()}", null, modelBox.Text.Trim(), i, o, c, 0, DateTime.UtcNow.ToString("yyyy-MM-dd"), "用户自定义", DateTimeOffset.UtcNow);
+            await _state.Store.UpsertCustomPricingRuleAsync(rec);
+            await _state.LoadCachedStateAsync();
+            Render();
+        };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(inBox); row.Children.Add(outBox); row.Children.Add(crBox);
+        p.Children.Add(modelBox); p.Children.Add(row); p.Children.Add(saveBtn);
+
+        var syncOr = new Button { Content = "从 OpenRouter 同步最新模型单价" };
+        syncOr.Click += (_, _) => _ = _state.SyncOpenRouterPricingAsync();
+        p.Children.Add(syncOr);
+
+        p.Children.Add(new TextBlock { Text = $"内置规则 {_state.Pricing.BuiltInRules.Count} 条 · 自定义规则 {_state.CustomPricingRules.Count} 条 · OpenRouter {_state.Pricing.OpenRouterRules.Count} 条", FontSize = 12, Opacity = 0.72 });
+        return p;
+    }
+
+    private UIElement BuildAlertsSection()
+    {
+        var p = new StackPanel { Spacing = 12 };
+        p.Children.Add(TitleBlock("通知与提醒（默认全部关闭）"));
+        var cfg = _state.Preferences.Alerts;
+        void Save(AlertsConfig next) { _state.Preferences.Alerts = next; _state.SavePreferences(); }
+
+        var master = new ToggleSwitch { Header = "启用低额度与重置提醒", IsOn = cfg.Enabled };
+        master.Toggled += (_, _) => Save(_state.Preferences.Alerts with { Enabled = master.IsOn });
+        var l20 = new CheckBox { Content = "剩余低于 20% 提醒", IsChecked = cfg.Low20Enabled };
+        l20.Click += (_, _) => Save(_state.Preferences.Alerts with { Low20Enabled = l20.IsChecked == true });
+        var l5 = new CheckBox { Content = "剩余低于 5% 告急提醒", IsChecked = cfg.Low5Enabled };
+        l5.Click += (_, _) => Save(_state.Preferences.Alerts with { Low5Enabled = l5.IsChecked == true });
+        var br = new CheckBox { Content = "预测消耗过快提醒（早于重置耗尽）", IsChecked = cfg.PredictiveBurnRateEnabled };
+        br.Click += (_, _) => Save(_state.Preferences.Alerts with { PredictiveBurnRateEnabled = br.IsChecked == true });
+        var rr = new CheckBox { Content = "额度重置恢复提醒（1 小时冷却）", IsChecked = cfg.ResetRecoveryEnabled };
+        rr.Click += (_, _) => Save(_state.Preferences.Alerts with { ResetRecoveryEnabled = rr.IsChecked == true });
+
+        p.Children.Add(master); p.Children.Add(l20); p.Children.Add(l5); p.Children.Add(br); p.Children.Add(rr);
+        return p;
+    }
+
+    private UIElement BuildUpdatesSection()
+    {
+        var u = _state.Updater;
+        var s = u.Status;
+        var p = new StackPanel { Spacing = 12 };
+        p.Children.Add(TitleBlock("软件更新（Velopack + ECDSA P-256 签名校验）"));
+        p.Children.Add(new TextBlock { Text = $"当前版本：v{s.CurrentVersion}（独立于 macOS Sparkle 更新通道）", FontSize = 13 });
+        p.Children.Add(new TextBlock { Text = $"签名公钥指纹：{s.PublicKeyFingerprint}", FontSize = 12, Opacity = 0.72 });
+        if (!string.IsNullOrEmpty(s.ErrorMessage))
+            p.Children.Add(new InfoBar { IsOpen = true, Severity = InfoBarSeverity.Warning, Message = s.ErrorMessage });
+
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var chk = new Button { Content = s.IsChecking ? "检查中…" : "立即检查更新", IsEnabled = !s.IsChecking };
+        chk.Click += async (_, _) => { await u.CheckForUpdatesAsync(manual: true); Render(); };
+        btnRow.Children.Add(chk);
+
+        if (!string.IsNullOrEmpty(s.AvailableVersion))
+        {
+            var dl = new Button { Content = s.IsDownloading ? $"下载中 {s.DownloadProgressPercent}%" : $"下载并验证 v{s.AvailableVersion}" };
+            dl.Click += async (_, _) => { await u.DownloadUpdateAsync(); Render(); };
+            var inst = new Button { Content = "安装并重启", IsEnabled = s.DownloadProgressPercent >= 100 };
+            inst.Click += (_, _) => u.InstallAndRestart();
+            btnRow.Children.Add(dl); btnRow.Children.Add(inst);
+        }
+        p.Children.Add(btnRow);
+
+        var ch = new ComboBox { Header = "更新通道", ItemsSource = new[] { "Stable（稳定版）", "Beta（测试版）" }, SelectedIndex = _state.Preferences.UpdateChannel == "beta" ? 1 : 0 };
+        ch.SelectionChanged += (_, _) =>
+        {
+            _state.Preferences.UpdateChannel = ch.SelectedIndex == 1 ? "beta" : "stable";
+            u.Channel = _state.Preferences.UpdateChannelEnum;
+            _state.SavePreferences();
+        };
+        p.Children.Add(ch);
+
+        var feed = new TextBox { Header = "自定义 HTTPS 更新源（可选，留空使用 GitHub Releases）", Text = _state.Preferences.UpdateCustomFeedUrl };
+        feed.TextChanged += (_, _) => { _state.Preferences.UpdateCustomFeedUrl = feed.Text.Trim(); u.CustomFeedUrl = feed.Text.Trim(); _state.Preferences.Save(); };
+        p.Children.Add(feed);
+        return p;
+    }
+
+    private UIElement BuildAboutSection()
+    {
+        var p = new StackPanel { Spacing = 10 };
+        p.Children.Add(TitleBlock("关于 Pulse for Windows"));
+        p.Children.Add(new TextBlock { Text = $"Pulse for Windows v{_state.Updater.CurrentVersion} (Build 18)", FontSize = 14, FontWeight = FontWeights.SemiBold });
+        p.Children.Add(new TextBlock { Text = "纯原生 C# 12 + .NET 8 + WinUI 3 + Fluent Design 应用。零 Electron、零 Chromium、零 Node.js 常驻服务。", FontSize = 12, Opacity = 0.78 });
+        p.Children.Add(new TextBlock { Text = "开源致谢（MIT / BSD / Apache）：\n• AI Token Meter (prefect12/codex-token-meter) — MIT\n• AI Usage (burakgon/ai-usage-menubar) — MIT\n• TokenTracker (xiufengsun/TokenTracker) — MIT\n• Velopack — MIT\n• ZstdSharp.Port — MIT\n• Microsoft.Data.Sqlite / Windows App SDK — MIT", FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
+        return p;
+    }
+
+    private static NavigationViewItem Item(string tag, string label, string glyph) => new() { Tag = tag, Content = label, Icon = new FontIcon { Glyph = glyph } };
+    private static TextBlock TitleBlock(string text) => new() { Text = text, FontSize = 20, FontWeight = FontWeights.Bold };
+}

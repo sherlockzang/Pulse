@@ -1,0 +1,286 @@
+using System.Diagnostics;
+using System.Text;
+using Pulse.Core.Abstractions;
+
+namespace Pulse.Windows.Services.Paths;
+
+public enum WslScanMode
+{
+    AutoUnion,
+    WindowsOnly,
+    WslOnly
+}
+
+public sealed class CustomDataPaths
+{
+    public string? CodexHome { get; set; }
+    public string? AntigravityHome { get; set; }
+    public string? DeepSeekHome { get; set; }
+    public string? ClaudeHome { get; set; }
+    public string? GeminiHome { get; set; }
+    public string? OpenCodeHome { get; set; }
+    public string? AgyCliPath { get; set; }
+}
+
+/// <summary>
+/// Unified Windows + custom + WSL path resolver.
+/// Implements safe local SQLite snapshot copying for databases on WSL UNC shares
+/// to prevent WAL corruption and file-locking hangs.
+/// </summary>
+public sealed class WindowsPathDiscovery : IProviderPathResolver
+{
+    private readonly Func<WslScanMode> _wslMode;
+    private readonly Func<CustomDataPaths> _customPaths;
+    private IReadOnlyList<WslPathHelpers.WslDistroInfo>? _cachedDistros;
+    private DateTimeOffset _distroCacheAt = DateTimeOffset.MinValue;
+    private readonly object _lock = new();
+
+    public WindowsPathDiscovery(Func<WslScanMode> wslMode, Func<CustomDataPaths> customPaths)
+    {
+        _wslMode = wslMode;
+        _customPaths = customPaths;
+    }
+
+    public IReadOnlyList<WslPathHelpers.WslDistroInfo> DiscoverWslDistros(bool force = false)
+    {
+        if (_wslMode() == WslScanMode.WindowsOnly || !OperatingSystem.IsWindows()) return [];
+        lock (_lock)
+        {
+            if (!force && _cachedDistros is not null && (DateTimeOffset.UtcNow - _distroCacheAt).TotalMinutes < 10)
+                return _cachedDistros;
+        }
+
+        var result = new List<WslPathHelpers.WslDistroInfo>();
+        try
+        {
+            var psi = new ProcessStartInfo("wsl.exe", "-l -v")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var p = Process.Start(psi);
+            if (p is not null)
+            {
+                using var ms = new MemoryStream();
+                p.StandardOutput.BaseStream.CopyTo(ms);
+                p.WaitForExit(3000);
+                var parsed = WslPathHelpers.ParseWslListVerbose(ms.ToArray());
+                foreach (var d in parsed)
+                {
+                    var home = QueryWslUserHome(d.Name);
+                    result.Add(d with { UserHome = home });
+                }
+            }
+        }
+        catch { /* wsl.exe absent or disabled */ }
+
+        lock (_lock)
+        {
+            _cachedDistros = result;
+            _distroCacheAt = DateTimeOffset.UtcNow;
+        }
+        return result;
+    }
+
+    private static string? QueryWslUserHome(string distro)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("wsl.exe", $"-d {distro} -e sh -c \"printf %s \\\"$HOME\\\"\"")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var home = p.StandardOutput.ReadToEnd().Trim();
+            p.WaitForExit(2500);
+            return home.StartsWith('/') ? home : null;
+        }
+        catch { return null; }
+    }
+
+    private string UserProfile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private string LocalAppData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+    private IEnumerable<string> BuildNativeAndWsl(string relativePosix, Func<CustomDataPaths, string?> customSelector, string? envVar = null)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var mode = _wslMode();
+        var custom = customSelector(_customPaths());
+
+        if (!string.IsNullOrWhiteSpace(custom) && seen.Add(custom))
+            yield return custom;
+
+        if (mode != WslScanMode.WslOnly)
+        {
+            if (!string.IsNullOrWhiteSpace(envVar))
+            {
+                var env = Environment.GetEnvironmentVariable(envVar);
+                if (!string.IsNullOrWhiteSpace(env) && seen.Add(env))
+                    yield return env;
+            }
+            var native = Path.Combine(UserProfile, relativePosix.Replace('/', Path.DirectorySeparatorChar));
+            if (seen.Add(native)) yield return native;
+        }
+
+        if (mode != WslScanMode.WindowsOnly)
+        {
+            foreach (var d in DiscoverWslDistros())
+            {
+                if (string.IsNullOrWhiteSpace(d.UserHome)) continue;
+                var posix = d.UserHome.TrimEnd('/') + "/" + relativePosix.TrimStart('/');
+                var unc1 = WslPathHelpers.BuildUncPath(d, posix, preferWslLocalhost: true);
+                if (Directory.Exists(unc1) || File.Exists(unc1))
+                {
+                    if (seen.Add(unc1)) yield return unc1;
+                    continue;
+                }
+                var unc2 = WslPathHelpers.BuildUncPath(d, posix, preferWslLocalhost: false);
+                if ((Directory.Exists(unc2) || File.Exists(unc2)) && seen.Add(unc2))
+                    yield return unc2;
+            }
+        }
+    }
+
+    public IReadOnlyList<string> GetCodexSessionRoots()
+    {
+        var outList = new List<string>();
+        foreach (var home in BuildNativeAndWsl(".codex", c => c.CodexHome, "CODEX_HOME"))
+        {
+            outList.Add(Path.Combine(home, "sessions"));
+            outList.Add(Path.Combine(home, "archived_sessions"));
+        }
+        var apiHome = Path.Combine(UserProfile, ".codex-api");
+        if (Directory.Exists(apiHome))
+        {
+            outList.Add(Path.Combine(apiHome, "sessions"));
+            outList.Add(Path.Combine(apiHome, "archived_sessions"));
+        }
+        return outList.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public IReadOnlyList<string> GetCodexAuthFiles()
+    {
+        var outList = new List<string>();
+        foreach (var home in BuildNativeAndWsl(".codex", c => c.CodexHome, "CODEX_HOME"))
+            outList.Add(Path.Combine(home, "auth.json"));
+        return outList;
+    }
+
+    public IReadOnlyList<string> GetAntigravityBrainRoots()
+    {
+        var outList = new List<string>();
+        foreach (var b in BuildNativeAndWsl(".gemini/antigravity/brain", c => string.IsNullOrWhiteSpace(c.AntigravityHome) ? null : Path.Combine(c.AntigravityHome!, "brain"), "TOKENTRACKER_ANTIGRAVITY_HOME"))
+            outList.Add(b);
+        foreach (var b in BuildNativeAndWsl(".gemini/antigravity-ide/brain", _ => null))
+            outList.Add(b);
+        foreach (var b in BuildNativeAndWsl(".gemini/antigravity-cli/brain", _ => null))
+            outList.Add(b);
+
+        // Orca & T3 external hosts on Windows
+        foreach (var sub in new[] { "agy-sessions", "antigravity-chat" })
+        {
+            var orcaRoot = Path.Combine(AppData, "orca", sub);
+            if (!Directory.Exists(orcaRoot)) continue;
+            try
+            {
+                foreach (var dir in Directory.EnumerateDirectories(orcaRoot))
+                    outList.Add(Path.Combine(dir, "brain"));
+            }
+            catch { }
+        }
+        return outList.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public IReadOnlyList<string> GetAntigravitySummaryDbs() =>
+        BuildNativeAndWsl(".gemini/antigravity/conversation_summaries.db", _ => null)
+            .Concat(BuildNativeAndWsl(".gemini/antigravity-ide/conversation_summaries.db", _ => null))
+            .Concat(BuildNativeAndWsl(".gemini/antigravity-cli/conversation_summaries.db", _ => null))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    public IReadOnlyList<string> GetAntigravityCliDirs()
+    {
+        var list = new List<string>();
+        var custom = _customPaths().AgyCliPath;
+        if (!string.IsNullOrWhiteSpace(custom))
+        {
+            var dir = File.Exists(custom) ? Path.GetDirectoryName(custom) : custom;
+            if (!string.IsNullOrEmpty(dir)) list.Add(dir);
+        }
+        list.Add(Path.Combine(PulseDataPaths.DefaultDataDirectory(), "Tools"));
+        list.Add(Path.Combine(LocalAppData, "agy", "bin"));
+        list.Add(Path.Combine(UserProfile, ".local", "bin"));
+        return list;
+    }
+
+    public IReadOnlyList<string> GetDeepSeekSessionRoots() =>
+        BuildNativeAndWsl(".dsh/sessions", c => string.IsNullOrWhiteSpace(c.DeepSeekHome) ? null : Path.Combine(c.DeepSeekHome!, "sessions"), "DSH_HOME")
+            .ToList();
+
+    public IReadOnlyList<string> GetClaudeProjectRoots() =>
+        BuildNativeAndWsl(".claude/projects", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, "projects"), "CLAUDE_CONFIG_DIR")
+            .ToList();
+
+    public IReadOnlyList<string> GetClaudeCredentialFiles() =>
+        BuildNativeAndWsl(".claude/.credentials.json", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, ".credentials.json"))
+            .ToList();
+
+    public IReadOnlyList<string> GetGeminiCliRoots() =>
+        BuildNativeAndWsl(".gemini/tmp", c => string.IsNullOrWhiteSpace(c.GeminiHome) ? null : Path.Combine(c.GeminiHome!, "tmp"), "GEMINI_HOME")
+            .ToList();
+
+    public IReadOnlyList<string> GetOpenCodeDatabaseFiles() =>
+        BuildNativeAndWsl(".local/share/opencode/opencode.db", c => string.IsNullOrWhiteSpace(c.OpenCodeHome) ? null : Path.Combine(c.OpenCodeHome!, "opencode.db"), "OPENCODE_HOME")
+            .ToList();
+
+    public IReadOnlyList<string> GetCommandCodeProjectRoots() =>
+        BuildNativeAndWsl(".commandcode/projects", _ => null).ToList();
+
+    public IReadOnlyList<string> GetCommandCodeAuthFiles() =>
+        BuildNativeAndWsl(".commandcode/auth.json", _ => null).ToList();
+
+    public IReadOnlyList<string> GetTokenHarborConfigFiles() =>
+        BuildNativeAndWsl(".tokenharbor/config.json", _ => null).ToList();
+
+    public string? NormalizeProjectPath(string? rawPath, string sourceFilePath) =>
+        WslPathHelpers.MapWslCwdToUnc(rawPath, sourceFilePath);
+
+    public IDisposable OpenSafeLocalSqliteCopy(string dbPath, out string localDbPath)
+    {
+        if (!WslPathHelpers.IsUncPath(dbPath))
+        {
+            localDbPath = dbPath;
+            return NoopDisposable.Instance;
+        }
+        var tempDir = Path.Combine(Path.GetTempPath(), $"pulse-sqlite-snap-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        localDbPath = Path.Combine(tempDir, Path.GetFileName(dbPath));
+        File.Copy(dbPath, localDbPath, true);
+        foreach (var suf in new[] { "-wal", "-shm", "-journal" })
+        {
+            if (File.Exists(dbPath + suf))
+                File.Copy(dbPath + suf, localDbPath + suf, true);
+        }
+        return new TempDirLease(tempDir);
+    }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public static readonly NoopDisposable Instance = new();
+        public void Dispose() { }
+    }
+
+    private sealed class TempDirLease(string dir) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+        }
+    }
+}

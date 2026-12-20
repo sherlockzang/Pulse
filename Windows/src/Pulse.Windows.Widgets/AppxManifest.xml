@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 com rescap">
+
+  <Identity
+    Name="Pulse.Windows.Widgets"
+    Publisher="CN=PulseLocal"
+    Version="2.6.2.18" />
+
+  <Properties>
+    <DisplayName>Pulse 小组件</DisplayName>
+    <PublisherDisplayName>Pulse</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:AllowExternalContent xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="zh-cn" />
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="PulseWidgets" Executable="PulseWidgetProvider.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Pulse 小组件" Description="AI 配额与 Token 用量小组件" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="PulseWidgetProvider.exe" Arguments="-RegisterProcessAsComServer" DisplayName="Pulse Widget Provider">
+              <com:Class Id="7F4E29B1-58D6-4E0A-A42B-9B7F509E2C11" DisplayName="PulseWidgetProvider" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension Name="com.microsoft.windows.widgets" DisplayName="Pulse" Id="PulseWidgetsApp" PublicFolder="Public">
+            <uap3:Properties>
+              <WidgetProvider>
+                <ProviderIcons>
+                  <Icon Path="Assets\Square44x44Logo.png" />
+                </ProviderIcons>
+                <Activation>
+                  <CreateInstance ClassId="7F4E29B1-58D6-4E0A-A42B-9B7F509E2C11" />
+                </Activation>
+                <TrustedPackageFamilyNames />
+                <Definitions>
+                  <Definition Id="PulseSummary" DisplayName="今日用量" Description="查看今日、近 7 天与近 30 天 AI Token 消耗与估值趋势。" AllowMultiple="true">
+                    <Capabilities>
+                      <Capability><Size Name="small" /></Capability>
+                      <Capability><Size Name="medium" /></Capability>
+                      <Capability><Size Name="large" /></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png" /></Icons>
+                      <Screenshots><Screenshot Path="Assets\Square150x150Logo.png" /></Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition Id="PulseQuotas" DisplayName="实时配额" Description="实时监控各 AI 平台会话与周期额度进度及重置倒计时。" AllowMultiple="true">
+                    <Capabilities>
+                      <Capability><Size Name="small" /></Capability>
+                      <Capability><Size Name="medium" /></Capability>
+                      <Capability><Size Name="large" /></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png" /></Icons>
+                      <Screenshots><Screenshot Path="Assets\Square150x150Logo.png" /></Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition Id="PulseAntigravityQuotas" DisplayName="Antigravity 额度" Description="查看 Gemini 和 Claude / GPT 各自的 5 小时、周额度与重置时间。" AllowMultiple="true">
+                    <Capabilities>
+                      <Capability><Size Name="small" /></Capability>
+                      <Capability><Size Name="medium" /></Capability>
+                      <Capability><Size Name="large" /></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png" /></Icons>
+                      <Screenshots><Screenshot Path="Assets\Square150x150Logo.png" /></Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition Id="PulseDailyModels" DisplayName="今日模型" Description="按今日 Token 用量排序，点按可查看全部模型。" AllowMultiple="true">
+                    <Capabilities>
+                      <Capability><Size Name="small" /></Capability>
+                      <Capability><Size Name="medium" /></Capability>
+                      <Capability><Size Name="large" /></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png" /></Icons>
+                      <Screenshots><Screenshot Path="Assets\Square150x150Logo.png" /></Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition Id="PulseTopModels" DisplayName="热门模型" Description="展示近期消耗最高的 AI 模型排行与占比。" AllowMultiple="true">
+                    <Capabilities>
+                      <Capability><Size Name="small" /></Capability>
+                      <Capability><Size Name="medium" /></Capability>
+                      <Capability><Size Name="large" /></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png" /></Icons>
+                      <Screenshots><Screenshot Path="Assets\Square150x150Logo.png" /></Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                  <Definition Id="PulseHeatmap" DisplayName="活跃热力图" Description="以日历热力图呈现近期每日 AI 使用强度与连续活跃天数。" AllowMultiple="true">
+                    <Capabilities>
+                      <Capability><Size Name="medium" /></Capability>
+                      <Capability><Size Name="large" /></Capability>
+                    </Capabilities>
+                    <ThemeResources>
+                      <Icons><Icon Path="Assets\Square44x44Logo.png" /></Icons>
+                      <Screenshots><Screenshot Path="Assets\Square150x150Logo.png" /></Screenshots>
+                    </ThemeResources>
+                  </Definition>
+                </Definitions>
+              </WidgetProvider>
+            </uap3:Properties>
+          </uap3:AppExtension>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
