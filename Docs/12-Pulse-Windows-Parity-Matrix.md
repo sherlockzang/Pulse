@@ -73,5 +73,5 @@
 ## 五、验证状态边界
 
 - **Mac 开发机限制**：本机为 `macOS arm64` 且仅安装 `.NET 8 Runtime`（无 .NET SDK / Windows 桌面）。
-- **真实 Windows x64 验证**：将通过 GitHub Actions `windows-latest` CI 运行 `dotnet test`、`dotnet publish`（WinUI 3 + Widgets Provider）、`vpk pack` 生成真实安装包 `Pulse-win-Setup.exe`、以及 `verify-velopack-update.ps1` 跨版本更新与防篡改签名验证。
-- **需交互式 Windows 11 桌面环境验收项**：Mica/Acrylic 视觉微调、真实托盘常驻与主窗口打开工作集（<50 MB / <150 MB）实测、Win11 Widgets Board 固定显示、以及商业 Authenticode 代码签名证书（EV/OV）以消除 SmartScreen 提示。
+- **真实 Windows x64 验证（已完成独立审计修复）**：GitHub Actions `windows-latest` CI Run `50568052466`（`14/14` xUnit 测试通过）及 Release Run `50568438059` 已产出并发布已签名的 `win-v2.6.2-beta.1` Pre-release（未影响 macOS `v2.6.2` Latest）。
+- **需交互式 Windows 11 桌面环境验收项**：Mica/Acrylic 视觉微调、真实托盘常驻与主窗口打开工作集（<50 MB / <150 MB）实测、Win11 Widgets Board 固定显示与悬浮组件全屏隐藏实测、以及商业 Authenticode 代码签名证书（EV/OV）以消除 SmartScreen 提示。
