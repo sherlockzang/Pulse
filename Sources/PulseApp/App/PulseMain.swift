@@ -208,7 +208,7 @@ struct PulseSwiftUIApp: App {
         Window("Pulse", id: "dashboard") {
             DashboardSceneBridge(runtime: runtime)
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1240, height: 780)
         .defaultLaunchBehavior(.suppressed)
         .windowToolbarStyle(.unified)
         .commands {

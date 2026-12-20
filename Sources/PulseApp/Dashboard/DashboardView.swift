@@ -213,13 +213,13 @@ struct DashboardView: View {
             pageContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .navigationTitle(ui.activePage.shortTitle)
-                .toolbar { dashboardToolbar }
-                .inspector(isPresented: $ui.showInspector) {
-                    inspectorContent
-                        .inspectorColumnWidth(min: 300, ideal: 350, max: 440)
-                }
         }
-        .frame(minWidth: 1020, minHeight: 660)
+        .toolbar { dashboardToolbar }
+        .inspector(isPresented: $ui.showInspector) {
+            inspectorContent
+                .inspectorColumnWidth(min: 300, ideal: 340, max: 420)
+        }
+        .frame(minWidth: 1080, minHeight: 660)
         .onChange(of: appState.selectedRangePreset) { _, _ in
             ui.resetPagination()
             appState.rangeHeatmap = true
@@ -313,7 +313,7 @@ struct DashboardView: View {
 
     @ToolbarContentBuilder
     private var dashboardToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .principal) {
+        ToolbarItem(placement: .principal) {
             if ui.activePage == .quotas {
                 Picker("显示口径", selection: Binding(
                     get: { appState.preferences.valueMode },
@@ -324,19 +324,17 @@ struct DashboardView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
+                .fixedSize()
             } else {
-                rangeControlBar
-                ControlGroup {
-                    Button("上一周期", systemImage: "chevron.left") { stepPeriod(direction: -1) }
-                        .disabled(!canStepPeriod)
-                    Button("下一周期", systemImage: "chevron.right") { stepPeriod(direction: 1) }
-                        .disabled(!canStepPeriod || isPeriodAtLatest)
-                }
-                .labelStyle(.iconOnly)
+                rangePresetPicker
             }
         }
 
-        ToolbarSpacer(.flexible)
+        if ui.activePage != .quotas {
+            ToolbarItem(placement: .principal) {
+                customRangeToolbarButton
+            }
+        }
 
         ToolbarItemGroup(placement: .primaryAction) {
             Button(appState.preferences.currency == .USD ? "USD" : "CNY") {
@@ -358,16 +356,20 @@ struct DashboardView: View {
                 }
                 .help("导出当前范围数据")
             }
+        }
+
+        ToolbarSpacer(.fixed)
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button("设置", systemImage: "gearshape", action: openSettings)
+                .keyboardShortcut(",", modifiers: .command)
+                .help("打开设置 (⌘,)")
 
             Button("检查器", systemImage: "sidebar.right") {
                 ui.showInspector.toggle()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
             .help("显示或隐藏检查器 (⌥⌘I)")
-
-            Button("设置", systemImage: "gearshape", action: openSettings)
-                .keyboardShortcut(",", modifiers: .command)
-                .help("打开设置 (⌘,)")
         }
     }
 
@@ -710,28 +712,6 @@ struct DashboardView: View {
             }
         }
         return count
-    }
-
-    private var canStepPeriod: Bool {
-        appState.selectedRangePreset != .all && appState.selectedRangePreset != .hours24
-    }
-
-    private var isPeriodAtLatest: Bool {
-        appState.selectedRangePreset != .custom || appState.customEndDate >= PulseDateHelpers.dateRange(for: .today).end
-    }
-
-    private func stepPeriod(direction: Int) {
-        let cal = Calendar.current
-        let current = appState.reportRange
-        let limit = PulseDateHelpers.dateRange(for: .today).end
-        let fullDays = cal.startOfDay(for: current.start) == current.start && cal.startOfDay(for: current.end) == current.end
-        let days = cal.dateComponents([.day], from: current.start, to: current.end).day ?? 1
-        func shift(_ d: Date, _ n: Int) -> Date {
-            if fullDays, let moved = cal.date(byAdding: .day, value: n * days, to: d) { return moved }
-            return d.addingTimeInterval(Double(n) * current.end.timeIntervalSince(current.start))
-        }
-        let end = min(limit, shift(current.end, direction))
-        appState.selectInterval(DateInterval(start: shift(end, -1), end: end))
     }
 
     // MARK: - Page 1: 总览
@@ -2728,61 +2708,90 @@ struct DashboardView: View {
 
     // MARK: - Shared Controls & Helpers
 
-    private var rangeControlBar: some View {
-        let customSegmentInterval: DateInterval? = {
+    private var rangePresetPicker: some View {
+        Picker("时段", selection: Binding<TimeRangePreset?>(
+            get: {
+                let preset = appState.selectedRangePreset
+                return (preset == .custom || preset == .hours24) ? nil : preset
+            },
+            set: { preset in
+                guard let preset else { return }
+                appState.selectedRangePreset = preset
+                appState.selectedBucketId = nil
+                Task { await appState.reloadReports(refreshData: false) }
+            }
+        )) {
+            Text("今天").tag(TimeRangePreset.today)
+            Text("7天").tag(TimeRangePreset.days7)
+            Text("30天").tag(TimeRangePreset.days30)
+            Text("90天").tag(TimeRangePreset.days90)
+            Text("全部").tag(TimeRangePreset.all)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+    }
+
+    private var customRangeToolbarButton: some View {
+        let customInterval: DateInterval? = {
             if appState.selectedRangePreset == .custom, appState.customStartDate < appState.customEndDate {
                 return DateInterval(start: appState.customStartDate, end: appState.customEndDate)
             }
             return appState.savedCustomInterval
         }()
-        return HStack(spacing: 8) {
-            Picker("时段", selection: Binding<TimeRangePreset?>(
-                get: {
-                    let preset = appState.selectedRangePreset
-                    return preset == .hours24 ? nil : preset
-                },
-                set: { preset in
-                    guard let preset else { return }
-                    if preset == .custom {
-                        appState.selectSavedCustomInterval()
-                    } else {
-                        appState.selectedRangePreset = preset
-                        appState.selectedBucketId = nil
-                        Task { await appState.reloadReports(refreshData: false) }
-                    }
-                }
-            )) {
-                Text("今天").tag(TimeRangePreset.today)
-                Text("7 天").tag(TimeRangePreset.days7)
-                Text("30 天").tag(TimeRangePreset.days30)
-                Text("90 天").tag(TimeRangePreset.days90)
-                Text("全部").tag(TimeRangePreset.all)
-                if let customSegmentInterval {
-                    Text(compactCustomSegmentTitle(for: customSegmentInterval))
-                        .monospacedDigit()
-                        .tag(TimeRangePreset.custom)
-                }
+        let isCustomActive = appState.selectedRangePreset == .custom
+        let helpText: String = {
+            if let interval = customInterval {
+                return isCustomActive
+                    ? "当前自定义时段：" + intervalLabel(interval.start, interval.end) + " · 点击编辑（右键可清除）"
+                    : "已保留自定义时段：" + intervalLabel(interval.start, interval.end) + " · 点击切回（右键编辑或清除）"
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            return shortDateRangePillTitle + " · 自定义日期与快捷区间"
+        }()
+        let accessibilityText: String = {
+            if let interval = customInterval {
+                return (isCustomActive ? "编辑自定义时段，" : "切回已保留自定义时段，") + intervalLabel(interval.start, interval.end)
+            }
+            return "选择自定义日期，" + shortDateRangePillTitle
+        }()
 
-            Button {
+        return Button {
+            if !isCustomActive, appState.savedCustomInterval != nil {
+                appState.selectSavedCustomInterval()
+            } else {
                 ui.prepareRange(appState)
                 ui.showCustomRangePopover.toggle()
-            } label: {
-                Label {
-                    Text(shortDateRangePillTitle).monospacedDigit()
-                } icon: {
+            }
+        } label: {
+            if let interval = customInterval {
+                HStack(spacing: 4) {
                     Image(systemName: "calendar")
+                    Text(compactCustomSegmentTitle(for: interval))
+                        .monospacedDigit()
+                }
+                .font(.callout.weight(isCustomActive ? .semibold : .regular))
+                .foregroundStyle(isCustomActive ? Color.accentColor : Color.primary)
+                .fixedSize()
+            } else {
+                Image(systemName: "calendar")
+            }
+        }
+        .popover(isPresented: $ui.showCustomRangePopover, arrowEdge: .bottom) {
+            customRangePopoverContent
+        }
+        .contextMenu {
+            Button("编辑自定义时段…") {
+                ui.prepareRange(appState)
+                ui.showCustomRangePopover = true
+            }
+            if appState.savedCustomInterval != nil {
+                Button("清除已保留时段", role: .destructive) {
+                    appState.clearSavedCustomInterval()
                 }
             }
-            .popover(isPresented: $ui.showCustomRangePopover, arrowEdge: .bottom) {
-                customRangePopoverContent
-            }
-            .help(customSegmentInterval.map { "已保留自定义时段：" + intervalLabel($0.start, $0.end) + " · 点击编辑" } ?? (shortDateRangePillTitle + " · 自定义日期与快捷区间"))
-            .accessibilityLabel("选择日期，" + shortDateRangePillTitle)
         }
+        .help(helpText)
+        .accessibilityLabel(accessibilityText)
     }
 
     private func compactCustomSegmentTitle(for interval: DateInterval) -> String {
@@ -2797,17 +2806,17 @@ struct DashboardView: View {
             && cal.component(.year, from: max(interval.start, endInc)) == currentYear
         if fullDayStart && fullDayEnd {
             df.dateFormat = sameYearAsNow ? "M/d" : "yy/M/d"
-            return sameDay ? df.string(from: interval.start) : "\(df.string(from: interval.start))–\(df.string(from: endInc))"
+            return sameDay ? df.string(from: interval.start) : "\(df.string(from: interval.start))-\(df.string(from: endInc))"
         }
         if sameDay {
             df.dateFormat = "M/d"
             let tf = DateFormatter()
             tf.dateFormat = "HH:mm"
             let endClock = fullDayEnd ? "24:00" : tf.string(from: interval.end)
-            return "\(df.string(from: interval.start)) \(tf.string(from: interval.start))–\(endClock)"
+            return "\(df.string(from: interval.start)) \(tf.string(from: interval.start))-\(endClock)"
         }
         df.dateFormat = sameYearAsNow ? "M/d" : "yy/M/d"
-        return "\(df.string(from: interval.start))–\(df.string(from: max(interval.start, endInc)))"
+        return "\(df.string(from: interval.start))-\(df.string(from: max(interval.start, endInc)))"
     }
 
     private var customRangePopoverContent: some View {
