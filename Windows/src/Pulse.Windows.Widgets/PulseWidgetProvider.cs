@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Windows.Widgets;
 using Microsoft.Windows.Widgets.Providers;
 using Pulse.Core.Widgets;
 
