@@ -124,12 +124,15 @@ public sealed record TrendSeries(
     {
         var zone = tz ?? TimeZoneInfo.Local;
         var groups = new Dictionary<DateTimeOffset, TrendSample>();
-        foreach (var (slot, sample) in report.TrendSamples)
+        if (report.TrendSamples is not null)
         {
-            var (ivStart, _) = scale.GetInterval(slot, zone);
-            if (!groups.TryGetValue(ivStart, out var acc))
-                groups[ivStart] = acc = new TrendSample();
-            acc.Merge(sample);
+            foreach (var (slot, sample) in report.TrendSamples)
+            {
+                var (ivStart, _) = scale.GetInterval(slot, zone);
+                if (!groups.TryGetValue(ivStart, out var acc))
+                    groups[ivStart] = acc = new TrendSample();
+                acc.Merge(sample);
+            }
         }
 
         var bins = new List<TrendBin>(groups.Count);

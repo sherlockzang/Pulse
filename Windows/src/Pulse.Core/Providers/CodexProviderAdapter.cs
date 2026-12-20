@@ -180,7 +180,7 @@ public sealed class CodexProviderAdapter : IProviderAdapter
             var health = new ProviderHealthRecord(
                 ProviderId.Codex, status, srcLabel, now,
                 windows.FirstOrDefault()?.CapturedAt, ok ? 0 : 1,
-                read?.RetryAfter, errMsg, detail);
+                read?.RetryAfter is { } ra ? now + ra : null, errMsg, detail);
             perAccount[id] = new ProviderQuotaState(ProviderId.Codex, health, windows);
         }
 
@@ -193,14 +193,15 @@ public sealed class CodexProviderAdapter : IProviderAdapter
         var overallOk = available > 0;
         var summarySource = online ? "ChatGPT 额度 · 本地用量" : "本地 Codex 会话日志";
         var firstErr = overallOk ? null : perAccount.Values.Select(s => s.Health.ErrorMessage).FirstOrDefault(m => !string.IsNullOrEmpty(m));
-        var retryMin = overallOk ? null : perAccount.Values.Select(s => s.Health.RetryAfter).Where(r => r.HasValue).Min();
+        var retryAt = overallOk ? null : perAccount.Values.Select(s => s.Health.RetryAfter).Where(r => r.HasValue).Min();
+        TimeSpan? retryAfter = retryAt is { } rt && rt > now ? rt - now : null;
 
         return new ProviderFetchResult(
             ProviderId.Codex,
             overallOk ? ProviderHealthStatus.Normal : ProviderHealthStatus.Stale,
             summarySource,
             allLiveWindows.Count > 0 ? allLiveWindows : perAccount.Values.SelectMany(s => s.Windows).ToList(),
-            retryMin,
+            retryAfter,
             firstErr,
             $"已同步 {available}/{directory.Accounts.Count} 个账号。{detail}",
             new CodexAccountReport(directory, perAccount));
