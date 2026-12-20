@@ -63,17 +63,15 @@ struct TimeEndpoint: View {
 }
 
 extension DashboardUIState {
-    private static let savedRangeKey = "dashboard.lastCustomInterval"
-
-    func rememberRange(_ interval: DateInterval) {
-        UserDefaults.standard.set([interval.start, interval.end], forKey: Self.savedRangeKey)
-    }
-
     func prepareRange(_ app: PulseAppState) {
-        if let dates = UserDefaults.standard.array(forKey: Self.savedRangeKey) as? [Date],
-           dates.count == 2, dates[0] < dates[1], dates[0] <= Date() {
-            draftStart = dates[0]
-            draftEnd = dates[1]
+        if app.selectedRangePreset == .custom, app.customStartDate < app.customEndDate {
+            draftStart = app.customStartDate
+            draftEnd = app.customEndDate
+            return
+        }
+        if let saved = app.savedCustomInterval {
+            draftStart = saved.start
+            draftEnd = saved.end
             return
         }
         let range = app.reportRange
@@ -96,14 +94,22 @@ struct RangeEditor: View {
             Text("\(TimeZone.current.identifier) · 包含开始，不含结束 · 每 30 分钟一段")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                if !valid { Text(ui.draftStart > Date() ? "开始时间不能晚于现在" : "结束须晚于开始").foregroundStyle(.orange) }
+                if !valid {
+                    Text(ui.draftStart > Date() ? "开始时间不能晚于现在" : "结束须晚于开始").foregroundStyle(.orange)
+                } else if appState.savedCustomInterval != nil {
+                    Button("清除保留") {
+                        appState.clearSavedCustomInterval()
+                        close()
+                    }
+                    .buttonStyle(.link)
+                    .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("取消", action: close).keyboardShortcut(.cancelAction)
                 Button("应用") {
                     let interval = DateInterval(start: ui.draftStart, end: ui.draftEnd)
-                    ui.rememberRange(interval)
                     close()
-                    appState.selectInterval(interval)
+                    appState.saveAndSelectCustomInterval(interval)
                 }.keyboardShortcut(.defaultAction).disabled(!valid)
             }
         }

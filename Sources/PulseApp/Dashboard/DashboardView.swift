@@ -2729,17 +2729,27 @@ struct DashboardView: View {
     // MARK: - Shared Controls & Helpers
 
     private var rangeControlBar: some View {
-        HStack(spacing: 8) {
+        let customSegmentInterval: DateInterval? = {
+            if appState.selectedRangePreset == .custom, appState.customStartDate < appState.customEndDate {
+                return DateInterval(start: appState.customStartDate, end: appState.customEndDate)
+            }
+            return appState.savedCustomInterval
+        }()
+        return HStack(spacing: 8) {
             Picker("时段", selection: Binding<TimeRangePreset?>(
                 get: {
                     let preset = appState.selectedRangePreset
-                    return preset == .custom || preset == .hours24 ? nil : preset
+                    return preset == .hours24 ? nil : preset
                 },
                 set: { preset in
                     guard let preset else { return }
-                    appState.selectedRangePreset = preset
-                    appState.selectedBucketId = nil
-                    Task { await appState.reloadReports(refreshData: false) }
+                    if preset == .custom {
+                        appState.selectSavedCustomInterval()
+                    } else {
+                        appState.selectedRangePreset = preset
+                        appState.selectedBucketId = nil
+                        Task { await appState.reloadReports(refreshData: false) }
+                    }
                 }
             )) {
                 Text("今天").tag(TimeRangePreset.today)
@@ -2747,6 +2757,11 @@ struct DashboardView: View {
                 Text("30 天").tag(TimeRangePreset.days30)
                 Text("90 天").tag(TimeRangePreset.days90)
                 Text("全部").tag(TimeRangePreset.all)
+                if let customSegmentInterval {
+                    Text(compactCustomSegmentTitle(for: customSegmentInterval))
+                        .monospacedDigit()
+                        .tag(TimeRangePreset.custom)
+                }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
@@ -2765,9 +2780,34 @@ struct DashboardView: View {
             .popover(isPresented: $ui.showCustomRangePopover, arrowEdge: .bottom) {
                 customRangePopoverContent
             }
-            .help(shortDateRangePillTitle + " · 自定义日期与快捷区间")
+            .help(customSegmentInterval.map { "已保留自定义时段：" + intervalLabel($0.start, $0.end) + " · 点击编辑" } ?? (shortDateRangePillTitle + " · 自定义日期与快捷区间"))
             .accessibilityLabel("选择日期，" + shortDateRangePillTitle)
         }
+    }
+
+    private func compactCustomSegmentTitle(for interval: DateInterval) -> String {
+        let cal = Calendar.current
+        let fullDayStart = cal.startOfDay(for: interval.start) == interval.start
+        let fullDayEnd = cal.startOfDay(for: interval.end) == interval.end
+        let df = DateFormatter()
+        let endInc = interval.end.addingTimeInterval(-1)
+        let sameDay = cal.isDate(interval.start, inSameDayAs: max(interval.start, endInc))
+        let currentYear = cal.component(.year, from: Date())
+        let sameYearAsNow = cal.component(.year, from: interval.start) == currentYear
+            && cal.component(.year, from: max(interval.start, endInc)) == currentYear
+        if fullDayStart && fullDayEnd {
+            df.dateFormat = sameYearAsNow ? "M/d" : "yy/M/d"
+            return sameDay ? df.string(from: interval.start) : "\(df.string(from: interval.start))–\(df.string(from: endInc))"
+        }
+        if sameDay {
+            df.dateFormat = "M/d"
+            let tf = DateFormatter()
+            tf.dateFormat = "HH:mm"
+            let endClock = fullDayEnd ? "24:00" : tf.string(from: interval.end)
+            return "\(df.string(from: interval.start)) \(tf.string(from: interval.start))–\(endClock)"
+        }
+        df.dateFormat = sameYearAsNow ? "M/d" : "yy/M/d"
+        return "\(df.string(from: interval.start))–\(df.string(from: max(interval.start, endInc)))"
     }
 
     private var customRangePopoverContent: some View {
@@ -2901,12 +2941,9 @@ struct DashboardView: View {
     }
 
     private func applyCustomRange(start: Date, end: Date) {
-        appState.customStartDate = start
-        appState.customEndDate = Calendar.current.dateInterval(of: .day, for: end)?.end ?? end
-        appState.selectedRangePreset = .custom
-        appState.selectedBucketId = nil
+        let exclusiveEnd = Calendar.current.dateInterval(of: .day, for: end)?.end ?? end
         ui.showCustomRangePopover = false
-        Task { await appState.reloadReports(refreshData: false) }
+        appState.saveAndSelectCustomInterval(DateInterval(start: start, end: exclusiveEnd))
     }
 
     private func formatCompactCount(_ n: Int) -> String {

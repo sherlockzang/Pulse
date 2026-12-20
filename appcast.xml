@@ -6,6 +6,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.1.1</title>
+      <pubDate>Sun, 20 Dec 2026 14:08:36 +0000</pubDate>
+      <sparkle:version>24</sparkle:version>
+      <sparkle:shortVersionString>3.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.1.1</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.1.1 · 自定义时段保留</strong></p>
+        <ul>
+          <li>自定义时间范围与当前选项跨预设切换、页面切换与重启自动保留。</li>
+          <li>工具栏分段控件在存在已保留的自定义时段时，会在「全部」右侧显示紧凑日期分段，一键即可切回。</li>
+          <li>日历弹窗优先回显当前或已保留的自定义时段，并支持「清除保留」；临时下钻不会覆盖保存的自定义区间。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li>Custom time ranges and active presets now persist across preset switches, page navigation, and restarts.</li>
+          <li>A compact clickable custom segment remains next to All in the toolbar picker for one-click switching back.</li>
+          <li>The range editor pre-fills the saved interval with a Clear button, and temporary drill-downs leave it untouched.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.1.1/Pulse-3.1.1.zip" length="4174412" type="application/octet-stream" sparkle:edSignature="M5OH7UzahLhZh0bGe4ub6AOz/LT9NvE42XiVoTMBxKiCaT7rEPcI1n0wKpQhOg60cFcSwYynsNvfMhWrtgKJDQ=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.1.0</title>
       <pubDate>Sun, 20 Dec 2026 13:56:37 +0000</pubDate>
       <sparkle:version>23</sparkle:version>
@@ -142,6 +166,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: BzIciQtYpdT7oyOO4uWyjbhTC7ctnM9RUB5HPEVj8PT6vfeskq5KWCfHPJYHiRE6j0W7/FhSmzHhmP4oyHzrCA==
-length: 11372
+edSignature: gi94ZtVUY7pwaF7/Xef9CqOGkmItthwB/HIz5dAQQfYzJ9tvLHsDFVlB01OM+an7dbnEoz/XJACehmuUM4xaCQ==
+length: 13155
 -->
