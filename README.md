@@ -42,7 +42,7 @@ Click the menu bar icon to check your remaining Codex (multi-account supported) 
 
 Select a heatmap day for its hourly and model breakdown, zoom from months to half hours, or select a project's session count. Local time ranges include the start and exclude the end. Costs are API estimates. Missing observations stay unknown.
 
-[3.1.2 工具栏精简 · Toolbar cleanup](Docs/releases/3.1.2.md) · [3.1.1 自定义时段保留 · Persistent custom range](Docs/releases/3.1.1.md) · [3.1.0 原生 UI 重构 · Native UI refresh](Docs/releases/3.1.0.md) · [3.0.2 菜单栏密度 · Menu bar density](Docs/releases/3.0.2.md) · [3.0.1 快览修复 · Panel fix](Docs/releases/3.0.1.md) · [3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
+[3.1.3 工具栏修复 · Toolbar fix](Docs/releases/3.1.3.md) · [3.1.2 工具栏精简 · Toolbar cleanup](Docs/releases/3.1.2.md) · [3.1.1 自定义时段保留 · Persistent custom range](Docs/releases/3.1.1.md) · [3.1.0 原生 UI 重构 · Native UI refresh](Docs/releases/3.1.0.md) · [3.0.2 菜单栏密度 · Menu bar density](Docs/releases/3.0.2.md) · [3.0.1 快览修复 · Panel fix](Docs/releases/3.0.1.md) · [3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
 
 ## 多账号 · Multiple accounts
 
@@ -56,7 +56,7 @@ Pulse recognizes the default Codex login and connected AI Switcher desktop profi
 
 - **首次安装 · First install**　从 [Releases](https://github.com/sherlockzang/Pulse/releases/latest) 下载 DMG，打开后将 Pulse 拖至「应用程序」。<br>Download the DMG, open it, and drag Pulse to Applications.
 - **已有用户 · Existing users**　在「设置 → 软件更新」检查更新，下载后选择安装并重新启动。<br>Open **Settings → Software Update** in Pulse, check for updates, then install and relaunch.
-- **签名 · Signing**　3.1.2 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.1.2 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+- **签名 · Signing**　3.1.3 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.1.3 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
 
 ### Windows (Beta)
 

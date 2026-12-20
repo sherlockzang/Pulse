@@ -208,18 +208,18 @@ struct DashboardView: View {
             set: { ui.sidebarHidden = $0 == .detailOnly }
         )) {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 214, max: 280)
         } detail: {
             pageContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .navigationTitle(ui.activePage.shortTitle)
+                .toolbar { dashboardToolbar }
+                .inspector(isPresented: $ui.showInspector) {
+                    inspectorContent
+                        .inspectorColumnWidth(min: 280, ideal: 320, max: 400)
+                }
         }
-        .toolbar { dashboardToolbar }
-        .inspector(isPresented: $ui.showInspector) {
-            inspectorContent
-                .inspectorColumnWidth(min: 300, ideal: 340, max: 420)
-        }
-        .frame(minWidth: 1080, minHeight: 660)
+        .frame(minWidth: 1120, minHeight: 660)
         .onChange(of: appState.selectedRangePreset) { _, _ in
             ui.resetPagination()
             appState.rangeHeatmap = true
@@ -313,7 +313,7 @@ struct DashboardView: View {
 
     @ToolbarContentBuilder
     private var dashboardToolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
+        ToolbarItemGroup(placement: .principal) {
             if ui.activePage == .quotas {
                 Picker("显示口径", selection: Binding(
                     get: { appState.preferences.valueMode },
@@ -327,14 +327,11 @@ struct DashboardView: View {
                 .fixedSize()
             } else {
                 rangePresetPicker
-            }
-        }
-
-        if ui.activePage != .quotas {
-            ToolbarItem(placement: .principal) {
                 customRangeToolbarButton
             }
         }
+
+        ToolbarSpacer(.flexible)
 
         ToolbarItemGroup(placement: .primaryAction) {
             Button(appState.preferences.currency == .USD ? "USD" : "CNY") {
@@ -356,11 +353,7 @@ struct DashboardView: View {
                 }
                 .help("导出当前范围数据")
             }
-        }
 
-        ToolbarSpacer(.fixed)
-
-        ToolbarItemGroup(placement: .primaryAction) {
             Button("设置", systemImage: "gearshape", action: openSettings)
                 .keyboardShortcut(",", modifiers: .command)
                 .help("打开设置 (⌘,)")
