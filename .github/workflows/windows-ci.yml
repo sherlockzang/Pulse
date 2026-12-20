@@ -27,7 +27,7 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Restore & run xUnit parity tests
         run: |
-          dotnet test Windows/src/Pulse.Core.Tests/Pulse.Core.Tests.csproj -c Release --verbosity normal
+          dotnet test Windows/src/Pulse.Core.Tests/Pulse.Core.Tests.csproj -c Release --logger "console;verbosity=detailed"
 
   winui-build-and-velopack:
     name: WinUI 3 Build, Widgets & Velopack E2E
