@@ -28,6 +28,7 @@ struct MenuBarMetricItem: Equatable, Sendable {
 struct MenuBarProviderGroup: Equatable, Sendable {
     let provider: ProviderID
     let items: [MenuBarMetricItem]
+    var accountTag: String? = nil
 }
 
 /// Pixel-accurate monochrome template `NSImage` compositor matching `ai-usage-menubar` (Image 1).
@@ -69,7 +70,7 @@ enum MenuBarStatusImageRenderer {
         )
         let separator = textRun("·", font: microFont)
 
-        let entries = groups.map { group -> (provider: ProviderID, runs: [MetricRun], sharedSuffix: TextRun?, width: CGFloat) in
+        let entries = groups.map { group -> (provider: ProviderID, runs: [MetricRun], sharedSuffix: TextRun?, tag: TextRun?, width: CGFloat) in
             let allPercent = !group.items.isEmpty && group.items.allSatisfy { $0.suffix == "%" }
             let sharedSuffix: TextRun? = (allPercent && group.items.count > 1) ? textRun("%", font: microFont) : nil
             let runs = group.items.map { item -> MetricRun in
@@ -90,8 +91,10 @@ enum MenuBarStatusImageRenderer {
             let valuesW = runs.map(\.width).reduce(0, +)
                 + sepW
                 + (sharedSuffix == nil ? 0 : suffixSpacing + sharedSuffix!.width)
-            let totalW = iconSize + (runs.isEmpty ? 0 : iconTextSpacing + ceil(valuesW))
-            return (group.provider, runs, sharedSuffix, totalW)
+            let tag = group.accountTag.map { textRun($0, font: microFont) }
+            let tagWidth = tag.map { $0.width + iconTextSpacing } ?? 0
+            let totalW = iconSize + tagWidth + (runs.isEmpty ? 0 : iconTextSpacing + ceil(valuesW))
+            return (group.provider, runs, sharedSuffix, tag, totalW)
         }
 
         let trailingRun = trailingText.map { textRun($0, font: font) }
@@ -121,6 +124,11 @@ enum MenuBarStatusImageRenderer {
                     fraction: 1
                 )
                 x += iconSize
+                if let tag = entry.tag {
+                    x += iconTextSpacing
+                    (tag.text as NSString).draw(at: NSPoint(x: x, y: midY - tag.size.height / 2), withAttributes: microAttrs)
+                    x += tag.width
+                }
 
                 if !entry.runs.isEmpty {
                     x += iconTextSpacing
@@ -300,6 +308,25 @@ final class MenuBarController: NSObject {
         sessionsItem.target = self
         menu.addItem(sessionsItem)
 
+        if appState.preferences.trackedProviders.contains(.codex), !appState.codexDirectory.accounts.isEmpty {
+            let select = NSMenuItem(title: "菜单栏 Codex 账号", action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            func choice(_ title: String, id: String?, checked: Bool) {
+                let item = NSMenuItem(title: title, action: #selector(menuSelectCodex(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = id
+                item.state = checked ? .on : .off
+                choices.addItem(item)
+            }
+            choice("自动跟随", id: nil, checked: appState.codexFollowsDesktop)
+            choices.addItem(.separator())
+            for account in appState.codexDirectory.accounts {
+                choice(appState.codexName(account) + (account.id == appState.activeCodexID ? " · 当前" : ""),
+                       id: account.id, checked: appState.preferences.codexMenuPin == account.id)
+            }
+            select.submenu = choices
+            menu.addItem(select)
+        }
         menu.addItem(.separator())
 
         let currentMode = appState.preferences.valueMode == .remaining ? "剩余" : "已用"
@@ -337,6 +364,9 @@ final class MenuBarController: NSObject {
         statusItem?.menu = nil
     }
 
+    @objc private func menuSelectCodex(_ sender: NSMenuItem) {
+        appState.selectCodexAccount(sender.representedObject as? String)
+    }
     @objc private func menuRefresh() {
         Task { await appState.refreshAll(force: true) }
     }
@@ -491,6 +521,10 @@ final class MenuBarController: NSObject {
             let _ = appState.preferences.currency
             let _ = appState.preferences.tokenUnitStyle
             let _ = appState.quotaStates
+            let _ = appState.codexDirectory
+            let _ = appState.activeCodexID
+            let _ = appState.preferences.codexNotes
+            let _ = appState.preferences.codexMenuPin
             let _ = appState.todaySummary
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -549,7 +583,7 @@ final class MenuBarController: NSObject {
             if items.isEmpty && !selected.isEmpty {
                 items.append(MenuBarMetricItem(label: nil, valueText: "—", suffix: nil, isStale: false, isAtRisk: false))
             }
-            groups.append(MenuBarProviderGroup(provider: pid, items: items))
+            groups.append(MenuBarProviderGroup(provider: pid, items: items, accountTag: pid == .codex ? appState.codexStatusTag : nil))
         }
 
         let trailing: String?
@@ -636,7 +670,18 @@ final class MenuBarController: NSObject {
         let modeText = appState.preferences.valueMode == .remaining ? "剩余" : "已用"
         var chunks: [String] = ["Pulse"]
         for pid in appState.preferences.providerOrder where appState.preferences.trackedProviders.contains(pid) && appState.preferences.menuBarVisibleProviders.contains(pid) {
-            if pid == .antigravity, let state = appState.quotaStates[pid], !state.windows.isEmpty {
+            if pid == .codex, let account = appState.menuCodexAccount, let state = appState.quotaStates[pid] {
+                var details = ["Codex · " + appState.codexName(account) + (appState.codexFollowsDesktop ? "（跟随）" : "（固定）")]
+                for w in state.displayWindows where w.poolId == "codex" {
+                    guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
+                    details.append("\(w.windowId == "weekly" ? "本周" : "5 小时")\(modeText) \(quotaPercentage(value))")
+                }
+                if let count = state.resetCardWindow?.activeResets(at: Date()).availableCount {
+                    details.append("重置卡 \(count) 张")
+                }
+                if state.requiresConfirmation(at: Date()) { details.append("待确认") }
+                chunks.append(details.joined(separator: " · "))
+            } else if pid == .antigravity, let state = appState.quotaStates[pid], !state.windows.isEmpty {
                 for w in state.displayWindows where w.poolId == appState.preferences.antigravityPinnedPoolId {
                     guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
                     let stale = state.hasRefreshIssue || (w.resetsAt.map { $0 <= Date() } ?? false)

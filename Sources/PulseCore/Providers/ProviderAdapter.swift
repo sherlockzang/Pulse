@@ -93,6 +93,7 @@ public struct ProviderFetchResult: Sendable {
     public let retryAfter: Date?
     public let errorMessage: String?
     public let diagnosticsDetail: String?
+    public let codexAccounts: CodexAccountReport?
 
     public init(
         provider: ProviderID,
@@ -101,7 +102,8 @@ public struct ProviderFetchResult: Sendable {
         windows: [QuotaWindowSnapshot] = [],
         retryAfter: Date? = nil,
         errorMessage: String? = nil,
-        diagnosticsDetail: String? = nil
+        diagnosticsDetail: String? = nil,
+        codexAccounts: CodexAccountReport? = nil
     ) {
         self.provider = provider
         self.status = status
@@ -110,6 +112,7 @@ public struct ProviderFetchResult: Sendable {
         self.retryAfter = retryAfter
         self.errorMessage = errorMessage
         self.diagnosticsDetail = diagnosticsDetail
+        self.codexAccounts = codexAccounts
     }
 }
 
@@ -125,6 +128,13 @@ public enum NetworkDisclosures {
     public static let all: [NetworkEndpointDisclosure] = [
         NetworkEndpointDisclosure(
             provider: .codex,
+            endpoint: "Codex 登录目录、AI Switcher/accounts.json 与已关联的 .aisw 配置",
+            purpose: "识别已登录账号和前台配置，备注仅保存在本机；不修改登录状态",
+            nature: "本机只读，可关闭自动复用",
+            requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .codex,
             endpoint: "本地 ~/.codex/sessions/**/*.jsonl(.zst)",
             purpose: "增量读取 token_usage_record 用量与 rate_limits 额度快照",
             nature: "仅本地（默认）",
@@ -133,7 +143,7 @@ public enum NetworkDisclosures {
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET https://chatgpt.com/backend-api/wham/usage",
-            purpose: "实时刷新 5h/7d、Spark 池及可用积分",
+            purpose: "按已登录账号分别刷新 5 小时、周额度、Spark、积分和重置卡数",
             nature: "内部端点（可选授权）",
             requiresOptIn: true
         ),

@@ -368,6 +368,7 @@ struct SettingsView: View {
             Section("自动读取本机已登录会话（只读）") {
                 Toggle("自动复用 Codex / Antigravity / Claude 本机凭据", isOn: $appState.preferences.autoAuthEnabled)
                     .onChange(of: appState.preferences.autoAuthEnabled) { _, _ in
+                        appState.codexLoginChanged(force: true)
                         Task { await appState.refreshAll(force: true) }
                     }
                 HStack {
@@ -386,14 +387,13 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section("Codex") {
+                CodexAccountSettings(appState: appState)
                 LabeledContent("本地会话日志", value: "~/.codex/sessions & archived_sessions（增量只读）")
                 Toggle("只读查询实时额度与重置卡", isOn: $appState.preferences.codexOnlineOptIn)
                     .onChange(of: appState.preferences.codexOnlineOptIn) { _, _ in
-                        if appState.preferences.trackedProviders.contains(.codex) {
-                            Task { await appState.refreshProvider(.codex) }
-                        }
+                        appState.codexLoginChanged(force: true)
                     }
-                Text("显示可用张数和到期时间。Pulse 不会兑换重置卡。")
+                Text("逐个账号只读查询可用张数和到期时间。Pulse 不会兑换重置卡。")
                     .font(.caption).foregroundStyle(.secondary)
                 if appState.preferences.codexOnlineOptIn {
                     APIKeyRow(label: "Access Token（可选）", account: "codex.oauth.accessToken", appState: appState, row: ui.apiKeyRow(for: "codex.oauth.accessToken", saved: appState.keychain.readSecret(account: "codex.oauth.accessToken") != nil))
@@ -755,7 +755,8 @@ private struct APIKeyRow: View {
                 if appState.keychain.writeSecret(row.input.trimmingCharacters(in: .whitespacesAndNewlines), account: account) {
                     row.input = ""
                     row.saved = true
-                    Task { await appState.refreshAll(force: true) }
+                    if account.hasPrefix("codex.oauth.") { appState.codexLoginChanged(force: true) }
+                    else { Task { await appState.refreshAll(force: true) } }
                 }
             }
             .disabled(row.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -763,6 +764,7 @@ private struct APIKeyRow: View {
                 Button("清除") {
                     _ = appState.keychain.deleteSecret(account: account)
                     row.saved = false
+                    if account.hasPrefix("codex.oauth.") { appState.codexLoginChanged(force: true) }
                 }
             }
         }

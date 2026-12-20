@@ -6,6 +6,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 2.7.0</title>
+      <pubDate>Sun, 20 Dec 2026 02:11:08 GMT</pubDate>
+      <sparkle:version>19</sparkle:version>
+      <sparkle:shortVersionString>2.7.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v2.7.0</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 2.7.0 · 版本更新</strong></p>
+        <ul>
+          <li>菜单栏快览和「实时配额」按账号列出 Codex 的 5 小时和周额度、重置卡与到期时间。</li>
+          <li>菜单栏默认跟随当前 Codex 窗口，也可手动固定；不同账号有独立备注和颜色。</li>
+          <li>退出登录的账号自动隐藏，重新登录后恢复备注和固定设置。每个账号独立查询并缓存额度。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li>The menu bar panel and Quotas page list five-hour and weekly quotas, reset cards, and expiry dates for each Codex account.</li>
+          <li>Follow the active Codex window by default or pin an account. Each account has its own notes and color.</li>
+          <li>Signed-out accounts disappear and regain their notes and pin on return. Each account refreshes and caches independently.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v2.7.0/Pulse-2.7.0.zip" length="3928583" type="application/octet-stream" sparkle:edSignature="l2bW9CIwjhPzXBljVE/JNzeBtYmsx309O+Y/TbPFdI4fFnV1HH0ahwACEyJmAfWbAyLgfVQJKKEVoRjCeIkpBw=="/>
+    </item>
+    <item>
       <title>Pulse 2.6.2</title>
       <pubDate>Sun, 20 Dec 2026 01:19:30 GMT</pubDate>
       <sparkle:version>18</sparkle:version>
@@ -40,6 +64,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: r/z09Qtdy4J6EIR2H1tzGynTcJYHPSo01bdCxjnz5U4g1xoWWAPG8ZL1M8sSFQkZsqdTR8u4Maa1/mjVcw77Dg==
-length: 3243
+edSignature: UV5psu2PzRd0Ph77vMOhqyDOLKsH4IL8wDaGJureEXnCvH19uiL1Pi74o9DV32zq2XMk2jbSKEYSHphrP1rPBg==
+length: 4995
 -->

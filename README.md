@@ -5,8 +5,8 @@
 <h1 align="center">Pulse</h1>
 
 <p align="center">
-  在 macOS 菜单栏查看 AI 额度、Token 用量和预估费用。<br>
-  Track AI quotas, token usage, and estimated API costs from the macOS menu bar.
+  在 macOS 菜单栏按账号查看 Codex 的额度与重置卡，并查看各工具的 Token 用量和预估费用。<br>
+  Track Codex quotas and reset cards per account, plus token usage and estimated API costs across tools, from the macOS menu bar.
 </p>
 
 <p align="center">
@@ -20,24 +20,30 @@
 
 ## 用 Pulse 能看到什么？ · What can you see?
 
-单击菜单栏图标，查看 Codex 和 Antigravity 还剩多少额度、何时重置。切到「今日用量」即可查看各工具消耗的 Token，包括按量计费的 DeepSeek。想知道哪个项目花得最多，点图表按钮打开总览。
+单击菜单栏图标，查看每个 Codex 账号和 Antigravity 还剩多少额度、何时重置。切到「今日用量」即可查看各工具消耗的 Token，包括按量计费的 DeepSeek。想知道哪个项目花得最多，点图表按钮打开总览。
 
-Click the menu bar icon to see how much Codex and Antigravity quota you have left and when it resets. Switch to **Today** for token counts, including pay-as-you-go DeepSeek usage. Open the dashboard with the chart button to see which projects cost the most.
+Click the menu bar icon to see how much quota each Codex account and Antigravity have left, and when it resets. Switch to **Today** for token counts, including pay-as-you-go DeepSeek usage. Open the dashboard with the chart button to see which projects cost the most.
 
 | 功能 · Feature | 中文 | English |
 | --- | --- | --- |
-| Codex | 并排查看 5 小时和周额度，展开可用重置卡的到期明细。 | Compare five-hour and weekly limits. Expand the reset cards to see when each one expires. |
+| Codex | 按登录账号并排查看 5 小时和周额度、重置卡和到期时间。菜单栏可自动跟随或固定账号，支持本机备注。 | Compare five-hour and weekly limits, reset cards, and expiration dates per account. Follow the active Codex window or pin an account. Add local aliases. |
 | Antigravity | 分别查看 Gemini 和 Claude / GPT 的额度与重置时间。 | See separate quota windows and reset times for Gemini and Claude / GPT. |
 | DeepSeek | 查看今日用量、近 30 天用量及 API 费用估算。 | Check today’s usage, 30-day totals, and estimated API costs. |
 | 分析 · Analytics | 按工具、模型、项目或会话筛选，查看热力图，导出 CSV 或 JSON。 | Filter by tool, model, project, or session. Explore the heatmap and export CSV or JSON. |
 | 费用 · Costs | 对比 API 估算、实际账单和订阅月费。金额前的 `≥` 表示只计入已定价的用量。 | Compare API estimates, recorded charges, and subscriptions. A `≥` marks a lower bound when some usage lacks pricing. |
 | 小组件 · Widgets | 六款桌面小组件，涵盖今日用量、配额、模型排行和活跃热力图。 | Six desktop widgets cover daily usage, quotas, model rankings, and activity. |
 
+## 多账号 · Multiple accounts
+
+Pulse 可读取标准 Codex 登录和 AI Switcher 中已连接的桌面账号。相同账号只显示一次。点击菜单栏的账号行查看明细、编辑备注或固定账号。退出后该账号自动隐藏，重新登录后恢复备注。只改变 Pulse 的显示，不切换 Codex 登录。「今日用量」仍按工具汇总。
+
+Pulse recognizes the default Codex login and connected AI Switcher desktop profiles. Duplicate logins appear once. Expand an account in the menu bar to view details, rename it locally, or pin it. Signed-out accounts disappear and regain their aliases on return. This selection only affects Pulse. Daily usage stays grouped by tool.
+
 ## 安装与更新 · Install and update
 
 - **首次安装 · First install**　从 [Releases](https://github.com/sherlockzang/Pulse/releases/latest) 下载 DMG，打开后将 Pulse 拖至「应用程序」。<br>Download the DMG, open it, and drag Pulse to Applications.
 - **已有用户 · Existing users**　在「设置 → 软件更新」检查更新，下载后选择安装并重新启动。<br>Open **Settings → Software Update** in Pulse, check for updates, then install and relaunch.
-- **签名 · Signing**　2.6.2 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 2.6.2 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+- **签名 · Signing**　2.7.0 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 2.7.0 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
 
 ## 数据来源 · Data sources
 

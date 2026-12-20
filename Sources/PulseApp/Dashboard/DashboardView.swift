@@ -87,6 +87,7 @@ final class DashboardUIState {
         didSet { UserDefaults.standard.set(sidebarHidden, forKey: "dashboard.sidebarHidden") }
     }
     var showResetDetails = false
+    var codexExpandedResets: Set<String> = []
     var requestModelList = false
     var dailyPage = 0
     var modelPage = 0
@@ -567,7 +568,7 @@ struct DashboardView: View {
                                 let pool = pid == .codex ? "codex" : appState.preferences.antigravityPinnedPoolId
                                 HStack {
                                     ProviderIconView(provider: pid, size: 14, colored: true)
-                                    Text(pid == .codex ? "Codex" : (pool == "3p" ? "Claude / GPT" : pool == "argon" ? "Argon" : "AG · Gemini")).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75).help(pid.displayName)
+                                    Text(pid == .codex ? (appState.codexStatusTag.map { "Codex · " + $0 } ?? "Codex") : (pool == "3p" ? "Claude / GPT" : pool == "argon" ? "Argon" : "AG · Gemini")).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75).help(pid.displayName)
                                     Spacer(minLength: 0)
                                     quotaNumber(st, pool, "session").frame(width: 40)
                                     quotaNumber(st, pool, "weekly").frame(width: 37)
@@ -1748,7 +1749,9 @@ struct DashboardView: View {
             }
 
             ForEach(appState.trackedQuotaProviders) { pid in
-                if let state = appState.quotaStates[pid] {
+                if pid == .codex && !appState.codexDirectory.accounts.isEmpty {
+                    codexAccountsCard
+                } else if let state = appState.quotaStates[pid] {
                     providerQuotaCard(state)
                 }
             }
@@ -1758,6 +1761,98 @@ struct DashboardView: View {
                 meteredUsageCard(.deepseek)
             }
         }
+    }
+
+    private var codexAccountsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                ProviderIconView(provider: .codex, size: 19, colored: true)
+                Text("Codex").font(.headline)
+                Text("\(appState.codexDirectory.accounts.count) 个账号")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                CodexAccountPicker(appState: appState)
+                refreshQuotaButton(.codex)
+            }
+            ForEach(appState.codexDirectory.accounts) { account in
+                if let state = appState.codexStates[account.id] {
+                    Divider()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 14) {
+                            codexAccountIdentity(account, state: state).frame(width: 186, alignment: .leading)
+                            codexAccountQuota(account, state: state)
+                        }
+                        .frame(minWidth: 714)
+                        VStack(alignment: .leading, spacing: 8) {
+                            codexAccountIdentity(account, state: state)
+                            codexAccountQuota(account, state: state)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .bentoCard()
+    }
+
+    private func codexAccountIdentity(_ account: CodexAccount, state: ProviderQuotaState) -> some View {
+        let selected = appState.menuCodexID == account.id
+        let pinned = appState.preferences.codexMenuPin == account.id
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                CodexAvatar(account: account, title: appState.codexName(account))
+                CodexAccountName(appState: appState, account: account)
+                Spacer(minLength: 1)
+                CodexNoteButton(appState: appState, account: account)
+            }
+            Text(account.address).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).help(account.address).textSelection(.enabled)
+            HStack(spacing: 5) {
+                if let plan = state.windows.compactMap(\.planName).first {
+                    Text(plan).fontWeight(.medium)
+                }
+                if let date = state.windows.first?.capturedAt {
+                    Text(date, style: .relative).monospacedDigit().help(date.formatted())
+                }
+            }.font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Button {
+                appState.selectCodexAccount(pinned ? nil : account.id)
+            } label: {
+                Label(pinned ? "恢复自动跟随" : selected ? "固定当前账号" : "固定到菜单栏", systemImage: pinned ? "pin.slash" : "pin")
+            }
+            .buttonStyle(.link).font(.caption)
+        }
+        .padding(.leading, 10)
+        .overlay(alignment: .leading) {
+            Capsule().fill(account.tint.opacity(selected ? 0.94 : 0.35)).frame(width: 3)
+        }
+    }
+
+    private func codexAccountQuota(_ account: CodexAccount, state: ProviderQuotaState) -> some View {
+        let windows = state.displayWindows
+        let expanded = ui.codexExpandedResets.contains(account.id)
+        return VStack(alignment: .leading, spacing: 7) {
+            if state.requiresConfirmation(at: Date()) || windows.isEmpty {
+                Label(state.health.errorMessage ?? "上次同步 · 等待更新", systemImage: "clock")
+                    .font(.caption).foregroundStyle(PulseTheme.warmAmber)
+            }
+            ForEach(Array(windows.quotaRows.enumerated()), id: \.offset) { _, row in
+                if row.count == 2 {
+                    EqualCardPair {
+                        quotaWindowTile(row[0])
+                        quotaWindowTile(row[1])
+                    }
+                } else if let only = row.first {
+                    quotaWindowTile(only)
+                }
+            }
+            ResetCardsRow(state: state, online: appState.preferences.codexOnlineOptIn, expanded: expanded, toggle: {
+                if expanded { ui.codexExpandedResets.remove(account.id) }
+                else { ui.codexExpandedResets.insert(account.id) }
+            })
+            .padding(.horizontal, 6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func providerQuotaCard(_ state: ProviderQuotaState) -> some View {

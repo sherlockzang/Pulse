@@ -92,6 +92,12 @@ public final class PulsePreferences {
     public var watchedQuotaPath: String {
         didSet { defaults.set(watchedQuotaPath, forKey: "antigravity.watchFile") }
     }
+    public var codexMenuPin: String? {
+        didSet { defaults.set(codexMenuPin, forKey: "codex.menuAccount") }
+    }
+    public var codexNotes: [String: String] {
+        didSet { defaults.set(codexNotes, forKey: "codex.accountNotes") }
+    }
     public var codexOnlineOptIn: Bool {
         didSet { defaults.set(codexOnlineOptIn, forKey: "codex.onlineOptIn") }
     }
@@ -120,6 +126,8 @@ public final class PulsePreferences {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.codexMenuPin = defaults.string(forKey: "codex.menuAccount")
+        self.codexNotes = defaults.dictionary(forKey: "codex.accountNotes") as? [String: String] ?? [:]
         self.displayStyle = MenuBarDisplayStyle(rawValue: defaults.string(forKey: "menuBar.displayStyle") ?? "") ?? .dualCompact
         self.valueMode = UsageValueMode(rawValue: defaults.string(forKey: "menuBar.valueMode") ?? "") ?? .remaining
         self.tokenUnitStyle = TokenUnitStyle(rawValue: defaults.string(forKey: "display.tokenUnitStyle") ?? "") ?? .english
@@ -285,6 +293,13 @@ public final class PulseAppState {
     private var overviewNeedsRefresh = true
     private var reloadTask: Task<Void, Never>?
     private var fileWatcher: DirectoryFileWatcher?
+    private var loginWatcher: DirectoryFileWatcher?
+    private var desktopFocus: CodexDesktopFocus?
+    private var accountChangeTask: Task<Void, Never>?
+    private var needsCodexRefresh = false
+    public private(set) var codexDirectory = CodexAccountDirectory()
+    public private(set) var codexStates: [String: ProviderQuotaState] = [:]
+    public private(set) var activeCodexID: String?
     private var lifecycleMonitor: SystemLifecycleMonitor?
     private var isStarted = false
     private let adapters: [ProviderID: any ProviderAdapter]
@@ -402,6 +417,7 @@ public final class PulseAppState {
         guard !isStarted else { return }
         isStarted = true
         syncLaunchAtLoginState()
+        startCodexObservation()
 
         Task.detached(priority: .utility) {
             LoginShellEnvironment.shared.prewarm()
@@ -476,6 +492,12 @@ public final class PulseAppState {
         cadenceTask = nil
         reloadTask?.cancel()
         reloadTask = nil
+        desktopFocus?.stop()
+        desktopFocus = nil
+        loginWatcher?.stop()
+        loginWatcher = nil
+        accountChangeTask?.cancel()
+        accountChangeTask = nil
         fileWatcher?.stop()
         fileWatcher = nil
         lifecycleMonitor?.stop()
@@ -522,6 +544,14 @@ public final class PulseAppState {
             let snaps = try await store.fetchLatestQuotaSnapshots()
             let grouped = Dictionary(grouping: snaps, by: \.provider)
             for p in ProviderID.allCases {
+                if p == .codex, let adapter = adapters[.codex] as? CodexProviderAdapter {
+                    let directory = await adapter.accountDirectory()
+                    if !directory.accounts.isEmpty || preferences.autoAuthEnabled {
+                        codexStates.removeAll()
+                        installCodexDirectory(directory, cached: grouped[.codex] ?? [])
+                        continue
+                    }
+                }
                 let h = healthMap[p] ?? ProviderHealthRecord(provider: p, status: p == .doubao ? .unsupported : .disconnected, sourceLabel: p.displayName)
                 quotaStates[p] = ProviderQuotaState(provider: p, health: h, windows: grouped[p] ?? [])
             }
@@ -538,7 +568,10 @@ public final class PulseAppState {
     public func refreshAll(force: Bool = true) async {
         guard !isRefreshing else { return }
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            isRefreshing = false
+            runPendingCodexRefresh()
+        }
 
         let now = Date()
         let targets = preferences.trackedProviders
@@ -590,7 +623,10 @@ public final class PulseAppState {
         let now = Date()
         guard await coordinator.claimRefresh(provider, now: now, force: force) else { return }
         refreshingProviders.insert(provider)
-        defer { refreshingProviders.remove(provider) }
+        defer {
+            refreshingProviders.remove(provider)
+            if provider == .codex { runPendingCodexRefresh() }
+        }
         if provider == .antigravity { await refreshWatchedQuota() }
         let result: ProviderFetchResult
         if let agy = adapter as? AntigravityProviderAdapter {
@@ -618,14 +654,29 @@ public final class PulseAppState {
         if !result.windows.isEmpty && result.windows != quotaStates[provider]?.windows {
             try? await store.insertQuotaSnapshots(result.windows)
         }
-        let windowsToShow = result.status == .normal || !result.windows.isEmpty
-            ? result.windows : (quotaStates[provider]?.windows ?? [])
-        quotaStates[provider] = ProviderQuotaState(provider: provider, health: health, windows: windowsToShow)
+        if provider == .codex, let report = result.codexAccounts, let adapter = adapters[.codex] as? CodexProviderAdapter {
+            let directory = await adapter.accountDirectory()
+            if directory != report.directory { needsCodexRefresh = true }
+            codexStates = report.states.filter { key, state in
+                directory.contains(key) && (preferences.codexOnlineOptIn || state.windows.allSatisfy { $0.sourceKind != "codex_wham_api" })
+            }
+            installCodexDirectory(directory)
+        } else {
+            if provider == .codex {
+                codexStates.removeAll()
+                codexDirectory = .init()
+                activeCodexID = nil
+            }
+            let windowsToShow = result.status == .normal || !result.windows.isEmpty
+                ? result.windows : (quotaStates[provider]?.windows ?? [])
+            quotaStates[provider] = ProviderQuotaState(provider: provider, health: health, windows: windowsToShow)
+        }
 
         let current = quotaStates[provider]
         let actual = current?.displayWindows ?? []
         let isStale = current?.requiresConfirmation(at: now) != false || !preferences.trackedProviders.contains(provider)
-        if !result.windows.isEmpty && !isStale && isOnline {
+        if !result.windows.isEmpty && !isStale && isOnline &&
+            (provider != .codex || result.windows.contains(where: { $0.accountHash == actual.first?.accountHash })) {
             var alerts = await alertEngine.evaluate(
                 snapshots: actual,
                 config: preferences.alertsConfig,
@@ -1059,6 +1110,9 @@ public final class PulseAppState {
     }
 
     public func clearAllPulseData() async {
+        preferences.codexMenuPin = nil
+        preferences.codexNotes = [:]
+        codexStates.removeAll()
         try? await store.clearAllPulseData()
         await loadCachedState()
         providersWithUsageEvents = []
@@ -1234,4 +1288,133 @@ public final class PulseAppState {
 public enum ExportFormat: String, Sendable {
     case json
     case csv
+}
+
+// MARK: - Codex account routing
+extension PulseAppState {
+    var menuCodexID: String? {
+        codexDirectory.selectedID(pin: preferences.codexMenuPin, active: activeCodexID)
+    }
+
+    var menuCodexAccount: CodexAccount? {
+        let selected = menuCodexID
+        return codexDirectory.accounts.first { $0.id == selected }
+    }
+
+    var codexFollowsDesktop: Bool { !codexDirectory.contains(preferences.codexMenuPin) }
+
+    func codexName(_ account: CodexAccount) -> String {
+        let label = account.displayName(notes: preferences.codexNotes)
+        if codexDirectory.accounts.contains(where: {
+            $0.id != account.id && $0.displayName(notes: preferences.codexNotes) == label
+        }) { return "\(label) · \(account.shortID)" }
+        return label
+    }
+
+    /// Use a short, unambiguous label. Never put a full address in the system menu bar.
+    var codexStatusTag: String? {
+        guard codexDirectory.accounts.count > 1, let account = menuCodexAccount else { return nil }
+        let short = String(codexName(account).prefix(2))
+        if codexDirectory.accounts.contains(where: { $0.id != account.id && codexName($0).hasPrefix(short) }) {
+            return account.shortID
+        }
+        return short
+    }
+
+    func saveCodexNote(_ note: String, for id: String) {
+        guard codexDirectory.contains(id) else { return }
+        let clean = CodexAccount.cleanNote(note)
+        preferences.codexNotes[id] = clean.isEmpty ? nil : clean
+    }
+
+    func selectCodexAccount(_ id: String?) {
+        guard id == nil || codexDirectory.contains(id) else { return }
+        preferences.codexMenuPin = id
+        updateCodexProjection(notify: true)
+    }
+
+    private func startCodexObservation() {
+        guard let adapter = adapters[.codex] as? CodexProviderAdapter else { return }
+        let source = adapter.accountSource
+        desktopFocus = CodexDesktopFocus(source: source) { [weak self] in
+            self?.updateCodexProjection(notify: true)
+        }
+        desktopFocus?.start()
+        loginWatcher = source.watchLogins { [weak self] in
+            Task { @MainActor in self?.codexLoginChanged() }
+        }
+    }
+
+    /// A new local sign-in takes effect even while a previous network refresh is in flight.
+    func codexLoginChanged(force: Bool = false) {
+        guard preferences.trackedProviders.contains(.codex), let adapter = adapters[.codex] as? CodexProviderAdapter else { return }
+        accountChangeTask?.cancel()
+        accountChangeTask = Task { [weak self] in
+            if !force { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            let next = await adapter.accountDirectory()
+            guard !Task.isCancelled, let self, self.isStarted else { return }
+            let changed = next != self.codexDirectory
+            if changed || force {
+                let previous = self.codexDirectory
+                if force { self.codexStates.removeAll() }
+                self.installCodexDirectory(next)
+                self.triggerWidgetSnapshotRefresh()
+                self.writeSharedUsageJSONIfEnabled()
+                // Switching focus or renaming a Switcher profile requires no network request.
+                if force || Set(previous.accounts.map(\.id)) != Set(next.accounts.map(\.id)) {
+                    self.needsCodexRefresh = true
+                    self.runPendingCodexRefresh()
+                }
+            } else {
+                self.updateCodexProjection(notify: true)
+            }
+        }
+    }
+
+    private func runPendingCodexRefresh() {
+        guard needsCodexRefresh, isStarted, preferences.trackedProviders.contains(.codex),
+              !isRefreshing, !refreshingProviders.contains(.codex) else { return }
+        needsCodexRefresh = false
+        Task { [weak self] in await self?.refreshProvider(.codex, force: true) }
+    }
+
+    private func installCodexDirectory(_ directory: CodexAccountDirectory, cached: [QuotaWindowSnapshot] = []) {
+        codexDirectory = directory
+        codexStates = codexStates.filter { directory.contains($0.key) }
+        for account in directory.accounts where codexStates[account.id] == nil {
+            let candidates = cached.filter {
+                $0.accountHash == account.id && (preferences.codexOnlineOptIn || $0.sourceKind != "codex_wham_api")
+            }
+            let date = candidates.map(\.capturedAt).max()
+            let prior = candidates.filter { $0.capturedAt == date }
+            let health = ProviderHealthRecord(provider: .codex, status: .stale, sourceLabel: "等待同步",
+                                              lastSuccessAt: date, errorMessage: prior.isEmpty ? "正在读取额度…" : "上次同步 · 等待更新")
+            codexStates[account.id] = ProviderQuotaState(provider: .codex, health: health, windows: prior)
+        }
+        updateCodexProjection(notify: false)
+    }
+
+    /// Single-account surfaces (status item, sidebar, widget and opt-in usage export)
+    /// always project the same account. Changing this never switches Codex itself.
+    private func updateCodexProjection(notify: Bool) {
+        guard !codexDirectory.accounts.isEmpty else {
+            activeCodexID = nil
+            if !notify {
+                let health = ProviderHealthRecord(provider: .codex, status: .disconnected, sourceLabel: "Codex 账号",
+                                                  errorMessage: "暂无已登录的 Codex 账号")
+                quotaStates[.codex] = ProviderQuotaState(provider: .codex, health: health, windows: [])
+            }
+            return
+        }
+        let focused = desktopFocus?.focusedAccount(in: codexDirectory)
+        let current = codexDirectory.selectedID(pin: nil, active: focused)
+        if activeCodexID != current { activeCodexID = current }
+        guard let id = menuCodexID, let state = codexStates[id], state != quotaStates[.codex] else { return }
+        quotaStates[.codex] = state
+        if notify {
+            triggerWidgetSnapshotRefresh()
+            writeSharedUsageJSONIfEnabled()
+        }
+    }
 }

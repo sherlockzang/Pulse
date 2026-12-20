@@ -381,7 +381,11 @@ public final class DirectoryFileWatcher: @unchecked Sendable {
     private var isStopped = false
     fileprivate let onChange: @Sendable () -> Void
 
-    public init(directories: [URL], debounceSeconds: TimeInterval = 2.0, onChange: @escaping @Sendable () -> Void) {
+    private let accepts: (@Sendable (String) -> Bool)?
+
+    public init(directories: [URL], debounceSeconds: TimeInterval = 2.0,
+                accepts: (@Sendable (String) -> Bool)? = nil, onChange: @escaping @Sendable () -> Void) {
+        self.accepts = accepts
         self.onChange = onChange
         let existingPaths = directories
             .map(\.path)
@@ -404,9 +408,13 @@ public final class DirectoryFileWatcher: @unchecked Sendable {
 
         guard let created = FSEventStreamCreate(
             kCFAllocatorDefault,
-            { _, info, _, _, _, _ in
+            { _, info, _, eventPaths, _, _ in
                 guard let info else { return }
                 let watcher = Unmanaged<DirectoryFileWatcher>.fromOpaque(info).takeUnretainedValue()
+                if let accepts = watcher.accepts {
+                    let paths = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue()
+                    guard paths.contains(where: { ($0 as? String).map(accepts) == true }) else { return }
+                }
                 watcher.onChange()
             },
             &context,

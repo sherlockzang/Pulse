@@ -151,33 +151,40 @@ struct PopoverView: View {
                     if let state = appState.quotaStates[provider] {
                         let isHovered = ui.hoveredProvider == provider
                         let expanded = ui.expandedProvider == provider
-                        Button {
-                            ui.expandedProvider = expanded ? nil : provider
-                        } label: {
-                            ProviderCardView(
-                                todayMode: todayMode,
-                                state: state,
-                                todaySummary: appState.todaySummary.byProvider[provider],
-                                recent30d: appState.recent30dByProvider[provider],
-                                valueMode: appState.preferences.valueMode,
-                                currency: appState.preferences.currency,
-                                exchangeRate: appState.exchangeRates[appState.preferences.currency],
-                                unitStyle: appState.preferences.tokenUnitStyle,
-                                onlineCards: appState.preferences.codexOnlineOptIn,
-                                isHovered: isHovered, expanded: expanded
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            if hovering {
-                                ui.hoveredProvider = provider
-                            } else if ui.hoveredProvider == provider {
-                                ui.hoveredProvider = nil
+                        if provider == .codex && !todayMode && !appState.codexDirectory.accounts.isEmpty {
+                            CodexQuickAccounts(appState: appState, expanded: expanded) {
+                                ui.expandedProvider = expanded ? nil : provider
                             }
+                            .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
+                        } else {
+                            Button {
+                                ui.expandedProvider = expanded ? nil : provider
+                            } label: {
+                                ProviderCardView(
+                                    todayMode: todayMode,
+                                    state: state,
+                                    todaySummary: appState.todaySummary.byProvider[provider],
+                                    recent30d: appState.recent30dByProvider[provider],
+                                    valueMode: appState.preferences.valueMode,
+                                    currency: appState.preferences.currency,
+                                    exchangeRate: appState.exchangeRates[appState.preferences.currency],
+                                    unitStyle: appState.preferences.tokenUnitStyle,
+                                    onlineCards: appState.preferences.codexOnlineOptIn,
+                                    isHovered: isHovered, expanded: expanded
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                if hovering {
+                                    ui.hoveredProvider = provider
+                                } else if ui.hoveredProvider == provider {
+                                    ui.hoveredProvider = nil
+                                }
+                            }
+                            .help(expanded ? "收起工具详情" : "在此展开工具详情")
+                            .accessibilityHint("在菜单面板内展开或收起")
+                            .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
                         }
-                        .help(expanded ? "收起工具详情" : "在此展开工具详情")
-                        .accessibilityHint("在菜单面板内展开或收起")
-                        .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
                         if expanded { inlineDetails(state) }
                     }
                 }
@@ -417,6 +424,10 @@ private struct ProviderCardView: View {
                         .padding(.horizontal, 18)
                         .padding(.bottom, 9)
                 }
+            } else if state.provider == .codex && state.health.status == .disconnected {
+                Text(state.health.errorMessage ?? "暂无已登录的 Codex 账号")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).padding(.bottom, 12)
             } else if let balanceWindow = balanceWindow {
                 BalanceRow(window: balanceWindow, todaySummary: todaySummary, unitStyle: unitStyle)
                     .padding(.horizontal, 12)
@@ -541,7 +552,7 @@ private struct ProviderCardView: View {
 
 }
 
-private struct QuotaGrid: View {
+struct QuotaGrid: View {
     let windows: [QuotaWindowSnapshot]
     let valueMode: UsageValueMode
 
@@ -794,7 +805,7 @@ private struct BalanceRow: View {
     }
 }
 
-private struct BillingRow: View {
+struct BillingRow: View {
     let window: QuotaWindowSnapshot
     let valueMode: UsageValueMode
     let currency: CurrencyCode
