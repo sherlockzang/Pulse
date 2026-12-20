@@ -1,0 +1,65 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [ main, feat/pulse-windows ]
+    paths:
+      - 'Windows/**'
+      - 'Contracts/**'
+      - 'Resources/ProviderIcons/**'
+      - 'Resources/ProviderIconsColor/**'
+      - '.github/workflows/windows-ci.yml'
+  pull_request:
+    paths:
+      - 'Windows/**'
+      - 'Contracts/**'
+      - '.github/workflows/windows-ci.yml'
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    name: Pulse.Core Tests (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Restore & run xUnit parity tests
+        run: |
+          dotnet test Windows/src/Pulse.Core.Tests/Pulse.Core.Tests.csproj -c Release --verbosity normal
+
+  winui-build-and-velopack:
+    name: WinUI 3 Build, Widgets & Velopack E2E
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Velopack CLI (vpk 1.2.161)
+        run: dotnet tool install -g vpk --version 1.2.161
+      - name: Restore solution packages
+        run: |
+          dotnet restore Windows/src/Pulse.Core.Tests/Pulse.Core.Tests.csproj
+          dotnet restore Windows/src/Pulse.Windows.Widgets/Pulse.Windows.Widgets.csproj -r win-x64
+          dotnet restore Windows/src/Pulse.Windows.App/Pulse.Windows.App.csproj -r win-x64
+      - name: Build, publish WinUI 3 + Widgets, and pack Velopack Setup.exe
+        shell: pwsh
+        run: ./Windows/scripts/build-windows.ps1 -Runtime win-x64 -Configuration Release
+      - name: Verify cross-version Velopack update & ECDSA tamper rejection
+        shell: pwsh
+        run: ./Windows/scripts/verify-velopack-update.ps1 -AppPublishDir ./Windows/dist/win-x64/publish-app
+      - name: Report output sizes
+        shell: pwsh
+        run: |
+          Get-ChildItem ./Windows/dist/win-x64 -File | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
+          Get-ChildItem ./Windows/dist/win-x64/velopack -File | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
+      - name: Upload Windows artifacts (Setup.exe, Velopack, Portable ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-windows-x64
+          retention-days: 14
+          path: |
+            Windows/dist/win-x64/velopack/*
+            Windows/dist/win-x64/*.zip

@@ -1,0 +1,555 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Pulse.Core.Domain;
+using Pulse.Windows.App.Controls;
+using Pulse.Windows.App.State;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace Pulse.Windows.App.Tray;
+
+/// <summary>
+/// Borderless Acrylic tray quick-panel anchored near the cursor/taskbar on the active monitor.
+/// Never opens the main Dashboard window unless the user clicks the corresponding entry.
+/// Dismisses cleanly on Esc or deactivation.
+/// </summary>
+public sealed class QuickPanelWindow : Window
+{
+    private readonly PulseAppState _state;
+    private readonly Action<string, ProviderId?> _openDashboard;
+    private readonly Action _openSettings;
+    private readonly StackPanel _cardsHost = new() { Spacing = 10 };
+    private readonly Border _serviceAlertBadge = new();
+    private readonly TextBlock _statusText = new() { FontSize = 11, Opacity = 0.72 };
+    private readonly TextBlock _todaySummaryText = new() { FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+    private readonly Button _modeQuotaBtn;
+    private readonly Button _modeTodayBtn;
+    private readonly Button _valRemBtn;
+    private readonly Button _valUsedBtn;
+    private readonly ToggleButton _pinBtn;
+    private readonly Button _updatePill;
+    private ProviderId? _expandedProvider;
+    private bool _showResetDetails;
+
+    public QuickPanelWindow(PulseAppState state, Action<string, ProviderId?> openDashboard, Action openSettings)
+    {
+        _state = state;
+        _openDashboard = openDashboard;
+        _openSettings = openSettings;
+
+        Title = "Pulse Quick Panel";
+        SystemBackdrop = new DesktopAcrylicBackdrop();
+
+        if (AppWindow.Presenter is OverlappedPresenter p)
+        {
+            p.SetBorderAndTitleBar(false, false);
+            p.IsResizable = false;
+            p.IsMaximizable = false;
+            p.IsMinimizable = false;
+            p.IsAlwaysOnTop = true;
+        }
+        AppWindow.IsShownInSwitchers = false;
+
+        // Build UI faithfully mirroring macOS v2.6.2 PopoverView
+        var root = new Grid
+        {
+            Padding = new Thickness(14),
+            RowSpacing = 10,
+            Background = new SolidColorBrush(Colors.Transparent)
+        };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Header
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Cards
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Footer
+
+        // Esc closes immediately
+        root.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape)
+            {
+                HidePanel();
+                e.Handled = true;
+            }
+        };
+
+        // Header
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var modeGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        _modeQuotaBtn = MakeSegmentButton("额度", () => { _state.Preferences.QuickPanelTodayMode = false; _expandedProvider = null; _state.SavePreferences(); Render(); });
+        _modeTodayBtn = MakeSegmentButton("今日用量", () => { _state.Preferences.QuickPanelTodayMode = true; _expandedProvider = null; _state.SavePreferences(); Render(); });
+        modeGroup.Children.Add(_modeQuotaBtn);
+        modeGroup.Children.Add(_modeTodayBtn);
+        header.Children.Add(new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(2), Background = new SolidColorBrush(Color.FromArgb(26, 128, 128, 128)), Child = modeGroup });
+
+        var valGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        _valRemBtn = MakeSegmentButton("剩余", () => { _state.Preferences.ShowRemainingMode = true; _state.SavePreferences(); Render(); });
+        _valUsedBtn = MakeSegmentButton("已用", () => { _state.Preferences.ShowRemainingMode = false; _state.SavePreferences(); Render(); });
+        valGroup.Children.Add(_valRemBtn);
+        valGroup.Children.Add(_valUsedBtn);
+        var valWrap = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(2), Background = new SolidColorBrush(Color.FromArgb(26, 128, 128, 128)), Child = valGroup };
+        Grid.SetColumn(valWrap, 2);
+        header.Children.Add(valWrap);
+
+        _pinBtn = new ToggleButton
+        {
+            Content = new FontIcon { Glyph = "\uE718", FontSize = 13 },
+            IsChecked = _state.Preferences.QuickPanelPinnedOnly,
+            Padding = new Thickness(7, 5, 7, 5)
+        };
+        ToolTipService.SetToolTip(_pinBtn, "仅显示常显工具");
+        _pinBtn.Click += (_, _) => { _state.Preferences.QuickPanelPinnedOnly = _pinBtn.IsChecked == true; _state.SavePreferences(); Render(); };
+        Grid.SetColumn(_pinBtn, 3);
+        header.Children.Add(_pinBtn);
+        root.Children.Add(header);
+
+        // Cards scroll area
+        var scroll = new ScrollViewer
+        {
+            Content = _cardsHost,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = 560
+        };
+        Grid.SetRow(scroll, 1);
+        root.Children.Add(scroll);
+
+        // Footer
+        var footer = new Grid { ColumnSpacing = 8, Padding = new Thickness(2, 6, 2, 0) };
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var footLeft = new StackPanel { Spacing = 2 };
+        footLeft.Children.Add(_statusText);
+        var todayBtn = new Button
+        {
+            Content = _todaySummaryText,
+            Padding = new Thickness(0),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        todayBtn.Click += (_, _) => { _state.Preferences.QuickPanelTodayMode = !_state.Preferences.QuickPanelTodayMode; Render(); };
+        footLeft.Children.Add(todayBtn);
+        footer.Children.Add(footLeft);
+
+        _updatePill = new Button
+        {
+            Content = "发现更新",
+            FontSize = 11,
+            Visibility = Visibility.Collapsed,
+            Background = PulseColors.Brush(PulseColors.Sapphire),
+            Foreground = new SolidColorBrush(Colors.White)
+        };
+        _updatePill.Click += (_, _) => { HidePanel(); _openSettings(); };
+        Grid.SetColumn(_updatePill, 1);
+        footer.Children.Add(_updatePill);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        var dashBtn = new Button { Content = new FontIcon { Glyph = "\uE9D2", FontSize = 14 }, Padding = new Thickness(8, 6, 8, 6) };
+        ToolTipService.SetToolTip(dashBtn, "打开主窗口总览 (Ctrl+0)");
+        dashBtn.Click += (_, _) => { HidePanel(); _openDashboard("overview", null); };
+
+        var refreshBtn = new Button { Content = new FontIcon { Glyph = "\uE72C", FontSize = 14 }, Padding = new Thickness(8, 6, 8, 6) };
+        ToolTipService.SetToolTip(refreshBtn, "立即刷新 (Ctrl+R)");
+        refreshBtn.Click += (_, _) => _ = _state.RefreshAllAsync(force: true);
+
+        var settingsBtn = new Button { Content = new FontIcon { Glyph = "\uE713", FontSize = 14 }, Padding = new Thickness(8, 6, 8, 6) };
+        ToolTipService.SetToolTip(settingsBtn, "设置 (Ctrl+,)");
+        settingsBtn.Click += (_, _) => { HidePanel(); _openSettings(); };
+
+        actions.Children.Add(dashBtn);
+        actions.Children.Add(refreshBtn);
+        actions.Children.Add(settingsBtn);
+        Grid.SetColumn(actions, 2);
+        footer.Children.Add(actions);
+
+        Grid.SetRow(footer, 2);
+        root.Children.Add(footer);
+
+        Content = root;
+
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated)
+                HidePanel();
+        };
+
+        _state.StateChanged += () => DispatcherQueue.TryEnqueue(Render);
+        ApplyTheme();
+        Render();
+    }
+
+    public void ApplyTheme()
+    {
+        if (Content is FrameworkElement fe)
+        {
+            fe.RequestedTheme = _state.Preferences.AppearanceEnum switch
+            {
+                AppAppearanceMode.Light => ElementTheme.Light,
+                AppAppearanceMode.Dark => ElementTheme.Dark,
+                _ => ElementTheme.Default
+            };
+        }
+    }
+
+    public void ToggleNearCursor()
+    {
+        if (AppWindow.IsVisible)
+        {
+            HidePanel();
+            return;
+        }
+        ApplyTheme();
+        Render();
+
+        GetCursorPos(out var pt);
+        var display = DisplayArea.GetFromPoint(new PointInt32(pt.X, pt.Y), DisplayAreaFallback.Primary);
+        var work = display.WorkArea;
+        var scale = Math.Max(1.0, GetDpiForWindow(WindowNative.GetWindowHandle(this)) / 96.0);
+        var widthPx = (int)(400 * scale);
+        var heightPx = Math.Min((int)(620 * scale), work.Height - 24);
+
+        var x = Math.Clamp(pt.X - widthPx / 2, work.X + 8, work.X + work.Width - widthPx - 8);
+        var y = Math.Clamp(work.Y + work.Height - heightPx - 10, work.Y + 8, work.Y + work.Height - heightPx - 8);
+
+        AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
+        AppWindow.Show();
+        Activate();
+    }
+
+    public void HidePanel() => AppWindow.Hide();
+
+    private void Render()
+    {
+        var todayMode = _state.Preferences.QuickPanelTodayMode;
+        var showRem = _state.Preferences.ShowRemainingMode;
+        var pinnedOnly = _state.Preferences.QuickPanelPinnedOnly;
+        var now = DateTimeOffset.Now;
+
+        HighlightSeg(_modeQuotaBtn, !todayMode);
+        HighlightSeg(_modeTodayBtn, todayMode);
+        HighlightSeg(_valRemBtn, showRem);
+        HighlightSeg(_valUsedBtn, !showRem);
+        _valRemBtn.IsEnabled = !todayMode;
+        _valUsedBtn.IsEnabled = !todayMode;
+
+        _statusText.Text = _state.IsRefreshing ? "正在同步…" : $"检查于 {PulseDateHelpers.RelativeTimeLabel(_state.LastUpdatedAt, now)}";
+        var cur = _state.Preferences.CurrencyEnum;
+        var est = _state.TodaySummary.TotalTokens <= 0 ? "—"
+            : (_state.TodaySummary.EstimatedApiEquivalentUsd <= 0 && _state.TodaySummary.HasUnpricedUsage ? "未定价"
+                : (_state.TodaySummary.HasUnpricedUsage ? "≥ " : "") + PulseDateHelpers.FormatCurrency(_state.TodaySummary.EstimatedApiEquivalentUsd, cur, _state.ExchangeRates));
+        _todaySummaryText.Text = $"今日 {PulseDateHelpers.FormatCompactTokens(_state.TodaySummary.TotalTokens, _state.Preferences.TokenUnitEnum)} · API {est}";
+
+        if (!string.IsNullOrEmpty(_state.Updater.Status.AvailableVersion))
+        {
+            _updatePill.Content = $"更新 v{_state.Updater.Status.AvailableVersion}";
+            _updatePill.Visibility = Visibility.Visible;
+        }
+        else _updatePill.Visibility = Visibility.Collapsed;
+
+        _cardsHost.Children.Clear();
+        var list = todayMode ? _state.TrackedUsageProviders : _state.TrackedQuotaProviders;
+        if (pinnedOnly)
+            list = list.Where(p => _state.Preferences.TrayVisibleProviders.Contains(p.ToIdString())).ToList();
+
+        if (list.Count == 0)
+        {
+            _cardsHost.Children.Add(new TextBlock
+            {
+                Text = pinnedOnly ? "没有常显工具，点击右上角图钉切换全部" : (todayMode ? "还没有追踪工具" : "暂无订阅额度（切换至「今日用量」查看按量工具）"),
+                FontSize = 12,
+                Opacity = 0.65,
+                Margin = new Thickness(8, 24, 8, 24),
+                TextWrapping = TextWrapping.Wrap,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            return;
+        }
+
+        foreach (var pid in list)
+            _cardsHost.Children.Add(BuildProviderCard(pid, todayMode, showRem, now));
+    }
+
+    private Border BuildProviderCard(ProviderId pid, bool todayMode, bool showRem, DateTimeOffset now)
+    {
+        var st = _state.QuotaStates[pid];
+        var expanded = _expandedProvider == pid;
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12),
+            Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(expanded ? (byte)110 : (byte)40, 128, 128, 128)),
+            BorderThickness = new Thickness(1)
+        };
+        var body = new StackPanel { Spacing = 8 };
+
+        // Header row
+        var head = new Grid { ColumnSpacing = 8 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        head.Children.Add(ProviderIconFactory.Create(pid, 18, true));
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock { Text = pid.DisplayName(), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var plan = st.Windows.FirstOrDefault(w => !string.IsNullOrEmpty(w.PlanName))?.PlanName
+                   ?? (pid == ProviderId.DeepSeek ? "按量计费" : null);
+        if (!string.IsNullOrEmpty(plan))
+        {
+            titleStack.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Background = new SolidColorBrush(Color.FromArgb(36, 76, 141, 246)),
+                Child = new TextBlock { Text = plan, FontSize = 10, Opacity = 0.88 }
+            });
+        }
+        Grid.SetColumn(titleStack, 1);
+        head.Children.Add(titleStack);
+
+        if (!todayMode && st.DisplayWindows.Count > 0)
+        {
+            var cap = new TextBlock { Text = PulseDateHelpers.RelativeTimeLabel(st.DisplayWindows[0].CapturedAt, now), FontSize = 10, Opacity = 0.55, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(cap, 2);
+            head.Children.Add(cap);
+        }
+
+        // Quick actions "..." flyout
+        var moreBtn = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 12 }, Padding = new Thickness(4, 2, 4, 2), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0) };
+        var menu = new MenuFlyout();
+        var miRef = new MenuFlyoutItem { Text = "单独刷新" };
+        miRef.Click += (_, _) => _ = _state.RefreshProviderAsync(pid, true);
+        var miOv = new MenuFlyoutItem { Text = "查看用量明细" };
+        miOv.Click += (_, _) => { HidePanel(); _openDashboard("overview", pid); };
+        var miSes = new MenuFlyoutItem { Text = "查看项目与会话" };
+        miSes.Click += (_, _) => { HidePanel(); _openDashboard("sessions", pid); };
+        var isPinned = _state.Preferences.TrayVisibleProviders.Contains(pid.ToIdString());
+        var miPin = new MenuFlyoutItem { Text = isPinned ? "从托盘常显移除" : "加入托盘常显" };
+        miPin.Click += (_, _) =>
+        {
+            if (isPinned) _state.Preferences.TrayVisibleProviders.Remove(pid.ToIdString());
+            else _state.Preferences.TrayVisibleProviders.Add(pid.ToIdString());
+            _state.SavePreferences();
+        };
+        menu.Items.Add(miRef); menu.Items.Add(miOv); menu.Items.Add(miSes); menu.Items.Add(new MenuFlyoutSeparator()); menu.Items.Add(miPin);
+        moreBtn.Flyout = menu;
+        Grid.SetColumn(moreBtn, 3);
+        head.Children.Add(moreBtn);
+
+        head.Tapped += (_, _) => { _expandedProvider = expanded ? null : pid; Render(); };
+        body.Children.Add(head);
+
+        if (todayMode)
+        {
+            body.Children.Add(BuildTodayUsageBody(pid));
+        }
+        else if (st.DisplayWindows.Count > 0)
+        {
+            // Group into paired pool rows (Antigravity strictly Gemini -> Claude / GPT -> Argon!)
+            foreach (var group in st.DisplayWindows.GroupBy(w => w.PoolId))
+            {
+                var row = new Grid { ColumnSpacing = 12 };
+                var wins = group.ToList();
+                for (var i = 0; i < Math.Min(2, wins.Count); i++)
+                {
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    var tile = BuildQuotaTile(pid, wins[i], showRem, now, st.Health.Status == ProviderHealthStatus.Stale);
+                    Grid.SetColumn(tile, i);
+                    row.Children.Add(tile);
+                }
+                body.Children.Add(row);
+            }
+
+            // Codex reset cards (read-only)
+            if (pid == ProviderId.Codex)
+            {
+                body.Children.Add(BuildCodexResetCardsRow(st.ResetCardWindow, expanded, now));
+            }
+        }
+        else
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = st.Health.ErrorMessage ?? "未接入实时额度",
+                FontSize = 11,
+                Opacity = 0.65,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        // Inline expanded details
+        if (expanded)
+        {
+            body.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(30, 128, 128, 128)) });
+            var det = new StackPanel { Spacing = 6 };
+            det.Children.Add(new TextBlock { Text = $"来源：{st.Health.SourceLabel}", FontSize = 11, Opacity = 0.72 });
+            if (_state.Recent30dByProvider.TryGetValue(pid, out var rec))
+                det.Children.Add(new TextBlock { Text = $"近 30 天：{PulseDateHelpers.FormatCompactTokens(rec.Tokens, _state.Preferences.TokenUnitEnum)} · {rec.Sessions} 会话", FontSize = 11, Opacity = 0.72 });
+
+            var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var refB = new Button { Content = "刷新", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            refB.Click += (_, _) => _ = _state.RefreshProviderAsync(pid, true);
+            var copyB = new Button { Content = "复制摘要", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            copyB.Click += (_, _) => CopySummaryToClipboard(pid, st, now);
+            var sesB = new Button { Content = "查看会话 ↗", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            sesB.Click += (_, _) => { HidePanel(); _openDashboard("sessions", pid); };
+            actionRow.Children.Add(refB); actionRow.Children.Add(copyB); actionRow.Children.Add(sesB);
+            det.Children.Add(actionRow);
+            body.Children.Add(det);
+        }
+
+        card.Child = body;
+        return card;
+    }
+
+    private StackPanel BuildTodayUsageBody(ProviderId pid)
+    {
+        var panel = new StackPanel { Spacing = 6 };
+        _state.TodaySummary.ByProvider.TryGetValue(pid, out var s);
+        var tokens = s?.TotalTokens ?? 0;
+        var usd = s?.EstimatedUsd ?? 0;
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var left = new StackPanel { Spacing = 2 };
+        left.Children.Add(new TextBlock { Text = "今日 Token", FontSize = 10, Opacity = 0.6 });
+        left.Children.Add(new TextBlock { Text = PulseDateHelpers.FormatCompactTokens(tokens, _state.Preferences.TokenUnitEnum), FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+        left.Children.Add(new TextBlock { Text = tokens > 0 ? $"命中 {(s!.CacheHitRate * 100):F1}% · {s.EventCount} 次" : "今日暂无新调用", FontSize = 10, Opacity = 0.6 });
+
+        var right = new StackPanel { Spacing = 2 };
+        right.Children.Add(new TextBlock { Text = "估算 API", FontSize = 10, Opacity = 0.6 });
+        var apiTxt = tokens <= 0 ? "—" : (usd <= 0 && (s?.UnpricedEvents ?? 0) > 0 ? "未定价" : PulseDateHelpers.FormatCurrency(usd, _state.Preferences.CurrencyEnum, _state.ExchangeRates));
+        right.Children.Add(new TextBlock { Text = apiTxt, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = PulseColors.Brush(PulseColors.Emerald) });
+        right.Children.Add(new TextBlock { Text = s?.TopModel ?? "—", FontSize = 10, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis });
+
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(left); grid.Children.Add(right);
+        panel.Children.Add(grid);
+        return panel;
+    }
+
+    private StackPanel BuildQuotaTile(ProviderId pid, QuotaWindowSnapshot w, bool showRem, DateTimeOffset now, bool isStale)
+    {
+        var panel = new StackPanel { Spacing = 4 };
+        var title = pid == ProviderId.Antigravity
+            ? $"{w.PoolName} {w.WindowLabel}"
+            : w.PoolId is "codex" or "claude" ? w.WindowLabel : $"{w.PoolName} · {w.WindowLabel}";
+        var used = w.EffectiveUsedPercent ?? 0;
+        var rem = w.EffectiveRemainingPercent ?? 0;
+        var val = showRem ? rem : used;
+        var atRisk = !isStale && w.IsAtRisk(now);
+        var color = PulseColors.QuotaStatus(used, atRisk, isStale);
+
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.Children.Add(new TextBlock { Text = title, FontSize = 11, Opacity = 0.8, TextTrimming = TextTrimming.CharacterEllipsis });
+        var pctTxt = new TextBlock { Text = $"{val:F0}%", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = PulseColors.Brush(used >= 70 || atRisk ? color : (Application.Current.RequestedTheme == ApplicationTheme.Dark ? Colors.White : Colors.Black)) };
+        Grid.SetColumn(pctTxt, 1);
+        top.Children.Add(pctTxt);
+        panel.Children.Add(top);
+
+        panel.Children.Add(new QuotaProgressTrack(val / 100.0, used / 100.0, w.ExpectedUsedFraction(now), 7, showRem, atRisk, isStale));
+
+        var ex = w.ProjectedExhaustion();
+        var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
+        string sub;
+        if (atRisk && ex.HasValue)
+            sub = $"⏳ 预计 {PulseDateHelpers.CompactCountdown(ex, now)} 用完 · 重置 {cd ?? "待确认"}";
+        else if (cd is not null)
+            sub = $"重置 {cd}";
+        else if (w.ResetsAt.HasValue && w.ResetsAt.Value <= now)
+            sub = "已到重置时间，待确认";
+        else
+            sub = "暂无重置时间";
+
+        panel.Children.Add(new TextBlock { Text = sub, FontSize = 10, Opacity = 0.65, Foreground = atRisk ? PulseColors.Brush(PulseColors.WarmAmber) : null });
+        return panel;
+    }
+
+    private StackPanel BuildCodexResetCardsRow(QuotaWindowSnapshot? rw, bool expanded, DateTimeOffset now)
+    {
+        var stack = new StackPanel { Spacing = 4, Padding = new Thickness(0, 4, 0, 0) };
+        string countLabel;
+        if (!_state.Preferences.CodexOnlineOptIn) countLabel = "未开启联网查询";
+        else if (rw is null || rw.ResetsAvailableCount is null) countLabel = "服务暂未提供卡数";
+        else
+        {
+            var ar = rw.ActiveResets(now);
+            countLabel = $"{ar.RemainingCount} 张可用";
+            if (ar.NextExpiration.HasValue)
+            {
+                var cd = PulseDateHelpers.CompactCountdown(ar.NextExpiration.Value, now);
+                var urgent = (ar.NextExpiration.Value - now).TotalHours <= 24;
+                countLabel += $" · 最近到期 {(cd ?? "即将到期")}";
+                var rText = new TextBlock { Text = $"重置卡：{countLabel}", FontSize = 11, Foreground = urgent ? PulseColors.Brush(PulseColors.WarmAmber) : null, Opacity = urgent ? 1.0 : 0.78 };
+                stack.Children.Add(rText);
+                if (expanded && ar.ActiveExpirations.Count > 0)
+                {
+                    for (var i = 0; i < ar.ActiveExpirations.Count; i++)
+                    {
+                        var d = ar.ActiveExpirations[i];
+                        var urgItem = (d - now).TotalHours <= 24;
+                        stack.Children.Add(new TextBlock
+                        {
+                            Text = $"  第 {i + 1} 张 · {d.ToLocalTime():yyyy-MM-dd HH:mm} 到期",
+                            FontSize = 10,
+                            Foreground = urgItem ? PulseColors.Brush(PulseColors.CoralRose) : null,
+                            Opacity = urgItem ? 1.0 : 0.7
+                        });
+                    }
+                    var unknown = Math.Max(0, ar.RemainingCount - ar.ActiveExpirations.Count);
+                    if (unknown > 0)
+                        stack.Children.Add(new TextBlock { Text = $"  {unknown} 张未提供到期时间", FontSize = 10, Opacity = 0.6 });
+                }
+                return stack;
+            }
+        }
+        stack.Children.Add(new TextBlock { Text = $"重置卡（只读）：{countLabel}", FontSize = 11, Opacity = 0.68 });
+        return stack;
+    }
+
+    private static void CopySummaryToClipboard(ProviderId pid, ProviderQuotaState st, DateTimeOffset now)
+    {
+        var lines = new List<string> { $"[{pid.DisplayName()}]" };
+        foreach (var w in st.DisplayWindows)
+        {
+            var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
+            lines.Add($"- {w.PoolName} {w.WindowLabel}: 余 {w.EffectiveRemainingPercent:F0}%{(cd is not null ? $" (重置 {cd})" : "")}");
+        }
+        var dp = new DataPackage();
+        dp.SetText(string.Join("\n", lines));
+        Clipboard.SetContent(dp);
+    }
+
+    private static Button MakeSegmentButton(string text, Action onClick)
+    {
+        var b = new Button { Content = text, FontSize = 11, Padding = new Thickness(9, 4, 9, 4), BorderThickness = new Thickness(0) };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    private static void HighlightSeg(Button b, bool active) =>
+        b.Background = active ? new SolidColorBrush(Color.FromArgb(64, 76, 141, 246)) : new SolidColorBrush(Colors.Transparent);
+
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+}

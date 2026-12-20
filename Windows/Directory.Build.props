@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <Version>2.6.2</Version>
+    <AssemblyVersion>2.6.2.18</AssemblyVersion>
+    <FileVersion>2.6.2.18</FileVersion>
+    <InformationalVersion>2.6.2+build.18</InformationalVersion>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <Company>Pulse</Company>
+    <Product>Pulse for Windows</Product>
+    <Copyright>Pulse — Native Windows 11 AI Quota &amp; Token Monitor (MIT)</Copyright>
+  </PropertyGroup>
+</Project>

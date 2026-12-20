@@ -1,0 +1,552 @@
+using System.Text.Json;
+using Microsoft.UI.Dispatching;
+using Pulse.Core.Abstractions;
+using Pulse.Core.Aggregation;
+using Pulse.Core.Alerts;
+using Pulse.Core.Domain;
+using Pulse.Core.Pricing;
+using Pulse.Core.Providers;
+using Pulse.Core.Scheduling;
+using Pulse.Core.Sharing;
+using Pulse.Core.Storage;
+using Pulse.Core.Widgets;
+using Pulse.Windows.Services.Paths;
+using Pulse.Windows.Services.Security;
+using Pulse.Windows.Services.System;
+using Pulse.Windows.Services.Updates;
+
+namespace Pulse.Windows.App.State;
+
+public sealed class PulseAppState : IDisposable
+{
+    public PulsePreferences Preferences { get; }
+    public PulseSqliteStore Store { get; }
+    public WindowsCredentialStore Credentials { get; } = new();
+    public WindowsPathDiscovery Paths { get; }
+    public PulseHttpClient Http { get; } = new();
+    public JobObjectCommandRunner Runner { get; } = new();
+    public ServiceStatusClient StatusClient { get; }
+    public RefreshCoordinator Coordinator { get; } = new();
+    public QuotaAlertEngine AlertEngine { get; } = new();
+    public PulseUpdateService Updater { get; }
+
+    public Dictionary<ProviderId, ProviderQuotaState> QuotaStates { get; } = new();
+    public TodayMenuSummary TodaySummary { get; private set; } = TodayMenuSummary.Empty;
+    public Dictionary<ProviderId, (long Tokens, int Sessions)> Recent30dByProvider { get; private set; } = new();
+    public HashSet<ProviderId> ProvidersWithUsageEvents { get; private set; } = [];
+    public LifetimeOverviewStats LifetimeStats { get; private set; } = LifetimeOverviewStats.Empty;
+    public AnalyticsReport ActiveReport { get; private set; } = AnalyticsReport.Empty;
+    public AnalyticsReport UnfilteredRangeReport { get; private set; } = AnalyticsReport.Empty;
+    public IReadOnlyList<DailyHeatmapCell> HeatmapCells { get; private set; } = [];
+    public IReadOnlyList<ProviderServiceStatus> ServiceStatuses { get; private set; } = [];
+    public Dictionary<CurrencyCode, double> ExchangeRates { get; private set; } = LiveExchangeRateStore.LoadCachedRates();
+    public DiskStorageSnapshot? DiskSnapshot { get; private set; }
+    public IReadOnlyList<ProjectGroup> ProjectGroups { get; private set; } = [];
+    public IReadOnlyList<CustomPricingRecord> CustomPricingRules { get; private set; } = [];
+    public IReadOnlyList<SubscriptionConfig> Subscriptions { get; private set; } = [];
+    public PricingEngine Pricing { get; private set; } = PricingEngine.LoadDefault();
+    public PulseWidgetSnapshot LatestWidgetSnapshot { get; private set; } = PulseWidgetSnapshot.Empty;
+
+    public bool IsRefreshing { get; private set; }
+    public bool IsOnline { get; private set; } = true;
+    public bool IsDashboardVisible { get; private set; }
+    public DateTimeOffset? LastUpdatedAt { get; private set; }
+    public int DbEventCount { get; private set; }
+    public int DbCursorCount { get; private set; }
+
+    // Filter state shared across Dashboard pages
+    public TimeRangePreset SelectedRangePreset { get; set; } = TimeRangePreset.Days30;
+    public DateTimeOffset CustomStartDate { get; set; } = DateTimeOffset.Now.AddDays(-29);
+    public DateTimeOffset CustomEndDate { get; set; } = DateTimeOffset.Now;
+    public ProviderId? SelectedProviderFilter { get; set; }
+    public string? SelectedBucketId { get; set; }
+    public string? SelectedProjectId { get; set; }
+    public string ProjectSearchQuery { get; set; } = "";
+
+    public event Action? StateChanged;
+    public event Action<PulseWidgetSnapshot>? WidgetSnapshotUpdated;
+    public event Action<IReadOnlyList<AlertNotificationPayload>>? AlertsTriggered;
+
+    private readonly Dictionary<ProviderId, IProviderAdapter> _adapters = new();
+    private readonly DispatcherQueue _dispatcher;
+    private DirectoryFileWatcher? _watcher;
+    private SystemLifecycleMonitor? _lifecycle;
+    private PeriodicTimer? _cadenceTimer;
+    private CancellationTokenSource? _cts;
+    private int _refreshGate;
+
+    public PulseAppState(DispatcherQueue dispatcher)
+    {
+        _dispatcher = dispatcher;
+        Preferences = PulsePreferences.Load();
+        Store = new PulseSqliteStore();
+        Paths = new WindowsPathDiscovery(() => Preferences.WslMode, () => Preferences.CustomPaths);
+        StatusClient = new ServiceStatusClient(Http);
+
+        var (ver, repo, pubKey) = ReadBundledVersionMeta();
+        Updater = new PulseUpdateService(ver, repo, pubKey, Preferences.UpdateCustomFeedUrl)
+        {
+            Channel = Preferences.UpdateChannelEnum,
+            CheckOnLaunch = Preferences.UpdateCheckOnLaunch,
+            AutoCheckEnabled = Preferences.UpdateAutoCheck,
+            CheckIntervalHours = Preferences.UpdateIntervalHours,
+            AutoDownload = Preferences.UpdateAutoDownload,
+            SkippedVersion = Preferences.UpdateSkippedVersion
+        };
+
+        _adapters[ProviderId.Codex] = new CodexProviderAdapter(
+            Store, Paths, Http, Credentials,
+            () => Preferences.CodexOnlineOptIn,
+            () => Preferences.AutoAuthEnabled);
+        _adapters[ProviderId.Antigravity] = new AntigravityProviderAdapter(
+            Store, Paths, Runner, Http, Credentials,
+            () => Preferences.AutoAuthEnabled,
+            () => Preferences.AntigravityWatchFile);
+        _adapters[ProviderId.DeepSeek] = new DeepSeekProviderAdapter(Store, Paths);
+        _adapters[ProviderId.Claude] = new ClaudeProviderAdapter(Store, Paths, Http, () => Preferences.AutoAuthEnabled);
+        _adapters[ProviderId.Gemini] = new GeminiCliProviderAdapter(Store, Paths);
+        _adapters[ProviderId.OpenCode] = new OpenCodeProviderAdapter(Store, Paths);
+        _adapters[ProviderId.CommandCode] = new CommandCodeProviderAdapter(Store, Paths, Http, Credentials);
+        _adapters[ProviderId.TokenHarbor] = new TokenHarborProviderAdapter(Http, Credentials);
+        _adapters[ProviderId.CustomCredits] = new CustomCreditsProviderAdapter(Http, Credentials, () =>
+            new CustomCreditsGatewayConfig(
+                Preferences.CustomGatewayUrl,
+                Preferences.CustomGatewayName,
+                double.TryParse(Preferences.CustomGatewayDailyLimit, out var lim) ? lim : null));
+        _adapters[ProviderId.Muse] = new MuseProviderAdapter(Runner);
+        _adapters[ProviderId.Cursor] = new PlaceholderProviderAdapter(ProviderId.Cursor, ProviderHealthStatus.Disconnected, "Cursor（低优先级占位）", "后续版本按需接入 Cursor Connect RPC");
+        _adapters[ProviderId.Copilot] = new PlaceholderProviderAdapter(ProviderId.Copilot, ProviderHealthStatus.Disconnected, "GitHub Copilot（低优先级占位）", "后续版本按需接入 Copilot 配额");
+        _adapters[ProviderId.Doubao] = new PlaceholderProviderAdapter(ProviderId.Doubao, ProviderHealthStatus.Unsupported, "不支持私有 Cookie", "出于隐私与稳定性考虑，Pulse 不读取桌面端私有 Cookie");
+
+        foreach (var p in ProviderIdExtensions.All)
+        {
+            QuotaStates[p] = new ProviderQuotaState(p, new ProviderHealthRecord(p, p == ProviderId.Doubao ? ProviderHealthStatus.Unsupported : ProviderHealthStatus.Disconnected, p.DisplayName()), []);
+        }
+    }
+
+    private static (string Version, string Repo, string PubKey) ReadBundledVersionMeta()
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Assets", "version.json");
+            if (File.Exists(path))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+                var r = doc.RootElement;
+                return (
+                    r.TryGetProperty("marketingVersion", out var v) ? v.GetString() ?? "2.6.2" : "2.6.2",
+                    r.TryGetProperty("githubRepo", out var g) ? g.GetString() ?? "sherlockzang/Pulse" : "sherlockzang/Pulse",
+                    r.TryGetProperty("updateManifestPublicKeyPem", out var k) ? k.GetString() ?? "" : "");
+            }
+        }
+        catch { }
+        return ("2.6.2", "sherlockzang/Pulse", "");
+    }
+
+    public void Start()
+    {
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            await LoadCachedStateAsync(ct).ConfigureAwait(false);
+            await RefreshAllAsync(force: true, ct).ConfigureAwait(false);
+            await RefreshServiceStatusesAsync(force: false, ct).ConfigureAwait(false);
+            if (!PricingEngine.IsOpenRouterCacheFresh())
+                await SyncOpenRouterPricingAsync(ct).ConfigureAwait(false);
+            if (!LiveExchangeRateStore.IsCacheFresh())
+                await SyncExchangeRatesAsync(ct).ConfigureAwait(false);
+            if (Preferences.UpdateCheckOnLaunch)
+                await Updater.CheckForUpdatesAsync(manual: false, ct).ConfigureAwait(false);
+        }, ct);
+
+        var watchDirs = new List<string>();
+        watchDirs.AddRange(Paths.GetCodexSessionRoots());
+        watchDirs.AddRange(Paths.GetAntigravityBrainRoots());
+        watchDirs.AddRange(Paths.GetDeepSeekSessionRoots());
+        watchDirs.AddRange(Paths.GetClaudeProjectRoots());
+        watchDirs.AddRange(Paths.GetGeminiCliRoots());
+
+        _watcher = new DirectoryFileWatcher(watchDirs, 2.5, () => _ = RefreshAllAsync(force: false));
+        _lifecycle = new SystemLifecycleMonitor(
+            onWake: () =>
+            {
+                if (!Preferences.WakeRefreshEnabled) return;
+                Coordinator.ResetBackoff();
+                _ = RefreshAllAsync(force: true);
+            },
+            onNetworkChanged: online =>
+            {
+                IsOnline = online;
+                if (online)
+                {
+                    Coordinator.ResetBackoff();
+                    _ = RefreshAllAsync(force: true);
+                }
+            });
+        _lifecycle.Start();
+
+        StartCadenceLoop(ct);
+    }
+
+    private void StartCadenceLoop(CancellationToken ct)
+    {
+        _cadenceTimer?.Dispose();
+        var interval = TimeSpan.FromSeconds(Math.Max(15, Preferences.RefreshIntervalSeconds));
+        _cadenceTimer = new PeriodicTimer(interval);
+        _ = Task.Run(async () =>
+        {
+            var lastUpdateCheck = DateTimeOffset.UtcNow;
+            while (await _cadenceTimer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                await RefreshAllAsync(force: false, ct).ConfigureAwait(false);
+                if (Preferences.UpdateAutoCheck && (DateTimeOffset.UtcNow - lastUpdateCheck).TotalHours >= Math.Max(12, Preferences.UpdateIntervalHours))
+                {
+                    lastUpdateCheck = DateTimeOffset.UtcNow;
+                    await Updater.CheckForUpdatesAsync(manual: false, ct).ConfigureAwait(false);
+                }
+            }
+        }, ct);
+    }
+
+    public void RestartCadence()
+    {
+        if (_cts is not null) StartCadenceLoop(_cts.Token);
+    }
+
+    public async Task LoadCachedStateAsync(CancellationToken ct = default)
+    {
+        CustomPricingRules = await Store.FetchCustomPricingRulesAsync(ct).ConfigureAwait(false);
+        var pe = PricingEngine.LoadDefault();
+        pe.CustomRules = CustomPricingRules;
+        Pricing = pe;
+
+        ProjectGroups = await Store.FetchProjectGroupsAsync(ct).ConfigureAwait(false);
+        Subscriptions = await Store.FetchSubscriptionsAsync(ct).ConfigureAwait(false);
+        var health = await Store.FetchAllHealthAsync(ct).ConfigureAwait(false);
+        var snaps = await Store.FetchLatestQuotaSnapshotsAsync(ct: ct).ConfigureAwait(false);
+        var grouped = snaps.GroupBy(w => w.Provider).ToDictionary(g => g.Key, g => (IReadOnlyList<QuotaWindowSnapshot>)g.ToList());
+        foreach (var p in ProviderIdExtensions.All)
+        {
+            var h = health.TryGetValue(p, out var hr) ? hr : new ProviderHealthRecord(p, p == ProviderId.Doubao ? ProviderHealthStatus.Unsupported : ProviderHealthStatus.Disconnected, p.DisplayName());
+            QuotaStates[p] = new ProviderQuotaState(p, h, grouped.TryGetValue(p, out var ws) ? ws : []);
+        }
+        DbEventCount = await Store.EventCountAsync(ct).ConfigureAwait(false);
+        DbCursorCount = await Store.CursorCountAsync(ct).ConfigureAwait(false);
+        await ReloadReportsAsync(ct).ConfigureAwait(false);
+        await RefreshWidgetSnapshotAsync(ct).ConfigureAwait(false);
+        NotifyChanged();
+    }
+
+    public async Task RefreshAllAsync(bool force = true, CancellationToken ct = default)
+    {
+        if (Interlocked.CompareExchange(ref _refreshGate, 1, 0) != 0) return;
+        IsRefreshing = true;
+        NotifyChanged();
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var targets = Preferences.TrackedProviders
+                .Select(ProviderIdExtensions.Parse).Where(p => p.HasValue).Select(p => p!.Value).ToHashSet();
+            targets.UnionWith(Coordinator.WindowsNeedingResetConfirmation(QuotaStates.Values.SelectMany(s => s.Windows), now));
+
+            var ordered = Preferences.ProviderOrder
+                .Select(ProviderIdExtensions.Parse).Where(p => p.HasValue && targets.Contains(p.Value))
+                .Select(p => p!.Value).ToList();
+
+            var tasks = ordered.Select(async p =>
+            {
+                if (!_adapters.TryGetValue(p, out var adapter)) return ((ProviderId, ProviderFetchResult)?)null;
+                if (!Coordinator.TryBeginRefresh(p, now, force)) return null;
+                var res = await adapter.FetchQuotaAsync(now, ct).ConfigureAwait(false);
+                return (p, res);
+            });
+            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+            foreach (var item in results)
+            {
+                if (item.HasValue)
+                    await ApplyFetchResultAsync(item.Value.Item1, item.Value.Item2, now, ct).ConfigureAwait(false);
+            }
+
+            LastUpdatedAt = DateTimeOffset.Now;
+            DbEventCount = await Store.EventCountAsync(ct).ConfigureAwait(false);
+            DbCursorCount = await Store.CursorCountAsync(ct).ConfigureAwait(false);
+            await ReloadReportsAsync(ct).ConfigureAwait(false);
+            await RefreshWidgetSnapshotAsync(ct).ConfigureAwait(false);
+            WriteSharedUsageJsonIfEnabled();
+            await Store.ReleaseMemoryAsync(false, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            IsRefreshing = false;
+            Interlocked.Exchange(ref _refreshGate, 0);
+            NotifyChanged();
+        }
+    }
+
+    public async Task RefreshProviderAsync(ProviderId provider, bool force = true, CancellationToken ct = default)
+    {
+        if (!_adapters.TryGetValue(provider, out var adapter)) return;
+        var now = DateTimeOffset.UtcNow;
+        if (!Coordinator.TryBeginRefresh(provider, now, force)) return;
+        var res = await adapter.FetchQuotaAsync(now, ct).ConfigureAwait(false);
+        await ApplyFetchResultAsync(provider, res, now, ct).ConfigureAwait(false);
+        LastUpdatedAt = DateTimeOffset.Now;
+        DbEventCount = await Store.EventCountAsync(ct).ConfigureAwait(false);
+        DbCursorCount = await Store.CursorCountAsync(ct).ConfigureAwait(false);
+        await ReloadReportsAsync(ct).ConfigureAwait(false);
+        await RefreshWidgetSnapshotAsync(ct).ConfigureAwait(false);
+        WriteSharedUsageJsonIfEnabled();
+        NotifyChanged();
+    }
+
+    private async Task ApplyFetchResultAsync(ProviderId p, ProviderFetchResult res, DateTimeOffset now, CancellationToken ct)
+    {
+        var health = Coordinator.CompleteRefresh(p, res, Preferences.RefreshIntervalSeconds, now);
+        await Store.UpsertHealthAsync(health, ct).ConfigureAwait(false);
+        if (res.Windows.Count > 0)
+            await Store.InsertQuotaSnapshotsAsync(res.Windows, ct).ConfigureAwait(false);
+
+        var windows = res.Windows.Count > 0 ? res.Windows : QuotaStates[p].Windows;
+        QuotaStates[p] = new ProviderQuotaState(p, health, windows);
+
+        var isStale = health.Status is ProviderHealthStatus.Stale or ProviderHealthStatus.Disconnected or ProviderHealthStatus.PermissionDenied;
+        if (res.Windows.Count > 0 && !isStale && IsOnline)
+        {
+            var alerts = await AlertEngine.EvaluateAsync(res.Windows, Preferences.Alerts, IsOnline, isStale, Store, now, ct).ConfigureAwait(false);
+            if (alerts.Count > 0) AlertsTriggered?.Invoke(alerts);
+        }
+    }
+
+    public void SetDashboardVisible(bool visible)
+    {
+        IsDashboardVisible = visible;
+        if (visible)
+        {
+            _ = Task.Run(async () =>
+            {
+                await ReloadReportsAsync().ConfigureAwait(false);
+                await RefreshHeatmapAsync().ConfigureAwait(false);
+                await RefreshServiceStatusesAsync(force: false).ConfigureAwait(false);
+                NotifyChanged();
+            });
+        }
+        else
+        {
+            // Release heavy chart/report memory immediately when Dashboard closes/suspends
+            ActiveReport = AnalyticsReport.Empty;
+            UnfilteredRangeReport = AnalyticsReport.Empty;
+            HeatmapCells = [];
+            DiskSnapshot = null;
+            _ = Task.Run(async () =>
+            {
+                await Store.ReleaseMemoryAsync(false).ConfigureAwait(false);
+                MemoryReclaimer.ReleaseUnusedMemory();
+            });
+        }
+    }
+
+    public async Task ReloadReportsAsync(CancellationToken ct = default)
+    {
+        var engine = new AnalyticsEngine(Pricing);
+        var today = PulseDateHelpers.DateRange(TimeRangePreset.Today);
+        TodaySummary = await engine.BuildTodaySummaryAsync(Store, today.Start, today.End, ct).ConfigureAwait(false);
+        Recent30dByProvider = await Store.FetchProviderRecentTotalsAsync(PulseDateHelpers.DateRange(TimeRangePreset.Days30).Start, ct).ConfigureAwait(false);
+        ProvidersWithUsageEvents = await Store.FetchProvidersWithUsageEventsAsync(ct).ConfigureAwait(false);
+
+        if (!IsDashboardVisible) return;
+
+        LifetimeStats = await Store.FetchLifetimeOverviewStatsAsync(ct: ct).ConfigureAwait(false);
+        if (HeatmapCells.Count == 0)
+            HeatmapCells = await Store.FetchDailyTotalsAsync(DateTimeOffset.Now.AddDays(-370), ct: ct).ConfigureAwait(false);
+
+        var range = PulseDateHelpers.DateRange(SelectedRangePreset, customStart: CustomStartDate, customEnd: CustomEndDate);
+        var sel = new UsageSelection(SelectedProviderFilter, SelectedBucketId, SelectedProjectId, ProjectSearchQuery);
+        ActiveReport = await engine.BuildReportAsync(Store, range.Start, range.End, range.IsHourly, ProjectGroups, Subscriptions, sel, ExchangeRates, ct).ConfigureAwait(false);
+        UnfilteredRangeReport = sel.IsFiltered
+            ? await engine.BuildReportAsync(Store, range.Start, range.End, range.IsHourly, ProjectGroups, Subscriptions, null, ExchangeRates, ct).ConfigureAwait(false)
+            : ActiveReport;
+        NotifyChanged();
+    }
+
+    public async Task RefreshHeatmapAsync(ProviderId? provider = null, CancellationToken ct = default)
+    {
+        HeatmapCells = await Store.FetchDailyTotalsAsync(DateTimeOffset.Now.AddDays(-370), provider, ct).ConfigureAwait(false);
+        NotifyChanged();
+    }
+
+    public async Task RefreshServiceStatusesAsync(bool force = true, CancellationToken ct = default)
+    {
+        ServiceStatuses = await StatusClient.FetchStatusesAsync(force, ct).ConfigureAwait(false);
+        NotifyChanged();
+    }
+
+    public async Task ScanLocalStorageAsync(CancellationToken ct = default)
+    {
+        DiskSnapshot = await Task.Run(() => LocalDiskStorageScanner.Scan(Paths), ct).ConfigureAwait(false);
+        NotifyChanged();
+    }
+
+    public async Task SyncOpenRouterPricingAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var resp = await Http.SendAsync(new PulseHttpRequest("GET", new Uri("https://openrouter.ai/api/v1/models"), null, null, 15), ct).ConfigureAwait(false);
+            if (resp.StatusCode is >= 200 and < 300)
+            {
+                var rules = PricingEngine.ParseOpenRouterModelsJson(resp.Body);
+                if (rules.Count > 0)
+                {
+                    PricingEngine.SaveOpenRouterRules(rules);
+                    var pe = PricingEngine.LoadDefault();
+                    pe.CustomRules = CustomPricingRules;
+                    Pricing = pe;
+                    await ReloadReportsAsync(ct).ConfigureAwait(false);
+                    await RefreshWidgetSnapshotAsync(ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch { }
+    }
+
+    public async Task SyncExchangeRatesAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var resp = await Http.SendAsync(new PulseHttpRequest("GET", new Uri("https://open.er-api.com/v6/latest/USD"), null, null, 10), ct).ConfigureAwait(false);
+            if (resp.StatusCode is >= 200 and < 300)
+            {
+                var parsed = LiveExchangeRateStore.ParseAndSave(resp.Body);
+                if (parsed is not null)
+                {
+                    ExchangeRates = parsed;
+                    await ReloadReportsAsync(ct).ConfigureAwait(false);
+                    await RefreshWidgetSnapshotAsync(ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch { }
+    }
+
+    public async Task RefreshWidgetSnapshotAsync(CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.Now;
+        var engine = new AnalyticsEngine(Pricing);
+        WidgetMetricsBundle? m = null;
+        try { m = await engine.BuildWidgetMetricsAsync(Store, now, ct).ConfigureAwait(false); } catch { }
+
+        var trackedSet = Preferences.TrackedProviders.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var quotas = new List<PulseWidgetQuotaEntry>();
+        foreach (var raw in Preferences.ProviderOrder)
+        {
+            if (!trackedSet.Contains(raw)) continue;
+            var pid = ProviderIdExtensions.Parse(raw);
+            if (!pid.HasValue || !pid.Value.ShowsQuota()) continue;
+            var st = QuotaStates[pid.Value];
+            var isStale = st.Health.Status == ProviderHealthStatus.Stale;
+            foreach (var w in st.DisplayWindows)
+            {
+                var rem = w.EffectiveRemainingPercent;
+                var used = w.EffectiveUsedPercent;
+                if (!rem.HasValue || !used.HasValue) continue;
+                var ar = w.ResetsAvailableCount.HasValue ? w.ActiveResets(now) : null;
+                quotas.Add(new PulseWidgetQuotaEntry(
+                    w.Id, pid.Value.ToIdString(), pid.Value.DisplayName(), pid.Value.Abbreviation(),
+                    w.PoolName, w.WindowLabel, rem.Value, used.Value, w.ResetsAt, isStale,
+                    !isStale && w.IsAtRisk(now),
+                    ar?.RemainingCount, ar?.NextExpiration));
+            }
+        }
+
+        var cur = Preferences.CurrencyEnum;
+        var rate = ExchangeRates.GetValueOrDefault(cur, cur.DefaultRateFromUsd());
+        var snap = new PulseWidgetSnapshot(
+            PulseWidgetSnapshot.SchemaVersion, now, cur.Symbol(), rate, Preferences.TokenUnitStyle,
+            Preferences.ShowRemainingMode,
+            m?.TodayTokens ?? TodaySummary.TotalTokens,
+            m?.YesterdayTokens ?? 0, m?.TodayDeltaPercent,
+            m?.TodayCostUsd ?? TodaySummary.EstimatedApiEquivalentUsd,
+            m?.TodayCacheSavingsUsd ?? TodaySummary.CacheSavingsUsd,
+            m?.TodayHasUnpricedUsage ?? TodaySummary.HasUnpricedUsage,
+            m?.Last7dTokens ?? 0, m?.Last7dCostUsd ?? 0,
+            m?.Last30dTokens ?? 0, m?.Last30dCostUsd ?? 0,
+            m?.AllTimeTokens ?? 0,
+            m?.DailyTrend.Select(d => new PulseWidgetDailyPoint(d.Day, d.Tokens)).ToList() ?? [],
+            m?.TodayProviders.Select(p => new PulseWidgetProviderEntry(p.Provider.ToIdString(), p.Provider.DisplayName(), p.Tokens, p.SharePercent)).ToList() ?? [],
+            m?.TodayModels.Select(x => new PulseWidgetModelEntry($"{x.Provider.ToIdString()}:{x.ModelId}", x.ModelId, x.Provider.ToIdString(), x.Tokens, x.SharePercent)).ToList() ?? [],
+            m?.TopModelsPeriodLabel ?? "近 7 天",
+            m?.TopModels.Select(x => new PulseWidgetModelEntry($"{x.Provider.ToIdString()}:{x.ModelId}", x.ModelId, x.Provider.ToIdString(), x.Tokens, x.SharePercent)).ToList() ?? [],
+            quotas,
+            m is not null ? new PulseWidgetHeatmap(m.HeatmapWeeks, m.ActiveDays, m.StreakDays) : PulseWidgetHeatmap.Empty);
+
+        LatestWidgetSnapshot = snap;
+        PulseWidgetSnapshotStore.Write(snap);
+        WidgetSnapshotUpdated?.Invoke(snap);
+    }
+
+    public void WriteSharedUsageJsonIfEnabled()
+    {
+        if (!Preferences.SharingEnabled) return;
+        var tracked = Preferences.TrackedProviders.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var provs = Preferences.ProviderOrder
+            .Where(tracked.Contains)
+            .Select(ProviderIdExtensions.Parse).Where(p => p.HasValue).Select(p => p!.Value)
+            .Select(pid =>
+            {
+                var st = QuotaStates[pid];
+                var wins = st.DisplayWindows.Select(w => new SharedWindowDto(
+                    w.PoolId, w.PoolName, w.WindowId, w.WindowLabel,
+                    w.EffectiveRemainingPercent, w.EffectiveUsedPercent, w.ResetsAt,
+                    w.ProjectedExhaustion(), w.CreditsRemaining, w.CreditsUsd,
+                    w.ResetsAvailableCount.HasValue ? w.ActiveResets(DateTimeOffset.Now).RemainingCount : null)).ToList();
+                return new SharedProviderDto(pid.ToIdString(), pid.DisplayName(), st.Health.Status.ToIdString(),
+                    st.Windows.FirstOrDefault(w => w.PlanName is not null)?.PlanName, st.Health.SourceLabel, wins, st.Health.ErrorMessage);
+            }).ToList();
+        UsageSharingExporter.Write(new UsageShareDocument(1, DateTimeOffset.Now, TodaySummary.TotalTokens, TodaySummary.EstimatedApiEquivalentUsd, TodaySummary.CacheSavingsUsd, provs));
+    }
+
+    public bool HasValidData(ProviderId pid)
+    {
+        if (ProvidersWithUsageEvents.Contains(pid)) return true;
+        if (TodaySummary.ByProvider.TryGetValue(pid, out var t) && t.TotalTokens > 0) return true;
+        if (Recent30dByProvider.TryGetValue(pid, out var r) && r.Tokens > 0) return true;
+        return QuotaStates.TryGetValue(pid, out var st) && st.DisplayWindows.Count > 0;
+    }
+
+    public IReadOnlyList<ProviderId> TrackedQuotaProviders =>
+        Preferences.ProviderOrder.Select(ProviderIdExtensions.Parse).Where(p => p.HasValue).Select(p => p!.Value)
+            .Where(p => p.ShowsQuota() && Preferences.TrackedProviders.Contains(p.ToIdString())).ToList();
+
+    public IReadOnlyList<ProviderId> TrackedUsageProviders =>
+        Preferences.ProviderOrder.Select(ProviderIdExtensions.Parse).Where(p => p.HasValue).Select(p => p!.Value)
+            .Where(p => p != ProviderId.Doubao && Preferences.TrackedProviders.Contains(p.ToIdString())).ToList();
+
+    public IReadOnlyList<ProviderId> ProvidersWithData =>
+        Preferences.ProviderOrder.Select(ProviderIdExtensions.Parse).Where(p => p.HasValue).Select(p => p!.Value)
+            .Where(p => p != ProviderId.Doubao && HasValidData(p)).ToList();
+
+    public void NotifyChanged()
+    {
+        if (_dispatcher.HasThreadAccess) StateChanged?.Invoke();
+        else _dispatcher.TryEnqueue(() => StateChanged?.Invoke());
+    }
+
+    public void SavePreferences()
+    {
+        Preferences.Save();
+        _ = RefreshWidgetSnapshotAsync();
+        NotifyChanged();
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cadenceTimer?.Dispose();
+        _watcher?.Dispose();
+        _lifecycle?.Dispose();
+        if (Preferences.SharingEnabled) UsageSharingExporter.Remove();
+        Store.Dispose();
+    }
+}

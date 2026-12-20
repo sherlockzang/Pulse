@@ -1,0 +1,76 @@
+name: Windows Release (Velopack)
+
+on:
+  push:
+    tags:
+      - 'win-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Windows SemVer version (e.g., 2.6.2)'
+        required: true
+      channel:
+        description: 'Release channel'
+        type: choice
+        options: [stable, beta]
+        default: stable
+      runtime:
+        description: 'Target runtime'
+        type: choice
+        options: [win-x64, win-arm64]
+        default: win-x64
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Velopack CLI (vpk 1.2.161)
+        run: dotnet tool install -g vpk --version 1.2.161
+      - name: Resolve version & channel
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "version=${{ inputs.version }}" >> $env:GITHUB_OUTPUT
+            "channel=${{ inputs.channel }}" >> $env:GITHUB_OUTPUT
+            "runtime=${{ inputs.runtime }}" >> $env:GITHUB_OUTPUT
+          } else {
+            $tag = "${{ github.ref_name }}" -replace '^win-v', ''
+            $ch = if ($tag -match '-') { "beta" } else { "stable" }
+            "version=$tag" >> $env:GITHUB_OUTPUT
+            "channel=$ch" >> $env:GITHUB_OUTPUT
+            "runtime=win-x64" >> $env:GITHUB_OUTPUT
+          }
+      - name: Restore, test, build, pack & sign Windows release
+        shell: pwsh
+        env:
+          PULSE_WIN_UPDATE_SIGNING_KEY: ${{ secrets.PULSE_WIN_UPDATE_SIGNING_KEY }}
+          PULSE_WIN_CODESIGN_PFX_BASE64: ${{ secrets.PULSE_WIN_CODESIGN_PFX_BASE64 }}
+          PULSE_WIN_CODESIGN_PASSWORD: ${{ secrets.PULSE_WIN_CODESIGN_PASSWORD }}
+        run: |
+          if ($env:PULSE_WIN_CODESIGN_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP "pulse-codesign.pfx"
+            [System.IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PULSE_WIN_CODESIGN_PFX_BASE64))
+            $env:PULSE_WIN_CODESIGN_PFX = $pfx
+          }
+          dotnet restore Windows/src/Pulse.Core.Tests/Pulse.Core.Tests.csproj
+          dotnet restore Windows/src/Pulse.Windows.Widgets/Pulse.Windows.Widgets.csproj -r ${{ steps.meta.outputs.runtime }}
+          dotnet restore Windows/src/Pulse.Windows.App/Pulse.Windows.App.csproj -r ${{ steps.meta.outputs.runtime }}
+          ./Windows/scripts/build-windows.ps1 -Runtime ${{ steps.meta.outputs.runtime }} -Version ${{ steps.meta.outputs.version }} -Channel ${{ steps.meta.outputs.channel }}
+      - name: Publish draft GitHub Release (isolated win-v* tag, never touches macOS appcast.xml)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: win-v${{ steps.meta.outputs.version }}
+          name: Pulse for Windows v${{ steps.meta.outputs.version }}
+          draft: true
+          prerelease: ${{ steps.meta.outputs.channel == 'beta' }}
+          files: |
+            Windows/dist/${{ steps.meta.outputs.runtime }}/velopack/*
+            Windows/dist/${{ steps.meta.outputs.runtime }}/*.zip

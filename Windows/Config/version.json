@@ -1,0 +1,10 @@
+{
+  "marketingVersion": "2.6.2",
+  "buildNumber": 18,
+  "packId": "Pulse",
+  "appId": "com.pulse.windows",
+  "githubRepo": "sherlockzang/Pulse",
+  "feedUrl": "",
+  "channel": "stable",
+  "updateManifestPublicKeyPem": ""
+}

@@ -1,0 +1,239 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Pulse.Core.Aggregation;
+using Pulse.Core.Alerts;
+using Pulse.Core.Domain;
+using Pulse.Core.Parsing;
+using Pulse.Core.Pricing;
+using Pulse.Core.Quota;
+using Pulse.Core.Storage;
+using Pulse.Core.Widgets;
+using Pulse.Windows.Services.Paths;
+using Pulse.Windows.Services.Updates;
+using Xunit;
+
+namespace Pulse.Core.Tests;
+
+public sealed class PulseParityTests
+{
+    private static string TempDbPath()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"pulse-win-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "pulse.sqlite");
+    }
+
+    [Fact]
+    public void PricingEngine_MatchesMacOsFormulas_LongContext_OffPeak_FastTier()
+    {
+        var engine = PricingEngine.LoadDefault();
+        Assert.True(engine.BuiltInRules.Count >= 25);
+
+        // Codex gpt-6.3-astra long context (>272k) + fast tier (2x)
+        var evCodex = new UsageEvent(
+            "t1", ProviderId.Codex, "h", "codex_tur", "s1", null, "/proj",
+            "gpt-6.3-astra-high", new DateTimeOffset(2026, 12, 19, 2, 0, 0, TimeSpan.Zero),
+            "2026-12-19", 10, 300_000, 200_000, 0, 10_000, 2_000, 310_000,
+            ReasoningIncludedInOutput: true, ServiceTier: "fast");
+        var res = engine.EstimateCost(evCodex);
+        Assert.True(res.IsPriced);
+        Assert.True(res.UsedLongContextTier);
+        // inMult = 2.0 (longCtx) * 2.0 (fast) = 4.0; outMult = 1.5 * 2.0 = 3.0
+        // fresh=100k*8*4=3.2, cache=200k*0.4*4=0.32, out=10k*40*3=1.2 => total = $4.72
+        Assert.Equal(4.72, res.EstimatedUsd, precision: 4);
+        Assert.True(res.CacheSavingsUsd > 0);
+
+        // DeepSeek weekend all-day off-peak (Beijing Sunday 2026-12-20 02:00 UTC is in 01-04 UTC peak weekday,
+        // but post-2026-08-22T16:00:00Z Beijing Sat/Sun is off-peak ALL day!)
+        Assert.True(PricingEngine.IsDeepSeekOffPeak(new DateTimeOffset(2026, 12, 20, 2, 0, 0, TimeSpan.Zero)));
+        // Monday 02:00 UTC IS peak
+        Assert.False(PricingEngine.IsDeepSeekOffPeak(new DateTimeOffset(2026, 12, 21, 2, 0, 0, TimeSpan.Zero)));
+
+        // Unknown model MUST remain unpriced (never guess)
+        var unp = new UsageEvent(
+            "t2", ProviderId.Codex, "h", "codex_tur", "s1", null, null,
+            "codex-auto-review", DateTimeOffset.UtcNow, "2026-12-19", 10, 1000, 0, 0, 100, 0, 1100);
+        Assert.False(engine.EstimateCost(unp).IsPriced);
+    }
+
+    [Fact]
+    public void AntigravityPools_OrderGeminiBeforeClaudeGpt_NeverAverages()
+    {
+        var json = Encoding.UTF8.GetBytes("""
+            {
+              "buckets": [
+                { "bucketId": "3p-weekly", "remainingFraction": 0.40, "resetTime": "2026-12-25T00:00:00Z" },
+                { "bucketId": "3p-5h", "remainingFraction": 0.60, "resetTime": "2026-12-20T05:00:00Z" },
+                { "bucketId": "gemini-weekly", "remainingFraction": 0.85, "resetTime": "2026-12-26T00:00:00Z" },
+                { "bucketId": "gemini-5h", "remainingFraction": 0.92, "resetTime": "2026-12-20T04:00:00Z" }
+              ]
+            }
+            """);
+        var wins = AntigravityQuotaMapper.FromCloudCodeSummaries(json, "Google AI Pro", "acct", DateTimeOffset.UtcNow);
+        Assert.Equal(4, wins.Count);
+        Assert.Equal(("gemini", "session"), (wins[0].PoolId, wins[0].WindowId));
+        Assert.Equal(("gemini", "weekly"), (wins[1].PoolId, wins[1].WindowId));
+        Assert.Equal(("3p", "session"), (wins[2].PoolId, wins[2].WindowId));
+        Assert.Equal(("3p", "weekly"), (wins[3].PoolId, wins[3].WindowId));
+        Assert.Equal("Claude / GPT", wins[2].PoolName);
+        Assert.Equal(60.0, wins[2].RemainingPercent!.Value, precision: 2);
+        Assert.False(ProviderId.DeepSeek.ShowsQuota());
+    }
+
+    [Fact]
+    public void CodexResetCards_ValidatesReadOnly_AndFiltersExpired()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var json = Encoding.UTF8.GetBytes("""
+            {
+              "plan_type": "pro",
+              "rate_limit": {
+                "primary_window": { "used_percent": 20, "limit_window_seconds": 18000, "reset_at": 1797740000 },
+                "secondary_window": { "used_percent": 35, "limit_window_seconds": 604800, "reset_at": 1798300000 }
+              },
+              "rate_limit_reset_credits": {
+                "available_count": 2,
+                "credits": [
+                  { "id": "SECRET_GRANT_ID_1", "status": "available", "expires_at": "2026-12-19T23:00:00Z" },
+                  { "id": "SECRET_GRANT_ID_2", "status": "available", "expires_at": "2026-12-20T12:00:00Z" }
+                ]
+              }
+            }
+            """);
+        var (wins, embedded) = CodexQuotaMapper.FromWhamUsage(json, null, "acct", now);
+        Assert.Equal(2, wins.Count);
+        Assert.Equal("Pro 200", wins[0].PlanName);
+        Assert.NotNull(embedded);
+        Assert.Equal(2, embedded!.Count);
+
+        // One card already expired before `now`, only 1 active card remains
+        var active = wins[0].ActiveResets(now);
+        Assert.Equal(1, active.RemainingCount);
+        Assert.Single(active.ActiveExpirations);
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero), active.NextExpiration);
+        // Secondary window must NOT duplicate account-level reset card count
+        Assert.Null(wins[1].ResetsAvailableCount);
+    }
+
+    [Fact]
+    public void CodexJsonlParser_IsolatesSubagentAndPreservesPreTur()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"pulse-codex-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "rollout-2026-12-19T10-00-00-11111111-1111-1111-1111-111111111111.jsonl");
+            var lines = new[]
+            {
+                """{"timestamp":"2026-12-19T02:00:00Z","type":"session_meta","payload":{"id":"sub-id-1","session_id":"parent-id","parent_thread_id":"parent-id","cwd":"/proj/a"}}""",
+                """{"timestamp":"2026-12-19T02:00:01Z","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}""",
+                """{"timestamp":"2026-12-19T02:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20,"total_tokens":120},"last_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20,"total_tokens":120}}}}""",
+                """{"timestamp":"2026-12-19T02:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20,"total_tokens":120},"last_token_usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20,"total_tokens":120}}}}""",
+                """{"timestamp":"2026-12-19T02:00:04Z","type":"token_usage_record","payload":{"response_id":"resp-1","model":"gpt-6.3-astra","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":100,"total_tokens":600}}}"""
+            };
+            File.WriteAllText(file, string.Join("\n", lines) + "\n");
+
+            var parsed = CodexJsonlParser.ParseFile(file, null);
+            Assert.NotNull(parsed);
+            Assert.Equal("sub-id-1", parsed!.SessionId); // Subagent isolated from parent!
+            Assert.Equal(2, parsed.Events.Count); // 1 pre-TUR (heartbeat skipped) + 1 TUR preserved!
+            Assert.Equal(720, parsed.Events.Sum(e => e.TotalTokens));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task SqliteStore_WidgetMetrics_And_AlertGuards()
+    {
+        var dbPath = TempDbPath();
+        using var store = new PulseSqliteStore(dbPath);
+        Assert.Equal(4, await store.GetSchemaVersionAsync());
+
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var today = PulseDateHelpers.ToLocalDay(now);
+        var yest = PulseDateHelpers.ToLocalDay(now.AddDays(-1));
+        await store.UpsertUsageEventsAsync(
+        [
+            new UsageEvent("e1", ProviderId.Codex, "h", "codex_tur", "s1", null, @"C:\proj\pulse", "gpt-6.3-astra", now.AddHours(-1), today, 11, 1000, 600, 0, 200, 50, 1200),
+            new UsageEvent("e2", ProviderId.DeepSeek, "h", "dsh_session", "s2", null, @"C:\proj\pulse", "deepseek-flash", now.AddDays(-1), yest, 11, 500, 100, 0, 100, 50, 650, ReasoningIncludedInOutput: false)
+        ]);
+
+        var engine = new AnalyticsEngine(PricingEngine.LoadDefault());
+        var metrics = await engine.BuildWidgetMetricsAsync(store, now);
+        Assert.Equal(1200, metrics.TodayTokens);
+        Assert.Equal(650, metrics.YesterdayTokens);
+        Assert.Equal(14, metrics.DailyTrend.Count);
+        Assert.Equal(28, metrics.HeatmapWeeks.Count);
+        Assert.Equal(2, metrics.StreakDays);
+
+        // Adaptive card generation covers all 6 widgets
+        var snap = new PulseWidgetSnapshot(
+            2, now, "$", 1.0, "english", true, 1200, 650, 84.6, 0.5, 0.2, false,
+            1850, 0.8, 1850, 0.8, 1850,
+            metrics.DailyTrend.Select(d => new PulseWidgetDailyPoint(d.Day, d.Tokens)).ToList(),
+            [], [], "近 7 天", [], [],
+            new PulseWidgetHeatmap(metrics.HeatmapWeeks, 2, 2));
+        foreach (PulseWidgetKind k in Enum.GetValues<PulseWidgetKind>())
+        {
+            var cardJson = AdaptiveCardTemplateBuilder.BuildCardJson(k, snap, "medium", now);
+            using var doc = JsonDocument.Parse(cardJson);
+            Assert.Equal("AdaptiveCard", doc.RootElement.GetProperty("type").GetString());
+        }
+
+        // Alerts stay silent when stale or default off
+        var alertEngine = new QuotaAlertEngine();
+        var lowWin = new QuotaWindowSnapshot(ProviderId.Codex, "a", "codex", "Codex", "session", "5 小时", 300, 3, 97, now.AddHours(2), null, null, null, null, null, "test", now);
+        Assert.Empty(await alertEngine.EvaluateAsync([lowWin], AlertsConfig.DefaultOff, true, false, store, now));
+        var cfg = new AlertsConfig(true, true, true, true, false);
+        Assert.Empty(await alertEngine.EvaluateAsync([lowWin], cfg, true, isStale: true, store, now));
+        var fired = await alertEngine.EvaluateAsync([lowWin], cfg, true, isStale: false, store, now);
+        Assert.Single(fired);
+        Assert.Equal("low5", fired[0].Kind);
+        // Deduplicated on replay
+        Assert.Empty(await alertEngine.EvaluateAsync([lowWin], cfg, true, isStale: false, store, now));
+    }
+
+    [Fact]
+    public void UpdateManifestVerifier_AcceptsValidAndRejectsTampered()
+    {
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var privPem = ecdsa.ExportECPrivateKeyPem();
+        var pubPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+
+        var manifestBytes = Encoding.UTF8.GetBytes("""
+            {"schemaVersion":1,"version":"2.7.0","buildNumber":19,"channel":"stable","publishedAt":"2026-12-20T00:00:00Z","releaseNotes":"ok","assets":[]}
+            """);
+        var sig = UpdateManifestVerifier.SignManifestBytes(manifestBytes, privPem);
+
+        Assert.True(UpdateManifestVerifier.VerifyManifestSignature(manifestBytes, sig, pubPem).IsValid);
+        Assert.False(UpdateManifestVerifier.VerifyManifestSignature(manifestBytes, sig, "").IsValid);
+
+        var tampered = Encoding.UTF8.GetBytes("""
+            {"schemaVersion":1,"version":"2.7.9","buildNumber":99,"channel":"stable","publishedAt":"2026-12-20T00:00:00Z","releaseNotes":"evil","assets":[]}
+            """);
+        Assert.False(UpdateManifestVerifier.VerifyManifestSignature(tampered, sig, pubPem).IsValid);
+    }
+
+    [Fact]
+    public void WslPathHelpers_ParsesUtf16AndMapsPosixCwdToUnc()
+    {
+        var raw = Encoding.Unicode.GetBytes("  NAME      STATE           VERSION\r\n* Ubuntu    Running         2\r\n  Debian    Stopped         1\r\n");
+        var distros = WslPathHelpers.ParseWslListVerbose(raw);
+        Assert.Equal(2, distros.Count);
+        Assert.Equal("Ubuntu", distros[0].Name);
+        Assert.True(distros[0].IsDefault);
+
+        var unc = WslPathHelpers.MapWslCwdToUnc("/home/dev/Pulse", @"\\wsl.localhost\Ubuntu\home\dev\.codex\sessions\r.jsonl");
+        Assert.Equal(@"\\wsl.localhost\Ubuntu\home\dev\Pulse", unc);
+        Assert.Equal(@"C:\dev\Pulse", WslPathHelpers.MapWslCwdToUnc(@"C:\dev\Pulse", @"\\wsl.localhost\Ubuntu\home\dev\.codex\sessions\r.jsonl"));
+    }
+
+    [Fact]
+    public void CsvCell_NeutralizesFormulaInjection()
+    {
+        Assert.Equal("'=SUM(A1)", PulseSqliteStore.CsvCell("=SUM(A1)"));
+        Assert.Equal("'+cmd", PulseSqliteStore.CsvCell("+cmd"));
+        Assert.Equal("\"hello,world\"", PulseSqliteStore.CsvCell("hello,world"));
+    }
+}
