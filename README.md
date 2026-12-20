@@ -5,8 +5,8 @@
 <h1 align="center">Pulse</h1>
 
 <p align="center">
-  在 macOS 菜单栏按账号查看 Codex 的额度与重置卡，并查看各工具的 Token 用量和预估费用。<br>
-  Track Codex quotas and reset cards per account, plus token usage and estimated API costs across tools, from the macOS menu bar.
+  Pulse 是一款原生 macOS 菜单栏应用，集中查看 Codex、Antigravity 和 DeepSeek 的 AI 额度、Token 用量与预估费用。<br>
+  Pulse is a native macOS menu bar app for tracking AI quotas, token usage, and estimated costs across Codex, Antigravity, and DeepSeek.
 </p>
 
 <p align="center">
@@ -20,9 +20,9 @@
 
 ## 用 Pulse 能看到什么？ · What can you see?
 
-单击菜单栏图标，查看每个 Codex 账号和 Antigravity 还剩多少额度、何时重置。切到「今日用量」即可查看各工具消耗的 Token，包括按量计费的 DeepSeek。想知道哪个项目花得最多，点图表按钮打开总览。
+单击菜单栏图标，查看 Codex（支持多账号）和 Antigravity 的剩余额度与重置时间，以及 Codex 重置卡。切到「今日用量」查看各工具消耗的 Token，包括按量计费的 DeepSeek。想了解哪个项目花得最多，打开总览，可按工具、模型、项目或会话分析用量与费用，也可用六款桌面小组件随时查看。
 
-Click the menu bar icon to see how much quota each Codex account and Antigravity have left, and when it resets. Switch to **Today** for token counts, including pay-as-you-go DeepSeek usage. Open the dashboard with the chart button to see which projects cost the most.
+Click the menu bar icon to check your remaining Codex (multi-account supported) and Antigravity quotas and reset times, plus Codex reset cards. Switch to **Today** for token counts across tools, including pay-as-you-go DeepSeek. To see where the money goes, open the dashboard to analyze usage and costs by tool, model, project, or session—or keep the numbers on your desktop with six widgets.
 
 | 功能 · Feature | 中文 | English |
 | --- | --- | --- |
