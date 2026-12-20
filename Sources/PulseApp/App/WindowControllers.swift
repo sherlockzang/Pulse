@@ -59,15 +59,12 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         ))
         let win = NSWindow(contentViewController: host)
         host.sizingOptions = []
-        host.safeAreaRegions = []
         win.title = "Pulse"
-        win.titleVisibility = .hidden
+        win.toolbarStyle = .unifiedCompact
         win.titlebarSeparatorStyle = .none
         win.setContentSize(NSSize(width: 1180, height: 760))
         win.minSize = NSSize(width: 1020, height: 660)
-        win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        win.toolbarStyle = .unifiedCompact
-        win.titlebarAppearsTransparent = true
+        win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.tabbingMode = .disallowed
         win.isReleasedWhenClosed = false
         win.setFrameAutosaveName("PulseDashboardWindow.v3")

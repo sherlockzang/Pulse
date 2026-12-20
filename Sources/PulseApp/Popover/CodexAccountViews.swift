@@ -48,14 +48,9 @@ struct CodexAccountPicker: View {
                 Image(systemName: follows ? "arrow.triangle.2.circlepath" : "pin.fill")
                 Text((follows ? "跟随 · " : "固定 · ") + selected)
                     .lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down").font(.caption2)
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(Color.accentColor.opacity(0.1), in: Capsule())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: compact ? 160 : 214, alignment: .trailing)
         .help("选择菜单栏显示的 Codex 账号，不会更改 Codex 登录")
@@ -107,7 +102,6 @@ struct CodexAccountName: View {
 private final class CodexRowUI: ObservableObject {
     @Published var draft = ""
     @Published var expanded = false
-    @Published var hovered = false
     @Published var editing = false
 }
 
@@ -172,6 +166,9 @@ struct CodexAccountSettings: View {
                     CodexAvatar(account: account, title: appState.codexName(account), size: 27)
                     VStack(alignment: .leading, spacing: 2) {
                         CodexAccountName(appState: appState, account: account)
+                        if appState.menuCodexID == account.id {
+                            Image(systemName: "checkmark").accessibilityLabel("菜单栏显示")
+                        }
                         Text(account.address).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
@@ -211,12 +208,13 @@ struct CodexQuickAccounts: View {
 
             ForEach(appState.codexDirectory.accounts) { account in
                 if let state = appState.codexStates[account.id] {
+                    Divider()
                     CodexQuickRow(appState: appState, account: account, state: state)
                 }
             }
         }
         .padding(.bottom, 7)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .bentoCard(padding: 0)
     }
 }
 
@@ -226,7 +224,6 @@ private struct CodexQuickRow: View {
     let state: ProviderQuotaState
     @StateObject private var ui = CodexRowUI()
 
-    private var selected: Bool { appState.menuCodexID == account.id }
     private var windows: [QuotaWindowSnapshot] { state.displayWindows.filter { $0.usedPercent != nil } }
     private var main: [QuotaWindowSnapshot] { windows.filter { $0.poolId == "codex" } }
     private var extra: [QuotaWindowSnapshot] { windows.filter { $0.poolId != "codex" } }
@@ -304,12 +301,7 @@ private struct CodexQuickRow: View {
                 .font(.caption).padding(.horizontal, 10).padding(.bottom, 8)
             }
         }
-        .background(selected ? account.tint.opacity(0.09) : Color.primary.opacity(ui.hovered ? 0.055 : 0.022),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(selected ? account.tint.opacity(0.48) : .clear, lineWidth: 1))
-        .padding(.horizontal, 7)
-        .onHover { ui.hovered = $0 }
+        .padding(.horizontal, 4)
     }
 
     private var compactTicket: some View {

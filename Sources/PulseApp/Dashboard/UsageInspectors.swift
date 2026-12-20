@@ -63,7 +63,19 @@ struct TimeEndpoint: View {
 }
 
 extension DashboardUIState {
+    private static let savedRangeKey = "dashboard.lastCustomInterval"
+
+    func rememberRange(_ interval: DateInterval) {
+        UserDefaults.standard.set([interval.start, interval.end], forKey: Self.savedRangeKey)
+    }
+
     func prepareRange(_ app: PulseAppState) {
+        if let dates = UserDefaults.standard.array(forKey: Self.savedRangeKey) as? [Date],
+           dates.count == 2, dates[0] < dates[1], dates[0] <= Date() {
+            draftStart = dates[0]
+            draftEnd = dates[1]
+            return
+        }
         let range = app.reportRange
         let first = app.activeReport.days.first?.date ?? Calendar.current.startOfDay(for: Date())
         draftStart = app.selectedRangePreset == .all ? first : TrendScale.halfHour.interval(for: range.start).start
@@ -88,8 +100,10 @@ struct RangeEditor: View {
                 Spacer()
                 Button("取消", action: close).keyboardShortcut(.cancelAction)
                 Button("应用") {
+                    let interval = DateInterval(start: ui.draftStart, end: ui.draftEnd)
+                    ui.rememberRange(interval)
                     close()
-                    appState.selectInterval(DateInterval(start: ui.draftStart, end: ui.draftEnd))
+                    appState.selectInterval(interval)
                 }.keyboardShortcut(.defaultAction).disabled(!valid)
             }
         }

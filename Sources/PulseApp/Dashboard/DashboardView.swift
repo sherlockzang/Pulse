@@ -105,6 +105,12 @@ final class DashboardUIState {
     var heroGroupMode: HeroGroupMode = .byTool
     var expandedCardKey: String? = nil
     var expandedOverviewModelKeys: Set<String> = []
+    func modelExpansion(_ key: String) -> Binding<Bool> {
+        Binding(get: { self.expandedOverviewModelKeys.contains(key) }, set: { show in
+            if show { self.expandedOverviewModelKeys.insert(key) }
+            else { self.expandedOverviewModelKeys.remove(key) }
+        })
+    }
     var showAllDrawerModels = false
     var showCostAnalysisSheet = false
     var costSheetGroupMode: HeroGroupMode = .byCompany
@@ -202,24 +208,23 @@ struct DashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 0) {
-            if !ui.sidebarHidden {
-                sidebarContent
-                    .frame(width: 202)
-                    .background(colorScheme == .dark ? Color.white.opacity(0.032) : Color.black.opacity(0.026))
-                Divider().opacity(0.6)
-            }
+        NavigationSplitView(columnVisibility: Binding(
+            get: { ui.sidebarHidden ? .detailOnly : .all },
+            set: { ui.sidebarHidden = $0 == .detailOnly }
+        )) {
+            sidebarContent
+                .navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 300)
+        } detail: {
             VStack(spacing: 0) {
                 dashboardControls
-                PulseHairline()
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
                 pageContent
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            .navigationTitle(ui.activePage.shortTitle)
         }
-        .scrollEdgeEffectHidden()
         .frame(minWidth: 1020, minHeight: 660)
-        .background(PulseTheme.canvasBackground(for: colorScheme))
-        .ignoresSafeArea(.container, edges: .top)
         .onChange(of: appState.selectedRangePreset) { _, _ in
             ui.resetPagination()
             appState.rangeHeatmap = true
@@ -378,89 +383,50 @@ struct DashboardView: View {
             }
     }
 
-    private var sidebarSwitch: some View {
-        let title = ui.sidebarHidden ? "显示侧边栏" : "隐藏侧边栏"
-        return Button {
-            ui.toggleSidebar()
-        } label: {
-            Image(systemName: "sidebar.left").font(.system(size: 15, weight: .medium))
-                .frame(width: 30, height: 30).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).foregroundStyle(.secondary)
-        .accessibilityLabel(title).help(title + "（⌃⌘S）")
-    }
-
     private var dashboardControls: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if ui.sidebarHidden {
-                sidebarSwitch
-                Menu {
+                Menu("切换页面", systemImage: "list.bullet") {
                     ForEach(DashboardPage.allCases) { page in
-                        Button { ui.activePage = page } label: {
-                            Label(page.rawValue, systemImage: page.symbolName)
-                        }
+                        Button(page.rawValue, systemImage: page.symbolName) { ui.activePage = page }
                     }
-                } label: {
-                    Text(ui.activePage.shortTitle).font(.body.weight(.semibold))
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("切换页面（⌘1 至 ⌘6）")
-                Divider().frame(height: 17)
+                }.labelStyle(.iconOnly).fixedSize()
             }
             if ui.activePage == .quotas {
-                Label("额度与重置时间", systemImage: "gauge.with.dots.needle.50percent")
-                    .font(.body.weight(.semibold))
                 Picker("显示", selection: Binding(get: { appState.preferences.valueMode }, set: { appState.preferences.valueMode = $0 })) {
                     Text("剩余").tag(UsageValueMode.remaining)
                     Text("已用").tag(UsageValueMode.used)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 115)
+                }.labelsHidden().pickerStyle(.segmented)
             } else {
-                toolbarDateControls
+                rangeControlBar
+                ControlGroup {
+                    Button("上一周期", systemImage: "chevron.left") { stepPeriod(direction: -1) }
+                        .disabled(!canStepPeriod)
+                    Button("下一周期", systemImage: "chevron.right") { stepPeriod(direction: 1) }
+                        .disabled(!canStepPeriod || isPeriodAtLatest)
+                }.labelStyle(.iconOnly).fixedSize()
             }
             Spacer(minLength: 0)
-            HStack(spacing: 6) {
-                Button {
-                    appState.preferences.currency = appState.preferences.currency == .USD ? .CNY : .USD
-                } label: {
-                    Text(appState.preferences.currency == .USD ? "$ USD" : "¥ CNY")
-                        .font(.callout.weight(.semibold).monospacedDigit())
-                        .frame(minWidth: 46, minHeight: 25)
-                }.help("切换人民币和美元")
-                Button {
-                    Task { await appState.refreshAll(force: true) }
-                } label: {
-                    ZStack {
-                        Image(systemName: "arrow.clockwise").opacity(appState.isRefreshing ? 0 : 1)
-                        if appState.isRefreshing { ProgressView().controlSize(.mini) }
-                    }.frame(width: 22, height: 25)
-                }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(appState.isRefreshing)
-                .help("立即刷新 (⌘R)").accessibilityLabel("刷新")
-                if ui.activePage != .quotas {
-                    Menu {
-                        Button("导出 JSON…") { exportFile(.json) }
-                        Button("导出 CSV…") { exportFile(.csv) }
-                    } label: {
-                        Image(systemName: "square.and.arrow.up").frame(width: 22, height: 25)
-                    }
-                    .menuIndicator(.hidden).fixedSize()
-                    .help("导出当前范围的使用记录").accessibilityLabel("导出")
-                }
-                Button(action: openSettings) {
-                    Image(systemName: "gearshape").frame(width: 22, height: 25)
-                }
-                .keyboardShortcut(",", modifiers: .command)
-                .help("打开设置 (⌘,)").accessibilityLabel("设置")
+            Button(appState.preferences.currency == .USD ? "$ USD" : "¥ CNY") {
+                appState.preferences.currency = appState.preferences.currency == .USD ? .CNY : .USD
+            }.help("切换人民币和美元")
+            Button("刷新", systemImage: "arrow.clockwise") {
+                Task { await appState.refreshAll(force: true) }
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .controlSize(.regular)
-            .fixedSize()
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(appState.isRefreshing)
+            if ui.activePage != .quotas {
+                Menu("导出", systemImage: "square.and.arrow.up") {
+                    Button("导出 JSON…") { exportFile(.json) }
+                    Button("导出 CSV…") { exportFile(.csv) }
+                }.fixedSize()
+            }
+            Button("设置", systemImage: "gearshape", action: openSettings)
+                .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
-        .padding(.top, 22)
+        .labelStyle(.iconOnly)
+        .menuIndicator(.hidden)
+        .lineLimit(1)
     }
 
     private func statusBannerView(_ banner: String) -> some View {
@@ -478,7 +444,7 @@ struct DashboardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .bentoCard(padding: 0, cornerRadius: 10)
+        .bentoCard(padding: 0)
     }
 
     private func activeFilterBanner(_ selected: ProviderID) -> some View {
@@ -506,49 +472,7 @@ struct DashboardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.75)
-        )
-    }
-
-    // MARK: - Unified Liquid Glass Toolbar Date Controls
-
-    private var toolbarDateControls: some View {
-        HStack(spacing: 6) {
-            rangeControlBar
-
-            if canStepPeriod {
-                HStack(spacing: 0) {
-                    Button {
-                        stepPeriod(direction: -1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(width: 25, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .help("上一周期")
-
-                    Button {
-                        stepPeriod(direction: 1)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(width: 25, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .disabled(isPeriodAtLatest)
-                    .help("下一周期")
-                }
-                .buttonStyle(.borderless)
-            }
-        }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 3)
-        .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
-        .lineLimit(1)
+        .bentoCard(padding: 0)
     }
 
     // MARK: - Sidebar Navigation
@@ -557,31 +481,22 @@ struct DashboardView: View {
         let risk = activeQuotaRiskCount
         let primary = appState.primaryWindow(for: .codex)?.remainingPercent.map { PulseDateHelpers.percentNumber($0) + "%" }
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if let icon = NSApp.applicationIconImage {
-                    Image(nsImage: icon).resizable().frame(width: 23, height: 23)
+            List(selection: Binding<DashboardPage?>(
+                get: { ui.activePage },
+                set: { if let page = $0 { ui.activePage = page } }
+            )) {
+                Section("监测") {
+                    sidebarRow(.overview)
+                    sidebarRow(.quotas, badge: risk > 0 ? "\(risk)" : primary, warning: risk > 0)
+                    sidebarRow(.sessions)
                 }
-                Text("Pulse").font(.system(size: 17, weight: .semibold, design: .rounded))
-                Spacer(minLength: 4)
-                sidebarSwitch
+                Section("分析") {
+                    sidebarRow(.activity)
+                    sidebarRow(.costs)
+                    sidebarRow(.insights)
+                }
             }
-            .padding(.leading, 16).padding(.trailing, 11)
-            .frame(height: 52).padding(.top, 22)
-            PulseHairline()
-            VStack(alignment: .leading, spacing: 3) {
-                Text("监测").padding(.leading, 11).padding(.top, 16).padding(.bottom, 4)
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                sidebarRow(.overview)
-                sidebarRow(.quotas, badge: risk > 0 ? "\(risk)" : primary, warning: risk > 0)
-                sidebarRow(.sessions)
-                Text("分析").padding(.leading, 11).padding(.top, 17).padding(.bottom, 4)
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                sidebarRow(.activity)
-                sidebarRow(.costs)
-                sidebarRow(.insights)
-            }
-            .padding(.horizontal, 10)
-            Spacer(minLength: 10)
+            .listStyle(.sidebar)
             if [.antigravity, .codex].contains(where: { appState.preferences.trackedProviders.contains($0) && appState.primaryWindow(for: $0) != nil }) {
                 Button { ui.activePage = .quotas } label: {
                     VStack(alignment: .leading, spacing: 9) {
@@ -605,13 +520,13 @@ struct DashboardView: View {
                             }
                         }
                     }
-                    .padding(10).background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 11))
-                }.buttonStyle(.plain).padding(10).help("查看各模型组的额度与重置时间")
+                    .padding(6)
+                }.buttonStyle(.bordered).padding(10).help("查看各模型组的额度与重置时间")
             }
-            PulseHairline()
+            Divider()
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Circle().fill(appState.isRefreshing ? PulseTheme.warmAmber : PulseTheme.emerald).frame(width: 6, height: 6)
+                    if appState.isRefreshing { ProgressView().controlSize(.mini) }
                     if appState.isRefreshing { Text("正在同步…") }
                     else if let updated = appState.lastUpdatedAt { Text("更新于 " + PulseDateHelpers.formatLocalClock(updated)) }
                     else { Text("等待刷新") }
@@ -635,30 +550,15 @@ struct DashboardView: View {
     }
 
     private func sidebarRow(_ page: DashboardPage, badge: String? = nil, warning: Bool = false) -> some View {
-        let selected = page == ui.activePage
-        return Button {
-            ui.activePage = page
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: page.symbolName).font(.system(size: 15, weight: .medium)).frame(width: 19)
-                    .foregroundStyle(selected ? Color.white : Color.accentColor)
-                Text(page.rawValue).font(.system(size: 13, weight: selected ? .semibold : .medium))
-                Spacer(minLength: 3)
-                if let badge {
-                    Text(badge).font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(warning || selected ? Color.white : Color.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(warning ? Color.orange : Color.clear, in: Capsule())
-                }
+        HStack {
+            Label(page.rawValue, systemImage: page.symbolName)
+            Spacer()
+            if let badge {
+                Text(badge).font(.caption.monospacedDigit())
+                    .foregroundStyle(warning ? Color.orange : Color.primary)
             }
-            .foregroundStyle(selected ? Color.white : Color.primary)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .background(selected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .tag(page)
         .help(page.rawValue + "  ⌘" + String((DashboardPage.allCases.firstIndex(of: page) ?? 0) + 1))
     }
 
@@ -1041,7 +941,6 @@ struct DashboardView: View {
                 let allExpanded = ui.expandedCardKey == "all"
                 let allSelected = appState.selectedProviderFilter == nil && appState.selectedCompany == nil
                 shareCard(
-                    cardID: "all",
                     isSelected: allSelected || allExpanded,
                     tint: PulseTheme.sapphire,
                     title: "全部",
@@ -1069,7 +968,6 @@ struct DashboardView: View {
                         let key = "tool:\(item.provider.rawValue)"
                         let isExp = ui.expandedCardKey == key
                         shareCard(
-                            cardID: key,
                             isSelected: isExp || appState.selectedProviderFilter == item.provider,
                             tint: PulseTheme.providerColor(item.provider),
                             title: item.provider.displayName,
@@ -1098,7 +996,6 @@ struct DashboardView: View {
                         let key = "company:\(item.company.rawValue)"
                         let isExp = ui.expandedCardKey == key
                         shareCard(
-                            cardID: key,
                             isSelected: isExp || appState.selectedCompany == item.company,
                             tint: PulseTheme.companyColor(item.company),
                             title: item.company.displayName,
@@ -1142,7 +1039,6 @@ struct DashboardView: View {
     }
 
     private func shareCard(
-        cardID: String,
         isSelected: Bool,
         tint: Color,
         title: String,
@@ -1155,9 +1051,7 @@ struct DashboardView: View {
         isExpanded: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let hoverKey = "card:\(cardID)"
-        let isHovered = ui.hoveredRowID == hoverKey
-        return Button(action: action) {
+        Toggle(isOn: Binding(get: { isSelected || isExpanded }, set: { _ in action() })) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     if let company {
@@ -1203,26 +1097,10 @@ struct DashboardView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(
-                PulseTheme.cardSurface(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        isSelected
-                            ? LinearGradient(colors: [tint.opacity(0.75), tint.opacity(0.35)], startPoint: .top, endPoint: .bottom)
-                            : (isHovered ? LinearGradient(colors: [Color.primary.opacity(0.26), Color.primary.opacity(0.12)], startPoint: .top, endPoint: .bottom) : PulseTheme.cardRimGradient(for: colorScheme)),
-                        lineWidth: isSelected ? 1.4 : 0.75
-                    )
-            )
+            .padding(6)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            if hovering { ui.hoveredRowID = hoverKey }
-            else if ui.hoveredRowID == hoverKey { ui.hoveredRowID = nil }
-        }
+        .toggleStyle(.button)
+        .tint(tint)
         .help("点击展开模型明细、Token 拆分与单价")
     }
 
@@ -1288,24 +1166,11 @@ struct DashboardView: View {
     private var lowerDetailCard: some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                HStack(spacing: 3) {
+                Picker("明细", selection: $ui.lowerTab) {
                     ForEach(LowerDetailTab.allCases) { tab in
-                        let active = ui.lowerTab == tab
-                        Button {
-                            ui.lowerTab = tab
-                        } label: {
-                            Text(tab.rawValue)
-                                .font(.caption.weight(active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color.primary : Color.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(active ? Color.primary.opacity(0.12) : Color.clear, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
+                        Text(tab.rawValue).tag(tab)
                     }
-                }
-                .padding(3)
-                .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
 
                 Spacer()
 
@@ -1373,12 +1238,8 @@ struct DashboardView: View {
                             VStack(alignment: .trailing, spacing: 2.5) {
                                 Text(PulseDateHelpers.formatCompactTokens(b.totalTokens, unitStyle: unit))
                                     .font(.caption.weight(.semibold).monospacedDigit())
-                                Capsule().fill(PulseTheme.insetSurface(for: colorScheme))
-                                    .frame(width: 72, height: 2.5)
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(PulseTheme.sapphire.opacity(0.75))
-                                            .frame(width: max(3, 72 * CGFloat(frac)))
-                                    }
+                                ProgressView(value: frac).progressViewStyle(.linear)
+                                    .controlSize(.mini).frame(width: 72)
                             }
                             .frame(width: 112, alignment: .trailing)
                             Text(PulseDateHelpers.formatCompactTokens(b.freshInputTokens, unitStyle: unit))
@@ -1446,24 +1307,36 @@ struct DashboardView: View {
                 detailPager(models.count, page: $ui.modelPage)
                 ForEach(detailSlice(models, page: ui.modelPage)) { m in
                     let rowKey = "mdl:\(m.id)"
-                    let expanded = ui.expandedOverviewModelKeys.contains(rowKey)
-                    let isHovered = ui.hoveredRowID == rowKey
                     let fresh = max(0, m.inputTokens - m.cachedInputTokens - m.cacheWriteTokens)
                     let hit = m.inputTokens > 0 ? Double(m.cachedInputTokens) / Double(m.inputTokens) * 100 : 0
                     let rule = appState.pricingEngine.resolveRule(for: m.modelId, provider: m.provider, at: Date())
                     let frac = min(1.0, max(0.02, Double(m.totalTokens) / Double(maxTok)))
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Button {
-                            if expanded { ui.expandedOverviewModelKeys.remove(rowKey) }
-                            else { ui.expandedOverviewModelKeys.insert(rowKey) }
+                        DisclosureGroup(isExpanded: ui.modelExpansion(rowKey)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 14) {
+                                    Text("新输入 \(PulseDateHelpers.formatCompactTokens(fresh, unitStyle: unit))")
+                                    Text("缓存读 \(PulseDateHelpers.formatCompactTokens(m.cachedInputTokens, unitStyle: unit))")
+                                    Text("缓存写 \(PulseDateHelpers.formatCompactTokens(m.cacheWriteTokens, unitStyle: unit))")
+                                    Text("输出 \(PulseDateHelpers.formatCompactTokens(m.outputTokens, unitStyle: unit))")
+                                    Text("推理 \(PulseDateHelpers.formatCompactTokens(m.reasoningTokens, unitStyle: unit))")
+                                }
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                if let r = rule {
+                                    Text(String(format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@", r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source, PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.leading, 26)
+                            .padding(.trailing, 10)
+                            .padding(.vertical, 7)
+                            .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         } label: {
                             HStack(spacing: 8) {
                                 HStack(spacing: 6) {
-                                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 8.5, weight: .bold))
-                                        .foregroundStyle(.tertiary)
-                                        .frame(width: 10)
                                     ProviderIconView(provider: m.provider, size: 13, colored: true)
                                     Text(m.modelId)
                                         .font(.caption.monospaced().weight(.medium))
@@ -1479,12 +1352,8 @@ struct DashboardView: View {
                                 VStack(alignment: .trailing, spacing: 2.5) {
                                     Text(PulseDateHelpers.formatCompactTokens(m.totalTokens, unitStyle: unit))
                                         .font(.caption.weight(.semibold).monospacedDigit())
-                                    Capsule().fill(PulseTheme.insetSurface(for: colorScheme))
-                                        .frame(width: 68, height: 2.5)
-                                        .overlay(alignment: .leading) {
-                                            Capsule().fill(PulseTheme.providerColor(m.provider).opacity(0.8))
-                                                .frame(width: max(3, 68 * CGFloat(frac)))
-                                        }
+                                    ProgressView(value: frac).progressViewStyle(.linear)
+                                        .controlSize(.mini).frame(width: 68)
                                 }
                                 .frame(width: 96, alignment: .trailing)
                                 Text(String(format: "%.1f%%", hit))
@@ -1513,36 +1382,7 @@ struct DashboardView: View {
                             }
                             .padding(.vertical, 8)
                             .padding(.horizontal, 8)
-                            .background(isHovered ? PulseTheme.hoverFill(for: colorScheme) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            if hovering { ui.hoveredRowID = rowKey }
-                            else if ui.hoveredRowID == rowKey { ui.hoveredRowID = nil }
-                        }
-
-                        if expanded {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 14) {
-                                    Text("新输入 \(PulseDateHelpers.formatCompactTokens(fresh, unitStyle: unit))")
-                                    Text("缓存读 \(PulseDateHelpers.formatCompactTokens(m.cachedInputTokens, unitStyle: unit))")
-                                    Text("缓存写 \(PulseDateHelpers.formatCompactTokens(m.cacheWriteTokens, unitStyle: unit))")
-                                    Text("输出 \(PulseDateHelpers.formatCompactTokens(m.outputTokens, unitStyle: unit))")
-                                    Text("推理 \(PulseDateHelpers.formatCompactTokens(m.reasoningTokens, unitStyle: unit))")
-                                }
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                if let r = rule {
-                                    Text(String(format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@", r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source, PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)))
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            .padding(.leading, 26)
-                            .padding(.trailing, 10)
-                            .padding(.vertical, 7)
-                            .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                     PulseHairline(horizontalInset: 8)
@@ -1784,11 +1624,8 @@ struct DashboardView: View {
                                     Circle().fill(serviceColor(st.status)).frame(width: 8, height: 8)
                                     Text(st.displayName).font(.caption)
                                 }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3.5)
-                                .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.bordered).controlSize(.small)
                             .help(st.incidentTitle ?? st.statusPageURL)
                         }
                     }
@@ -1798,7 +1635,7 @@ struct DashboardView: View {
                     }
                     .controlSize(.small)
                 }
-                Text("各组额度独立计算。竖线表示按时间均匀消耗时的参考位置。")
+                Text("各组额度独立计算。悬停在进度条上可查看均匀消耗的参考值。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -2081,7 +1918,7 @@ struct DashboardView: View {
                     fraction: (remainingMode ? 100 - used : used) / 100,
                     target: w.expectedUsedFraction(at: now).map { remainingMode ? 1 - $0 : $0 },
                     tint: UsagePalette.progressTint(usedPercent: used)
-                ).help("竖标表示按当前周期均匀消耗的参考进度")
+                )
             }
             HStack(spacing: 6) {
                 if let reset = w.resetsAt {
@@ -2644,58 +2481,48 @@ struct DashboardView: View {
     // MARK: - Shared Controls & Helpers
 
     private var rangeControlBar: some View {
-        HStack(spacing: 2) {
-            rangeButton(title: "今天", preset: .today)
-            rangeButton(title: "7 天", preset: .days7)
-            rangeButton(title: "30 天", preset: .days30)
-            rangeButton(title: "90 天", preset: .days90)
-            rangeButton(title: "全部", preset: .all)
-            Divider().frame(height: 16).padding(.horizontal, 3)
+        HStack(spacing: 8) {
+            Picker("时段", selection: Binding<TimeRangePreset?>(
+                get: {
+                    let preset = appState.selectedRangePreset
+                    return preset == .custom || preset == .hours24 ? nil : preset
+                },
+                set: { preset in
+                    guard let preset else { return }
+                    appState.selectedRangePreset = preset
+                    appState.selectedBucketId = nil
+                    Task { await appState.reloadReports(refreshData: false) }
+                }
+            )) {
+                Text("今天").tag(TimeRangePreset.today)
+                Text("7 天").tag(TimeRangePreset.days7)
+                Text("30 天").tag(TimeRangePreset.days30)
+                Text("90 天").tag(TimeRangePreset.days90)
+                Text("全部").tag(TimeRangePreset.all)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
 
             Button {
                 ui.prepareRange(appState)
                 ui.showCustomRangePopover.toggle()
             } label: {
-                HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    Label {
+                        Text(shortDateRangePillTitle).monospacedDigit().frame(width: 158)
+                    } icon: {
+                        Image(systemName: "calendar")
+                    }.labelStyle(.titleAndIcon).fixedSize()
                     Image(systemName: "calendar")
-                        .font(.system(size: 10))
-                    Text(shortDateRangePillTitle)
-                        .monospacedDigit()
                 }
-                .font(.callout.weight(appState.selectedRangePreset == .custom ? .semibold : .medium))
-                .foregroundStyle(appState.selectedRangePreset == .custom ? Color.primary : Color.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    appState.selectedRangePreset == .custom ? Color(nsColor: .controlColor) : Color.clear,
-                    in: Capsule()
-                )
             }
-            .buttonStyle(.plain)
             .popover(isPresented: $ui.showCustomRangePopover, arrowEdge: .bottom) {
                 customRangePopoverContent
             }
-            .help("点击打开自定义日期与快捷区间")
+            .help(shortDateRangePillTitle + " · 自定义日期与快捷区间")
+            .accessibilityLabel("选择日期，" + shortDateRangePillTitle)
         }
-        .padding(2)
-    }
-
-    private func rangeButton(title: String, preset: TimeRangePreset) -> some View {
-        let active = appState.selectedRangePreset == preset
-        return Button {
-            guard appState.selectedRangePreset != preset || appState.selectedBucketId != nil else { return }
-            appState.selectedRangePreset = preset
-            appState.selectedBucketId = nil
-            Task { await appState.reloadReports(refreshData: false) }
-        } label: {
-            Text(title)
-                .font(.callout.weight(active ? .semibold : .medium))
-                .foregroundStyle(active ? Color.primary : Color.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(active ? Color(nsColor: .controlColor) : Color.clear, in: Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     private var customRangePopoverContent: some View {
@@ -2767,35 +2594,27 @@ struct DashboardView: View {
     }
 
     private func providerFilterChip(title: String, active: Bool, provider: ProviderID?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Toggle(isOn: Binding(get: { active }, set: { _ in action() })) {
             HStack(spacing: 5) {
                 if let provider {
                     ProviderIconView(provider: provider, size: 12, colored: true)
                 }
                 Text(title).font(.caption.weight(active ? .semibold : .regular))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(active ? Color.accentColor.opacity(0.18) : PulseTheme.insetSurface(for: colorScheme), in: Capsule())
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
         }
-        .buttonStyle(.plain)
+        .toggleStyle(.button).controlSize(.small)
     }
 
     private func filterChip(title: String, active: Bool, company: ModelCompany?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Toggle(isOn: Binding(get: { active }, set: { _ in action() })) {
             HStack(spacing: 5) {
                 if let company {
                     CompanyIconView(company: company, size: 12)
                 }
                 Text(title).font(.caption.weight(active ? .semibold : .regular))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(active ? Color.accentColor.opacity(0.18) : PulseTheme.insetSurface(for: colorScheme), in: Capsule())
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
         }
-        .buttonStyle(.plain)
+        .toggleStyle(.button).controlSize(.small)
     }
 
     private var localUTCOffsetString: String {

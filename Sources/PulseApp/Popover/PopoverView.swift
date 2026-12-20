@@ -6,8 +6,6 @@ import SwiftUI
 @Observable
 final class PopoverUIState {
     var expandedProvider: ProviderID?
-    var hoveredProvider: ProviderID? = nil
-    var hoveredFooterToday = false
 }
 
 struct PopoverView: View {
@@ -27,7 +25,6 @@ struct PopoverView: View {
     private func selectTab(_ today: Bool) {
         guard today != savedTodayMode else { return }
         ui.expandedProvider = nil
-        ui.hoveredProvider = nil
         savedTodayMode = today
     }
 
@@ -45,10 +42,8 @@ struct PopoverView: View {
             .id(todayMode)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
-            GlassEffectContainer(spacing: 10) {
-                footer
-            }
-            .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            footer.fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 392)
         .frame(maxHeight: maxHeight, alignment: .top)
@@ -150,11 +145,10 @@ struct PopoverView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
                 .padding(.horizontal, 16)
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .bentoCard(padding: 0)
             } else {
                 ForEach(displayedProviders) { provider in
                     if let state = appState.quotaStates[provider] {
-                        let isHovered = ui.hoveredProvider == provider
                         let expanded = ui.expandedProvider == provider
                         if provider == .codex && !todayMode && !appState.codexDirectory.accounts.isEmpty {
                             CodexQuickAccounts(appState: appState, expanded: expanded) {
@@ -176,17 +170,10 @@ struct PopoverView: View {
                                     exchangeRate: appState.exchangeRates[appState.preferences.currency],
                                     unitStyle: appState.preferences.tokenUnitStyle,
                                     onlineCards: appState.preferences.codexOnlineOptIn,
-                                    isHovered: isHovered, expanded: expanded
+                                    expanded: expanded
                                 )
                             }
                             .buttonStyle(.plain)
-                            .onHover { hovering in
-                                if hovering {
-                                    ui.hoveredProvider = provider
-                                } else if ui.hoveredProvider == provider {
-                                    ui.hoveredProvider = nil
-                                }
-                            }
                             .help(expanded ? "收起工具详情" : "在此展开工具详情")
                             .accessibilityHint("在菜单面板内展开或收起")
                             .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
@@ -313,14 +300,8 @@ struct PopoverView: View {
                             .foregroundStyle(.tertiary)
                     }
                     .font(.caption2)
-                    .foregroundStyle(ui.hoveredFooterToday ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(ui.hoveredFooterToday ? Color.primary.opacity(0.08) : Color.clear, in: Capsule())
-                    .padding(.leading, -6)
                 }
-                .buttonStyle(.plain)
-                .onHover { ui.hoveredFooterToday = $0 }
+                .buttonStyle(.borderless)
                 .help("切换今日用量与额度")
                 .accessibilityLabel("切换今日用量与额度")
             }
@@ -383,14 +364,12 @@ struct PopoverView: View {
                 .help("设置 (⌘,)")
                 .accessibilityLabel("设置")
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular, in: .capsule)
+            .buttonStyle(.borderless)
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .padding(.horizontal, 10)
         .padding(.top, 4)
         .padding(.bottom, 7)
@@ -408,10 +387,8 @@ private struct ProviderCardView: View {
     let exchangeRate: Double?
     let unitStyle: TokenUnitStyle
     let onlineCards: Bool
-    var isHovered: Bool = false
     var expanded: Bool = false
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -500,12 +477,7 @@ private struct ProviderCardView: View {
                     .padding(.bottom, 10)
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(isHovered ? Color.primary.opacity(0.24) : Color.clear, lineWidth: 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .bentoCard(padding: 0)
     }
 
     private var cardHeader: some View {
@@ -531,11 +503,6 @@ private struct ProviderCardView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(
-                        reduceTransparency ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear),
-                        in: .capsule
-                    )
-                    .glassEffect(reduceTransparency ? .identity : .clear, in: .capsule)
             }
             Color.clear.frame(width: 22, height: 16)
         }
@@ -634,7 +601,6 @@ private struct QuotaTile: View {
                 }
 
                 QuotaProgressTrack(fraction: fraction, target: expectedFrac, tint: UsagePalette.progressTint(usedPercent: used))
-                    .help("竖标表示按当前周期均匀消耗的参考进度")
 
                 // Timing + Burn-rate forecast row
                 timingLine(now: now)
@@ -768,19 +734,12 @@ private struct LocalUsageGrid: View {
 
             if let today, today.inputTokens > 0 {
                 let hitFrac = min(1.0, max(0.0, today.cacheHitRate))
-                GeometryReader { geo in
-                    HStack(spacing: 1) {
-                        Capsule()
-                            .fill(PulseTheme.cacheTeal)
-                            .frame(width: max(2, geo.size.width * CGFloat(hitFrac)))
-                        Capsule()
-                            .fill(PulseTheme.sapphire.opacity(0.6))
-                    }
-                }
-                .frame(height: 4)
+                ProgressView(value: hitFrac)
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 2)
-                .help("青色：缓存命中 · 蓝色：新输入")
+                .help("缓存命中率 \(quotaPercentage(hitFrac * 100))")
             }
         }
     }

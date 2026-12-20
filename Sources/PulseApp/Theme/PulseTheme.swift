@@ -187,26 +187,6 @@ enum PulseTheme {
 
 // MARK: - Refined Adaptive Bento Card Modifier
 
-struct PulseCardModifier: ViewModifier {
-    var padding: CGFloat = 16
-    var cornerRadius: CGFloat = 16
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        content
-            .padding(padding)
-            .background(
-                PulseTheme.cardSurface(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(PulseTheme.cardRimGradient(for: colorScheme), lineWidth: 0.75)
-            )
-
-    }
-}
-
 struct PulseHairline: View {
     var horizontalInset: CGFloat = 0
 
@@ -259,41 +239,21 @@ struct ChartHoverCallout: View {
 }
 
 extension View {
-    func bentoCard(padding: CGFloat = 16, cornerRadius: CGFloat = 16) -> some View {
-        modifier(PulseCardModifier(padding: padding, cornerRadius: cornerRadius))
+    func bentoCard(padding: CGFloat = 16) -> some View {
+        GroupBox { self.padding(max(0, padding - 8)) }
     }
 }
 
-/// The pace indicator is a non-sizing overlay. A missing reset cannot shrink the track.
 struct QuotaProgressTrack: View {
     let fraction: Double
     let target: Double?
     let tint: Color
-    private let height: CGFloat = 8
 
     var body: some View {
-        Capsule()
-            .fill(Color.primary.opacity(0.09))
-            .frame(height: height)
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in
-                    let width = geo.size.width
-                    let filled = width * CGFloat(min(1, max(0, fraction)))
-                    if filled > 0 {
-                        Capsule()
-                            .fill(PulseTheme.barGradient(tint))
-                            .frame(width: filled, height: height)
-                    }
-                    if let target {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.40))
-                            .frame(width: 1.5, height: height)
-                            .offset(x: max(0, min(width - 1.5, width * CGFloat(target) - 0.75)))
-                    }
-                }
-                .clipShape(Capsule())
-            }
-            .accessibilityHidden(true)
+        ProgressView(value: min(1, max(0, fraction)))
+            .progressViewStyle(.linear)
+            .tint(tint)
+            .help(target.map { "均匀消耗参考值 " + quotaPercentage($0 * 100) } ?? "暂无周期参考值")
     }
 }
 

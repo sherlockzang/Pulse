@@ -455,11 +455,7 @@ final class MenuBarController: NSObject {
             height = min(heightLimit, max(height, measured.height))
             if height >= heightLimit { break }
         }
-        let content = view
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7))
+        let content = view.glassEffect(.regular, in: .rect(cornerRadius: 21))
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []
         panel.contentViewController = host

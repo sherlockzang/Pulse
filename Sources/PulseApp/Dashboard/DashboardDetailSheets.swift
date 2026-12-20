@@ -4,6 +4,39 @@ import SwiftUI
 
 // MARK: - 1. Real Cost Analysis Content & Sheet (mirrors TokenTracker CostAnalysisModal.jsx)
 
+private struct CostGroup: Identifiable {
+    let id: String
+    let models: [ModelSummary]
+    let tokens: Int64
+    let usd: Double
+    let unpriced: Bool
+
+    static func rows(_ models: [ModelSummary]) -> [Self] {
+        let suffixes = ["-tiered-xhigh", "-tiered-high", "-tiered-medium", "-tiered-low", "-tiered-minimal",
+                        "-xhigh", "-high", "-medium", "-low", "-minimal", "-wm"]
+        let sorted = models.sorted { $0.estimatedAPIEquivalentUSD > $1.estimatedAPIEquivalentUSD }
+        var order: [String] = []
+        var buckets: [String: [ModelSummary]] = [:]
+        for model in sorted {
+            let name = model.modelId
+            var key = "single:" + model.id
+            if name.lowercased().hasPrefix("gemini-"),
+               let suffix = suffixes.first(where: { name.lowercased().hasSuffix($0) }) {
+                key = String(name.dropLast(suffix.count))
+            }
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(model)
+        }
+        return order.map { key in
+            let items = buckets[key] ?? []
+            return Self(id: key, models: items,
+                        tokens: items.reduce(Int64(0)) { $0 + $1.totalTokens },
+                        usd: items.reduce(0.0) { $0 + $1.estimatedAPIEquivalentUSD },
+                        unpriced: items.contains { !$0.isPriced && $0.totalTokens > 0 })
+        }.sorted { $0.usd > $1.usd }
+    }
+}
+
 struct CostAnalysisContent: View {
     @Bindable var appState: PulseAppState
     @Bindable var ui: DashboardUIState
@@ -125,9 +158,7 @@ struct CostAnalysisContent: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 4)
 
-                        ForEach(g.models.sorted { $0.estimatedAPIEquivalentUSD > $1.estimatedAPIEquivalentUSD }) { m in
-                            costModelRow(m: m, showToolBadge: true, cur: cur, rate: rate, unit: unit)
-                        }
+                        costRows(g.models, showToolBadge: true, cur: cur, rate: rate, unit: unit)
                     }
                     Divider()
                 }
@@ -161,15 +192,50 @@ struct CostAnalysisContent: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 4)
 
-                        ForEach(list) { m in
-                            costModelRow(m: m, showToolBadge: false, cur: cur, rate: rate, unit: unit)
-                        }
+                        costRows(list, showToolBadge: false, cur: cur, rate: rate, unit: unit)
                     }
                     Divider()
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func costExpansion(_ key: String) -> Binding<Bool> {
+        Binding(
+            get: { ui.expandedCostModelKeys.contains(key) },
+            set: { show in
+                if show { ui.expandedCostModelKeys.insert(key) }
+                else { ui.expandedCostModelKeys.remove(key) }
+            }
+        )
+    }
+
+    private func costRows(_ models: [ModelSummary], showToolBadge: Bool, cur: CurrencyCode, rate: Double?, unit: TokenUnitStyle) -> some View {
+        ForEach(CostGroup.rows(models)) { group in
+            if group.id.hasPrefix("single:"), let model = group.models.first {
+                costModelRow(m: model, showToolBadge: showToolBadge, cur: cur, rate: rate, unit: unit)
+            } else {
+                let scope = showToolBadge ? "company" : (group.models.first?.provider.rawValue ?? "")
+                let key = "family:\(scope):\(group.id)"
+                DisclosureGroup(isExpanded: costExpansion(key)) {
+                    ForEach(group.models) { model in
+                        costModelRow(m: model, showToolBadge: showToolBadge, cur: cur, rate: rate, unit: unit)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(group.id).font(.caption.monospaced()).lineLimit(1)
+                        Spacer()
+                        Text(PulseDateHelpers.formatCompactTokens(group.tokens, unitStyle: unit))
+                            .foregroundStyle(.secondary).frame(width: 78, alignment: .trailing)
+                        Text(groupCostText(usd: group.usd, hasUnpriced: group.unpriced, cur: cur, rate: rate))
+                            .frame(width: 82, alignment: .trailing)
+                    }
+                    .font(.caption.monospacedDigit())
+                    .padding(.vertical, 4).padding(.horizontal, 6).contentShape(Rectangle())
+                }
+            }
+        }
     }
 
     private func groupCostText(usd: Double, hasUnpriced: Bool, cur: CurrencyCode, rate: Double?) -> String {
@@ -181,90 +247,74 @@ struct CostAnalysisContent: View {
     @ViewBuilder
     private func costModelRow(m: ModelSummary, showToolBadge: Bool, cur: CurrencyCode, rate: Double?, unit: TokenUnitStyle) -> some View {
         let key = "cost:\(m.id)"
-        let expanded = ui.expandedCostModelKeys.contains(key)
         let fresh = max(0, m.inputTokens - m.cachedInputTokens - m.cacheWriteTokens)
         let rule = appState.pricingEngine.resolveRule(for: m.modelId, provider: m.provider, at: Date())
 
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                if expanded {
-                    ui.expandedCostModelKeys.remove(key)
+        DisclosureGroup(isExpanded: costExpansion(key)) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 12) {
+                    tokenMini("新输入", fresh, unit)
+                    tokenMini("缓存读", m.cachedInputTokens, unit)
+                    tokenMini("缓存写", m.cacheWriteTokens, unit)
+                    tokenMini("输出", m.outputTokens, unit)
+                    tokenMini("推理", m.reasoningTokens, unit)
+                }
+                if let r = rule {
+                    Text(String(
+                        format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）",
+                        r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source
+                    ))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
                 } else {
-                    ui.expandedCostModelKeys.insert(key)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 12)
-                    Text(m.modelId)
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if showToolBadge {
-                        Text(m.provider.displayName)
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(.quaternary.opacity(0.6), in: Capsule())
-                    }
-                    Spacer(minLength: 6)
-                    Text(PulseDateHelpers.formatCompactTokens(m.totalTokens, unitStyle: unit))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 78, alignment: .trailing)
-                    if m.isPriced {
-                        Text(PulseDateHelpers.formatCurrency(m.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate))
-                            .font(.caption.monospacedDigit())
-                            .frame(width: 82, alignment: .trailing)
-                    } else {
-                        Text("未定价")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.orange)
-                            .frame(width: 82, alignment: .trailing)
-                    }
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if expanded {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 12) {
-                        tokenMini("新输入", fresh, unit)
-                        tokenMini("缓存读", m.cachedInputTokens, unit)
-                        tokenMini("缓存写", m.cacheWriteTokens, unit)
-                        tokenMini("输出", m.outputTokens, unit)
-                        tokenMini("推理", m.reasoningTokens, unit)
-                    }
-                    if let r = rule {
-                        Text(String(
-                            format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）",
-                            r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source
-                        ))
+                    Text("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。")
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    } else {
-                        Text("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.orange)
-                    }
-                    HStack(spacing: 12) {
-                        Text("缓存节省：\(PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate))")
-                        Text("会话 \(m.sessionCount) · 调用 \(m.eventCount)")
-                    }
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                        .foregroundStyle(.orange)
                 }
-                .padding(.leading, 22)
-                .padding(.trailing, 8)
-                .padding(.vertical, 6)
-                .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                HStack(spacing: 12) {
+                    Text("缓存节省：\(PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate))")
+                    Text("会话 \(m.sessionCount) · 调用 \(m.eventCount)")
+                }
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(.tertiary)
             }
+            .padding(.leading, 4)
+            .padding(.trailing, 8)
+            .padding(.vertical, 6)
+            .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } label: {
+            HStack(spacing: 6) {
+                Text(m.modelId)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if showToolBadge {
+                    Text(m.provider.displayName)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary.opacity(0.6), in: Capsule())
+                }
+                Spacer(minLength: 6)
+                Text(PulseDateHelpers.formatCompactTokens(m.totalTokens, unitStyle: unit))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 78, alignment: .trailing)
+                if m.isPriced {
+                    Text(PulseDateHelpers.formatCurrency(m.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate))
+                        .font(.caption.monospacedDigit())
+                        .frame(width: 82, alignment: .trailing)
+                } else {
+                    Text("未定价")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .frame(width: 82, alignment: .trailing)
+                }
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
         }
     }
 
@@ -371,19 +421,37 @@ struct InlineModelBreakdownDrawer: View {
             VStack(spacing: 8) {
                 ForEach(visibleModels) { m in
                     let rowKey = "ov:\(cardKey):\(m.id)"
-                    let isExpanded = ui.expandedOverviewModelKeys.contains(rowKey)
-                    let isHovered = ui.hoveredRowID == rowKey
                     let pct = Double(m.totalTokens) / Double(denom) * 100
                     let fresh = max(0, m.inputTokens - m.cachedInputTokens - m.cacheWriteTokens)
                     let rule = appState.pricingEngine.resolveRule(for: m.modelId, provider: m.provider, at: Date())
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Button {
-                            if isExpanded {
-                                ui.expandedOverviewModelKeys.remove(rowKey)
-                            } else {
-                                ui.expandedOverviewModelKeys.insert(rowKey)
+                        DisclosureGroup(isExpanded: ui.modelExpansion(rowKey)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 12) {
+                                    splitItem("新输入", fresh, unit)
+                                    splitItem("缓存读", m.cachedInputTokens, unit)
+                                    splitItem("缓存写", m.cacheWriteTokens, unit)
+                                    splitItem("输出", m.outputTokens, unit)
+                                    splitItem("推理", m.reasoningTokens, unit)
+                                }
+                                if let r = rule {
+                                    Text(String(
+                                        format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@",
+                                        r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source,
+                                        PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)
+                                    ))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                } else {
+                                    Text("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.orange)
+                                }
                             }
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 8)
+                            .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         } label: {
                             HStack(spacing: 8) {
                                 Text(m.modelId)
@@ -417,61 +485,13 @@ struct InlineModelBreakdownDrawer: View {
                                 Text(String(format: "%.1f%%", pct))
                                     .font(.caption.monospacedDigit().weight(.semibold))
                                     .frame(width: 46, alignment: .trailing)
-                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.tertiary)
-                                    .frame(width: 12)
                             }
                             .padding(.vertical, 3)
                             .padding(.horizontal, 4)
-                            .background(isHovered ? Color.primary.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            if hovering {
-                                ui.hoveredRowID = rowKey
-                            } else if ui.hoveredRowID == rowKey {
-                                ui.hoveredRowID = nil
-                            }
-                        }
-
-                        if isExpanded {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 12) {
-                                    splitItem("新输入", fresh, unit)
-                                    splitItem("缓存读", m.cachedInputTokens, unit)
-                                    splitItem("缓存写", m.cacheWriteTokens, unit)
-                                    splitItem("输出", m.outputTokens, unit)
-                                    splitItem("推理", m.reasoningTokens, unit)
-                                }
-                                if let r = rule {
-                                    Text(String(
-                                        format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@",
-                                        r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source,
-                                        PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)
-                                    ))
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                } else {
-                                    Text("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                            .padding(.vertical, 5)
-                            .padding(.horizontal, 8)
-                            .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.primary.opacity(0.08))
-                                Capsule().fill(tintColor.opacity(0.65))
-                                    .frame(width: max(2, geo.size.width * CGFloat(min(1, max(0, pct / 100.0)))))
-                            }
-                        }
-                        .frame(height: 3)
+                        ProgressView(value: min(1, max(0, pct / 100)))
+                            .progressViewStyle(.linear).controlSize(.mini).tint(tintColor)
                     }
                 }
 
