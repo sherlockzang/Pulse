@@ -103,8 +103,8 @@ public sealed class MainWindow : Window
         // Keyboard shortcuts: Ctrl+R refresh, Ctrl+, settings, Ctrl+Shift+S sidebar, Ctrl+1..6 pages
         _nav.KeyDown += (_, e) =>
         {
-            var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-            var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+            var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
             if (!ctrl) return;
             if (e.Key == VirtualKey.R) { _ = _state.RefreshAllAsync(true); e.Handled = true; }
             else if (e.Key == (VirtualKey)188 /* VK_OEM_COMMA */) { _openSettings(null); e.Handled = true; }

@@ -40,7 +40,6 @@ public sealed class QuickPanelWindow : Window
     private readonly ToggleButton _pinBtn;
     private readonly Button _updatePill;
     private ProviderId? _expandedProvider;
-    private bool _showResetDetails;
 
     public QuickPanelWindow(PulseAppState state, Action<string, ProviderId?> openDashboard, Action openSettings)
     {
