@@ -6,6 +6,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.1.0</title>
+      <pubDate>Sun, 20 Dec 2026 13:56:37 +0000</pubDate>
+      <sparkle:version>23</sparkle:version>
+      <sparkle:shortVersionString>3.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.1.0</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.1.0 · macOS 26/27 原生 SwiftUI UI 重构</strong></p>
+        <ul>
+          <li>应用入口迁移至原生 SwiftUI App、Window 与 Settings（多标签 TabView + 分组 Form），补齐 ⌘1–⌘6、⌥⌘I、⌘R、⇧⌘C、⌘0 菜单快捷键。</li>
+          <li>主窗口改用原生 .toolbar 与 .inspector 检查器；每日细目、模型、项目、会话、对比分析、推理排行与本地存储全面升级为原生 macOS Table。</li>
+          <li>菜单栏弹窗替换为原生 .transient NSPopover；全面采用语义色、语义字号与同心圆角，液态玻璃仅用于导航与控制层。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li>Migrated to native SwiftUI App, Window, and Settings (TabView + grouped Form) with .commands shortcuts (⌘1–⌘6, ⌥⌘I, ⌘R, ⇧⌘C, ⌘0).</li>
+          <li>Adopted native .toolbar, .inspector(isPresented:), and sortable/resizable macOS Table views across Overview, Sessions, Comparison, Insights, Diagnostics, and Storage.</li>
+          <li>Replaced the custom menu bar panel with a native .transient NSPopover, pure semantic colors/fonts, concentric corners, and control-layer-only Liquid Glass.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.1.0/Pulse-3.1.0.zip" length="4169152" type="application/octet-stream" sparkle:edSignature="sXkAM3dSFuBllI2i1wahb5AOPsWZNOG0M3GfQgxPw0mmRJVR9zk49zauGPhXIreafZLpw6HrUhKLbSztKzyuBw=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.0.2</title>
       <pubDate>Sun, 20 Dec 2026 13:03:16 +0000</pubDate>
       <sparkle:version>22</sparkle:version>
@@ -118,6 +142,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: /ZnBj51JRuAbYMZ1FocLW3kXpqX3/Jzl5f8hBjUA4nYZ2zpaI1SGl4xcY6BxiPtkpIKVz2ivXjhy0PT3ukWyBg==
-length: 9297
+edSignature: BzIciQtYpdT7oyOO4uWyjbhTC7ctnM9RUB5HPEVj8PT6vfeskq5KWCfHPJYHiRE6j0W7/FhSmzHhmP4oyHzrCA==
+length: 11372
 -->

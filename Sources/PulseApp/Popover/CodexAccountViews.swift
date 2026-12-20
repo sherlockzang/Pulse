@@ -66,11 +66,11 @@ struct CodexAvatar: View {
 
     var body: some View {
         Text(String(title.prefix(1)).uppercased())
-            .font(.system(size: size * 0.5, weight: .semibold, design: .rounded))
+            .font(size <= 20 ? .caption2.weight(.semibold) : .caption.weight(.semibold))
+            .fontDesign(.rounded)
             .foregroundStyle(Color.primary)
             .frame(width: size, height: size)
-            .background(account.tint.opacity(0.23), in: Circle())
-            .overlay(Circle().strokeBorder(account.tint.opacity(0.55), lineWidth: 1))
+            .background(account.tint.opacity(0.22), in: Circle())
             .accessibilityHidden(true)
     }
 }
@@ -130,7 +130,7 @@ struct CodexNoteEditor: View {
                 Button("恢复原名") { ui.draft = "" }.buttonStyle(.link)
                 Spacer()
                 Button("取消", action: finish)
-                Button("保存", action: save).buttonStyle(.borderedProminent)
+                Button("保存", action: save).buttonStyle(.glassProminent)
             }.controlSize(.small)
         }
         .onAppear { ui.draft = appState.preferences.codexNotes[account.id] ?? ""; editing = true }
@@ -189,32 +189,32 @@ struct CodexQuickAccounts: View {
     let toggleDetails: () -> Void
 
     var body: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 7) {
-                Button(action: toggleDetails) {
-                    HStack(spacing: 6) {
-                        ProviderIconView(provider: .codex, size: 18, colored: true)
-                        Text("Codex").font(.headline.weight(.semibold))
-                        Text("\(appState.codexDirectory.accounts.count)")
-                            .font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }.buttonStyle(.plain).help("展开用量和快捷操作")
-                Spacer(minLength: 0)
-                CodexAccountPicker(appState: appState, compact: true)
-            }
-            .padding(.leading, 14).padding(.trailing, 40)
-            .frame(height: 27).padding(.top, 6)
+        GroupBox {
+            VStack(spacing: 3) {
+                HStack(spacing: 7) {
+                    Button(action: toggleDetails) {
+                        HStack(spacing: 6) {
+                            ProviderIconView(provider: .codex, size: 18, colored: true)
+                            Text("Codex").font(.headline.weight(.semibold))
+                            Text("\(appState.codexDirectory.accounts.count)")
+                                .font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain).help("展开用量和快捷操作")
+                    Spacer(minLength: 0)
+                    CodexAccountPicker(appState: appState, compact: true)
+                }
+                .padding(.trailing, 32)
+                .frame(height: 27)
 
-            ForEach(appState.codexDirectory.accounts) { account in
-                if let state = appState.codexStates[account.id] {
-                    Divider()
-                    CodexQuickRow(appState: appState, account: account, state: state)
+                ForEach(appState.codexDirectory.accounts) { account in
+                    if let state = appState.codexStates[account.id] {
+                        Divider()
+                        CodexQuickRow(appState: appState, account: account, state: state)
+                    }
                 }
             }
         }
-        .padding(.bottom, 7)
-        .bentoCard(padding: 0)
     }
 }
 

@@ -2,63 +2,21 @@ import PulseCore
 import SwiftUI
 
 enum PulseTheme {
-    // MARK: - Adaptive Elevation Surfaces
+    // MARK: - Semantic Surfaces & Geometry
 
-    static func canvasBackground(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.095, green: 0.098, blue: 0.108)
-            : Color(nsColor: .underPageBackgroundColor)
-    }
+    static let insetSurface = Color(nsColor: .quaternarySystemFill)
+    static let concentricShape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
 
-    static func cardSurface(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.145, green: 0.150, blue: 0.164)
-            : Color(nsColor: .controlBackgroundColor)
-    }
+    // MARK: - Adaptive Semantic Data Palette
 
-    static func insetSurface(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color.white.opacity(0.048)
-            : Color.primary.opacity(0.038)
-    }
-
-    static func cardRimGradient(for scheme: ColorScheme) -> LinearGradient {
-        if scheme == .dark {
-            LinearGradient(
-                colors: [
-                    Color.white.opacity(0.14),
-                    Color.white.opacity(0.045),
-                    Color.white.opacity(0.025)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        } else {
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.085),
-                    Color.black.opacity(0.05)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
-
-    static func hoverFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.04)
-    }
-
-    // MARK: - Calibrated Perceptual Data Palette
-
-    static let sapphire = Color(red: 0.298, green: 0.553, blue: 0.965)   // #4C8DF6
-    static let oceanTeal = Color(red: 0.133, green: 0.722, blue: 0.651)  // #22B8A6
-    static let irisIndigo = Color(red: 0.486, green: 0.435, blue: 0.965) // #7C6FF6
-    static let warmAmber = Color(red: 0.961, green: 0.620, blue: 0.043)  // #F59E0B
-    static let coralRose = Color(red: 0.925, green: 0.420, blue: 0.494)  // #EC6B7E
-    static let emerald = Color(red: 0.133, green: 0.773, blue: 0.369)    // #22C55E
-    static let softViolet = Color(red: 0.655, green: 0.545, blue: 0.980) // #A78BFA
-    static let coolSlate = Color(red: 0.580, green: 0.639, blue: 0.722)  // #94A3B8
+    static let sapphire = Color(nsColor: .systemBlue)
+    static let oceanTeal = Color(nsColor: .systemTeal)
+    static let irisIndigo = Color(nsColor: .systemIndigo)
+    static let warmAmber = Color(nsColor: .systemOrange)
+    static let coralRose = Color(nsColor: .systemRed)
+    static let emerald = Color(nsColor: .systemGreen)
+    static let softViolet = Color(nsColor: .systemPurple)
+    static let coolSlate = Color.secondary
 
     static let costGreen = emerald
     static let cacheTeal = oceanTeal
@@ -73,14 +31,6 @@ enum PulseTheme {
         softViolet,
         coolSlate
     ]
-
-    static func barGradient(_ color: Color) -> LinearGradient {
-        LinearGradient(
-            colors: [color, color.opacity(0.72)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
 
     static func providerColor(_ pid: ProviderID) -> Color {
         switch pid {
@@ -107,23 +57,13 @@ enum PulseTheme {
         }
     }
 
-    static func emeraldHeatmap(level: Int, scheme: ColorScheme) -> Color {
-        if scheme == .dark {
-            switch level {
-            case 1: Color(red: 0.08, green: 0.30, blue: 0.21)
-            case 2: Color(red: 0.10, green: 0.48, blue: 0.31)
-            case 3: Color(red: 0.12, green: 0.66, blue: 0.40)
-            case 4: Color(red: 0.22, green: 0.85, blue: 0.51)
-            default: Color.white.opacity(0.065)
-            }
-        } else {
-            switch level {
-            case 1: Color(red: 0.72, green: 0.91, blue: 0.80)
-            case 2: Color(red: 0.42, green: 0.79, blue: 0.58)
-            case 3: Color(red: 0.18, green: 0.64, blue: 0.40)
-            case 4: Color(red: 0.09, green: 0.49, blue: 0.29)
-            default: Color.black.opacity(0.06)
-            }
+    static func emeraldHeatmap(level: Int) -> Color {
+        switch level {
+        case 1: Color(nsColor: .systemGreen).opacity(0.25)
+        case 2: Color(nsColor: .systemGreen).opacity(0.50)
+        case 3: Color(nsColor: .systemGreen).opacity(0.75)
+        case 4: Color(nsColor: .systemGreen)
+        default: Color(nsColor: .quaternarySystemFill)
         }
     }
 
@@ -182,65 +122,6 @@ enum PulseTheme {
             return ("注意", warmAmber)
         }
         return ("充裕", emerald)
-    }
-}
-
-// MARK: - Refined Adaptive Bento Card Modifier
-
-struct PulseHairline: View {
-    var horizontalInset: CGFloat = 0
-
-    var body: some View {
-        Divider()
-            .opacity(0.42)
-            .padding(.horizontal, horizontalInset)
-    }
-}
-
-struct ChartHoverCallout: View {
-    let title: String
-    let tokensText: String
-    var costText: String? = nil
-    var extraText: String? = nil
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Text(tokensText)
-                    .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
-                if let costText {
-                    Text(costText)
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(PulseTheme.costGreen)
-                }
-            }
-            if let extraText {
-                Text(extraText)
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(
-            colorScheme == .dark ? Color(red: 0.18, green: 0.19, blue: 0.21) : Color(nsColor: .windowBackgroundColor),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(PulseTheme.cardRimGradient(for: colorScheme), lineWidth: 0.75)
-        )
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 8, x: 0, y: 3)
-    }
-}
-
-extension View {
-    func bentoCard(padding: CGFloat = 16) -> some View {
-        GroupBox { self.padding(max(0, padding - 8)) }
     }
 }
 

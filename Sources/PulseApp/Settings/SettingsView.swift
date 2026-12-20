@@ -70,30 +70,30 @@ struct SettingsView: View {
     @Bindable var ui: SettingsUIState
 
     var body: some View {
-        NavigationSplitView {
-            List(SettingsSection.allCases, selection: $ui.selectedSection) { section in
-                Label(section.title, systemImage: section.symbolName)
-                    .tag(section)
+        TabView(selection: $ui.selectedSection) {
+            Tab(SettingsSection.general.title, systemImage: SettingsSection.general.symbolName, value: .general) {
+                generalTab
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 168, ideal: 184, max: 210)
-        } detail: {
-            Group {
-                switch ui.selectedSection {
-                case .general: generalTab
-                case .menuBar: menuBarTab
-                case .sources: sourcesTab
-                case .pricing: pricingTab
-                case .alerts: alertsTab
-                case .updates: updatesTab
-                case .about: aboutTab
-                }
+            Tab(SettingsSection.menuBar.title, systemImage: SettingsSection.menuBar.symbolName, value: .menuBar) {
+                menuBarTab
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .navigationTitle(ui.selectedSection.title)
+            Tab(SettingsSection.sources.title, systemImage: SettingsSection.sources.symbolName, value: .sources) {
+                sourcesTab
+            }
+            Tab(SettingsSection.pricing.title, systemImage: SettingsSection.pricing.symbolName, value: .pricing) {
+                pricingTab
+            }
+            Tab(SettingsSection.alerts.title, systemImage: SettingsSection.alerts.symbolName, value: .alerts) {
+                alertsTab
+            }
+            Tab(SettingsSection.updates.title, systemImage: SettingsSection.updates.symbolName, value: .updates) {
+                updatesTab
+            }
+            Tab(SettingsSection.about.title, systemImage: SettingsSection.about.symbolName, value: .about) {
+                aboutTab
+            }
         }
-        .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 720, minHeight: 500)
+        .frame(minWidth: 660, idealWidth: 720, minHeight: 500, idealHeight: 580)
     }
 
     // MARK: - 通用
@@ -253,9 +253,9 @@ struct SettingsView: View {
                 Image(nsImage: image)
                     .renderingMode(.template)
                     .fixedSize()
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal)
                     .padding(.vertical, 6)
-                    .background(.quaternary.opacity(0.65), in: Capsule())
+                    .background(PulseTheme.insetSurface, in: Capsule())
                     .help(presentation.accessibilitySummary())
                     .accessibilityLabel(presentation.accessibilitySummary())
             }
@@ -275,9 +275,9 @@ struct SettingsView: View {
                     Text(st.health.status.localizedLabel)
                         .font(.caption2)
                         .foregroundStyle(st.health.status == .normal ? Color.green : Color.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(.quaternary, in: Capsule())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(PulseTheme.insetSurface, in: Capsule())
                 }
                 Spacer()
                 Button { appState.moveProvider(from: idx, direction: -1) } label: {
@@ -515,7 +515,9 @@ struct SettingsView: View {
                         )
                         Task { await appState.saveCustomPricing(rule) }
                         ui.newModel = ""; ui.newInput = ""; ui.newOutput = ""; ui.newCacheRead = ""
-                    }.disabled(!validPrice)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(!validPrice)
                 }
                 DatePicker("价格生效日期", selection: $ui.priceDate, in: ...Date(), displayedComponents: .date)
                 Text("补历史价格时，请选首次使用之前的日期。三项单价都需填写，免费项目请填 0。")
@@ -646,6 +648,7 @@ struct SettingsView: View {
                     Button(appState.updater.isChecking ? "正在检查…" : "立即检查更新…") {
                         appState.updater.checkForUpdates()
                     }
+                    .buttonStyle(.glassProminent)
                     .disabled(!appState.updater.isAvailableInCurrentBundle || appState.updater.isChecking)
 
                     Button("重置已跳过的版本") {
@@ -684,8 +687,8 @@ struct SettingsView: View {
     // MARK: - 关于与开源致谢
 
     private var aboutTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+        Form {
+            Section {
                 HStack(spacing: 14) {
                     if let icon = NSApp.applicationIconImage {
                         Image(nsImage: icon)
@@ -698,15 +701,14 @@ struct SettingsView: View {
                         Text("原生 macOS AI 额度与 Token 追踪工具 · v\(appState.updater.currentVersion) (Build \(appState.updater.currentBuild))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Text("Mac First, Native Always. 基于 Swift 6、SwiftUI、AppKit 与 Swift Charts 构建，支持 macOS 26/27 Liquid Glass，零 Node.js、零 WebView。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                Text("Mac First, Native Always. 基于 Swift 6、SwiftUI、AppKit 与 Swift Charts 构建，支持 macOS 26/27 Liquid Glass，零 Node.js、零 WebView。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                Divider()
-                Text("开源致谢").font(.headline)
-
+                .padding(.vertical, 4)
+            }
+            Section("开源致谢") {
                 Text("""
                 Pulse 在研发过程中参考并复用了以下 MIT 开源项目的设计、算法与单色矢量图标，特此致谢并保留其版权与许可声明：
 
@@ -726,8 +728,8 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
             }
-            .padding(20)
         }
+        .formStyle(.grouped)
     }
 }
 

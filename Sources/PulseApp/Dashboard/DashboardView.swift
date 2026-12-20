@@ -69,16 +69,6 @@ enum SessionSortMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum DailySortColumn: String, CaseIterable {
-    case date
-    case total
-    case input
-    case output
-    case cache
-    case reasoning
-    case events
-}
-
 @MainActor
 @Observable
 final class DashboardUIState {
@@ -86,22 +76,19 @@ final class DashboardUIState {
     var sidebarHidden = UserDefaults.standard.bool(forKey: "dashboard.sidebarHidden") {
         didSet { UserDefaults.standard.set(sidebarHidden, forKey: "dashboard.sidebarHidden") }
     }
+    var showInspector = false
     var showResetDetails = false
     var codexExpandedResets: Set<String> = []
     var requestModelList = false
-    var dailyPage = 0
-    var modelPage = 0
-    var projectPage = 0
-    var effortPage = 0
-    var habitPage = 0
+
     func resetPagination() {
-        dailyPage = 0
-        modelPage = 0
-        projectPage = 0
-        effortPage = 0
-        habitPage = 0
+        selectedDailyId = nil
+        selectedModelId = nil
+        selectedProjectId = nil
     }
+
     func toggleSidebar() { sidebarHidden.toggle() }
+
     var heroGroupMode: HeroGroupMode = .byTool
     var expandedCardKey: String? = nil
     var expandedOverviewModelKeys: Set<String> = []
@@ -117,15 +104,23 @@ final class DashboardUIState {
     var expandedCostModelKeys: Set<String> = []
 
     var lowerTab: LowerDetailTab = .daily
-    var dailySortColumn: DailySortColumn = .date
-    var dailySortAscending = false
+    var selectedDailyId: String? = nil
+    var dailySortOrder: [KeyPathComparator<DailyTableRow>] = [KeyPathComparator(\.startDate, order: .reverse)]
+    var selectedModelId: String? = nil
+    var modelSortOrder: [KeyPathComparator<ModelTableRow>] = [KeyPathComparator(\.totalTokens, order: .reverse)]
+    var selectedProjectId: String? = nil
+    var projectSortOrder: [KeyPathComparator<ProjectTableRow>] = [KeyPathComparator(\.totalTokens, order: .reverse)]
+    var selectedComparisonId: String? = nil
+    var comparisonSortOrder: [KeyPathComparator<ComparisonRow>] = [KeyPathComparator(\.tokens, order: .reverse)]
+    var selectedEffortId: String? = nil
+    var effortSortOrder: [KeyPathComparator<EffortTableRow>] = [KeyPathComparator(\.totalTokens, order: .reverse)]
+    var selectedStorageId: String? = nil
+    var storageSortOrder: [KeyPathComparator<StorageTableRow>] = [KeyPathComparator(\.bytes, order: .reverse)]
 
     var insightsSubTab: InsightsSubTab = .insights
 
     var analysisGroupMode: AnalysisGroupMode = .company
     var analysisShowCache = true
-    var analysisSortColumn: String = "tokens"
-    var analysisSortAsc = false
 
     func openSessions() {
         sessionSearchQuery = ""
@@ -133,7 +128,9 @@ final class DashboardUIState {
         sessionCompanyFilter = nil
         selectedSessionId = nil
         activePage = .sessions
+        showInspector = true
     }
+
     var sessionModel: String?
     var projectLimit = 0
     var projectSort = "Token"
@@ -145,9 +142,9 @@ final class DashboardUIState {
     var sessionSortMode: SessionSortMode = .recent
     var sessionCompanyFilter: ModelCompany? = nil
     var selectedSessionId: String? = nil
+    var sessionSortOrder: [KeyPathComparator<SessionTableRow>] = [KeyPathComparator(\.lastActive, order: .reverse)]
     var inspectingSession: SessionSummary? = nil
 
-    var hoveredRowID: String? = nil
     var trendHover: Int?
     var hourHover: Int?
     var hoveredHourlyLabel: String? = nil
@@ -183,7 +180,6 @@ final class DashboardUIState {
 }
 
 /// Both columns use the same proposal before the background is painted.
-/// Measure the taller of the two cards at its actual column width.
 private struct EqualCardPair: Layout {
     private let gap: CGFloat = 14
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -205,7 +201,6 @@ struct DashboardView: View {
     @Bindable var appState: PulseAppState
     @Bindable var ui: DashboardUIState
     var openSettings: () -> Void = {}
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationSplitView(columnVisibility: Binding(
@@ -213,16 +208,16 @@ struct DashboardView: View {
             set: { ui.sidebarHidden = $0 == .detailOnly }
         )) {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 300)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
         } detail: {
-            VStack(spacing: 0) {
-                dashboardControls
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                pageContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            .navigationTitle(ui.activePage.shortTitle)
+            pageContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .navigationTitle(ui.activePage.shortTitle)
+                .toolbar { dashboardToolbar }
+                .inspector(isPresented: $ui.showInspector) {
+                    inspectorContent
+                        .inspectorColumnWidth(min: 300, ideal: 350, max: 440)
+                }
         }
         .frame(minWidth: 1020, minHeight: 660)
         .onChange(of: appState.selectedRangePreset) { _, _ in
@@ -244,6 +239,11 @@ struct DashboardView: View {
             ui.resetPagination()
         }
         .onChange(of: appState.selectedProject?.id) { _, _ in ui.resetPagination() }
+        .onChange(of: ui.activePage) { _, newPage in
+            if newPage == .sessions {
+                ui.showInspector = true
+            }
+        }
         .sheet(isPresented: $ui.showTrend) {
             TrendInspector(appState: appState, ui: ui, state: ui.trendDetail)
                 .onDisappear { ui.trendDetail.series = nil }
@@ -256,9 +256,6 @@ struct DashboardView: View {
             if let selected = ui.selectedHeatmapDay {
                 ui.selectedHeatmapDay = cells.first { $0.day == selected.day }
             }
-        }
-        .onChange(of: ui.activePage) { _, _ in
-            ui.hoveredRowID = nil
         }
         .task(id: ui.activePage) {
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
@@ -312,6 +309,172 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: - Native Toolbar
+
+    @ToolbarContentBuilder
+    private var dashboardToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .principal) {
+            if ui.activePage == .quotas {
+                Picker("显示口径", selection: Binding(
+                    get: { appState.preferences.valueMode },
+                    set: { appState.preferences.valueMode = $0 }
+                )) {
+                    Text("剩余").tag(UsageValueMode.remaining)
+                    Text("已用").tag(UsageValueMode.used)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            } else {
+                rangeControlBar
+                ControlGroup {
+                    Button("上一周期", systemImage: "chevron.left") { stepPeriod(direction: -1) }
+                        .disabled(!canStepPeriod)
+                    Button("下一周期", systemImage: "chevron.right") { stepPeriod(direction: 1) }
+                        .disabled(!canStepPeriod || isPeriodAtLatest)
+                }
+                .labelStyle(.iconOnly)
+            }
+        }
+
+        ToolbarSpacer(.flexible)
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button(appState.preferences.currency == .USD ? "USD" : "CNY") {
+                appState.preferences.currency = appState.preferences.currency == .USD ? .CNY : .USD
+            }
+            .help("切换人民币和美元 (⇧⌘C)")
+
+            Button("刷新", systemImage: "arrow.clockwise") {
+                Task { await appState.refreshAll(force: true) }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(appState.isRefreshing)
+            .help("刷新数据 (⌘R)")
+
+            if ui.activePage != .quotas {
+                Menu("导出", systemImage: "square.and.arrow.up") {
+                    Button("导出 JSON…") { exportFile(.json) }
+                    Button("导出 CSV…") { exportFile(.csv) }
+                }
+                .help("导出当前范围数据")
+            }
+
+            Button("检查器", systemImage: "sidebar.right") {
+                ui.showInspector.toggle()
+            }
+            .keyboardShortcut("i", modifiers: [.option, .command])
+            .help("显示或隐藏检查器 (⌥⌘I)")
+
+            Button("设置", systemImage: "gearshape", action: openSettings)
+                .keyboardShortcut(",", modifiers: .command)
+                .help("打开设置 (⌘,)")
+        }
+    }
+
+    // MARK: - Native Inspector
+
+    @ViewBuilder
+    private var inspectorContent: some View {
+        let cur = appState.preferences.currency
+        let rate = appState.exchangeRates[cur]
+        let unit = appState.preferences.tokenUnitStyle
+
+        switch ui.activePage {
+        case .sessions:
+            let filtered = filteredSessions
+            if let sess = filtered.first(where: { $0.id == ui.selectedSessionId }) ?? filtered.first {
+                ScrollView(.vertical) {
+                    SessionInspectorPanel(
+                        session: sess,
+                        currency: cur,
+                        exchangeRate: rate,
+                        unitStyle: unit,
+                        embeddedInInspector: true
+                    ) { msg in
+                        ui.statusBanner = msg
+                    }
+                    .padding()
+                }
+            } else {
+                ContentUnavailableView("选择一个会话", systemImage: "sidebar.right", description: Text("在列表中选中任意会话以查看 Token 构成、模型分布与性能指标。"))
+            }
+
+        case .overview:
+            if ui.lowerTab == .models,
+               let id = ui.selectedModelId,
+               let model = appState.activeReport.models.first(where: { $0.id == id }) {
+                let rule = appState.pricingEngine.resolveRule(for: model.modelId, provider: model.provider, at: Date())
+                ModelInspectorPanel(
+                    model: model,
+                    rule: rule,
+                    periodTotalTokens: appState.activeReport.cost.totalTokens,
+                    currency: cur,
+                    exchangeRate: rate,
+                    unitStyle: unit,
+                    onConfigurePricing: {
+                        appState.settingsDestination = .pricing
+                        appState.pricingDraft = model.modelId
+                        openSettings()
+                    },
+                    onFilterSessions: {
+                        ui.openSessions()
+                        ui.sessionModel = model.modelId
+                    },
+                    onCopyNotice: { ui.statusBanner = $0 }
+                )
+            } else if ui.lowerTab == .projects,
+                      let id = ui.selectedProjectId,
+                      let proj = appState.activeReport.projects.first(where: { $0.id == id }) {
+                let isGroup = appState.projectGroups.contains { "group:\($0.id)" == proj.id }
+                ProjectInspectorPanel(
+                    project: proj,
+                    isGroup: isGroup,
+                    periodTotalTokens: appState.activeReport.cost.totalTokens,
+                    currency: cur,
+                    exchangeRate: rate,
+                    unitStyle: unit,
+                    onFilterSessions: {
+                        ui.openSessions()
+                        appState.selectedProject = proj.choice
+                        Task { await appState.reloadReports(refreshData: false) }
+                    },
+                    onOpenDetail: { ui.inspectingProject = proj },
+                    onCopyNotice: { ui.statusBanner = $0 }
+                )
+            } else {
+                ContentUnavailableView(
+                    "详情检查器",
+                    systemImage: "sidebar.right",
+                    description: Text("在「模型明细」「项目用量」或「会话与项目」表格中选择一行以查看详细拆分与单价。")
+                )
+            }
+
+        default:
+            if let sess = appState.activeReport.sessions.first(where: { $0.id == ui.selectedSessionId }) {
+                ScrollView(.vertical) {
+                    SessionInspectorPanel(
+                        session: sess,
+                        currency: cur,
+                        exchangeRate: rate,
+                        unitStyle: unit,
+                        embeddedInInspector: true
+                    ) { msg in
+                        ui.statusBanner = msg
+                    }
+                    .padding()
+                }
+            } else {
+                ContentUnavailableView(
+                    "详情检查器",
+                    systemImage: "sidebar.right",
+                    description: Text("切换到「会话与项目」或选择模型/项目行以检视详情。")
+                )
+            }
+        }
+    }
+
+    // MARK: - Banners & Content Container
+
     @ViewBuilder private var drilldownBanner: some View {
         let parts = [appState.selectedCompany?.displayName ?? "", appState.selectedProject?.displayName ?? "", appState.projectSearchQuery, appState.selectedBucketId ?? ""].filter { !$0.isEmpty }
         if !parts.isEmpty {
@@ -327,10 +490,10 @@ struct DashboardView: View {
     }
 
     private var pageContent: some View {
-            Group {
-                if ui.activePage == .sessions {
-                    // Independent Master-Detail split viewport (no outer ScrollView!)
-                    VStack(spacing: 12) {
+        Group {
+            if ui.activePage == .sessions {
+                VStack(spacing: 0) {
+                    VStack(spacing: 10) {
                         if let banner = ui.statusBanner {
                             statusBannerView(banner)
                         }
@@ -338,141 +501,93 @@ struct DashboardView: View {
                             activeFilterBanner(selected)
                         }
                         drilldownBanner
-                        sessionsSplitViewport
+                        sessionFilterHeader
                     }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical) {
-                            LazyVStack(spacing: 16) {
-                                if let banner = ui.statusBanner {
-                                    statusBannerView(banner)
-                                }
-                                if ui.activePage != .quotas, let selected = appState.selectedProviderFilter {
-                                    activeFilterBanner(selected)
-                                }
-                                if ui.activePage != .quotas { drilldownBanner }
-                                switch ui.activePage {
-                                case .overview:
-                                    overviewPage
-                                case .quotas:
-                                    quotasPage
-                                case .sessions:
-                                    EmptyView()
-                                case .activity:
-                                    activityPage
-                                case .costs:
-                                    costsPage
-                                case .insights:
-                                    insightsPage
-                                }
+                    .padding()
+                    Divider()
+                    sessionsTableViewport
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 16) {
+                            if let banner = ui.statusBanner {
+                                statusBannerView(banner)
                             }
-                            .padding(20)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                        }.scrollEdgeEffectHidden().id(ui.activePage)
-                        .task(id: ui.requestModelList) {
-                            guard ui.requestModelList, ui.activePage == .overview else { return }
-                            await Task.yield()
-                            guard !Task.isCancelled else { return }
-                            proxy.scrollTo("pulse-models", anchor: .top)
-                            ui.requestModelList = false
+                            if ui.activePage != .quotas, let selected = appState.selectedProviderFilter {
+                                activeFilterBanner(selected)
+                            }
+                            if ui.activePage != .quotas { drilldownBanner }
+                            switch ui.activePage {
+                            case .overview:
+                                overviewPage
+                            case .quotas:
+                                quotasPage
+                            case .sessions:
+                                EmptyView()
+                            case .activity:
+                                activityPage
+                            case .costs:
+                                costsPage
+                            case .insights:
+                                insightsPage
+                            }
                         }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .id(ui.activePage)
+                    .task(id: ui.requestModelList) {
+                        guard ui.requestModelList, ui.activePage == .overview else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo("pulse-models", anchor: .top)
+                        ui.requestModelList = false
                     }
                 }
             }
-    }
-
-    private var dashboardControls: some View {
-        HStack(spacing: 8) {
-            if ui.sidebarHidden {
-                Menu("切换页面", systemImage: "list.bullet") {
-                    ForEach(DashboardPage.allCases) { page in
-                        Button(page.rawValue, systemImage: page.symbolName) { ui.activePage = page }
-                    }
-                }.labelStyle(.iconOnly).fixedSize()
-            }
-            if ui.activePage == .quotas {
-                Picker("显示", selection: Binding(get: { appState.preferences.valueMode }, set: { appState.preferences.valueMode = $0 })) {
-                    Text("剩余").tag(UsageValueMode.remaining)
-                    Text("已用").tag(UsageValueMode.used)
-                }.labelsHidden().pickerStyle(.segmented)
-            } else {
-                rangeControlBar
-                ControlGroup {
-                    Button("上一周期", systemImage: "chevron.left") { stepPeriod(direction: -1) }
-                        .disabled(!canStepPeriod)
-                    Button("下一周期", systemImage: "chevron.right") { stepPeriod(direction: 1) }
-                        .disabled(!canStepPeriod || isPeriodAtLatest)
-                }.labelStyle(.iconOnly).fixedSize()
-            }
-            Spacer(minLength: 0)
-            Button(appState.preferences.currency == .USD ? "$ USD" : "¥ CNY") {
-                appState.preferences.currency = appState.preferences.currency == .USD ? .CNY : .USD
-            }.help("切换人民币和美元")
-            Button("刷新", systemImage: "arrow.clockwise") {
-                Task { await appState.refreshAll(force: true) }
-            }
-            .keyboardShortcut("r", modifiers: .command)
-            .disabled(appState.isRefreshing)
-            if ui.activePage != .quotas {
-                Menu("导出", systemImage: "square.and.arrow.up") {
-                    Button("导出 JSON…") { exportFile(.json) }
-                    Button("导出 CSV…") { exportFile(.csv) }
-                }.fixedSize()
-            }
-            Button("设置", systemImage: "gearshape", action: openSettings)
-                .keyboardShortcut(",", modifiers: .command)
         }
-        .labelStyle(.iconOnly)
-        .menuIndicator(.hidden)
-        .lineLimit(1)
     }
 
     private func statusBannerView(_ banner: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(PulseTheme.emerald)
-            Text(banner).font(.caption)
-            Spacer()
-            Button {
-                ui.statusBanner = nil
-            } label: {
-                Image(systemName: "xmark").font(.caption2)
+        GroupBox {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(PulseTheme.emerald)
+                Text(banner).font(.caption)
+                Spacer()
+                Button {
+                    ui.statusBanner = nil
+                } label: {
+                    Image(systemName: "xmark").font(.caption2)
+                }
+                .buttonStyle(.borderless)
             }
-            .buttonStyle(.borderless)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .bentoCard(padding: 0)
     }
 
     private func activeFilterBanner(_ selected: ProviderID) -> some View {
-        HStack(spacing: 8) {
-            ProviderIconView(provider: selected, size: 13, colored: true)
-            Text("当前仅显示 \(selected.displayName) 的用量数据")
-                .font(.caption.weight(.medium))
-            Spacer()
-            Button {
-                appState.selectedProviderFilter = nil
-                appState.selectedBucketId = nil
-                if ui.expandedCardKey?.hasPrefix("tool:") == true {
-                    ui.expandedCardKey = nil
+        GroupBox {
+            HStack(spacing: 8) {
+                ProviderIconView(provider: selected, size: 13, colored: true)
+                Text("当前仅显示 \(selected.displayName) 的用量数据")
+                    .font(.caption.weight(.medium))
+                Spacer()
+                Button {
+                    appState.selectedProviderFilter = nil
+                    appState.selectedBucketId = nil
+                    if ui.expandedCardKey?.hasPrefix("tool:") == true {
+                        ui.expandedCardKey = nil
+                    }
+                    Task { await appState.reloadReports(refreshData: false) }
+                } label: {
+                    Label("清除筛选", systemImage: "xmark.circle.fill")
+                        .font(.caption.weight(.semibold))
                 }
-                Task { await appState.reloadReports(refreshData: false) }
-            } label: {
-                HStack(spacing: 3) {
-                    Text("清除筛选")
-                    Image(systemName: "xmark.circle.fill")
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .buttonStyle(.link)
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .bentoCard(padding: 0)
     }
 
     // MARK: - Sidebar Navigation
@@ -480,62 +595,80 @@ struct DashboardView: View {
     private var sidebarContent: some View {
         let risk = activeQuotaRiskCount
         let primary = appState.primaryWindow(for: .codex)?.remainingPercent.map { PulseDateHelpers.percentNumber($0) + "%" }
-        return VStack(alignment: .leading, spacing: 0) {
-            List(selection: Binding<DashboardPage?>(
-                get: { ui.activePage },
-                set: { if let page = $0 { ui.activePage = page } }
-            )) {
-                Section("监测") {
-                    sidebarRow(.overview)
-                    sidebarRow(.quotas, badge: risk > 0 ? "\(risk)" : primary, warning: risk > 0)
-                    sidebarRow(.sessions)
-                }
-                Section("分析") {
-                    sidebarRow(.activity)
-                    sidebarRow(.costs)
-                    sidebarRow(.insights)
-                }
+        return List(selection: Binding<DashboardPage?>(
+            get: { ui.activePage },
+            set: { if let page = $0 { ui.activePage = page } }
+        )) {
+            Section("监测") {
+                sidebarRow(.overview)
+                sidebarRow(.quotas, badge: risk > 0 ? "\(risk)" : primary)
+                sidebarRow(.sessions)
             }
-            .listStyle(.sidebar)
-            if [.antigravity, .codex].contains(where: { appState.preferences.trackedProviders.contains($0) && appState.primaryWindow(for: $0) != nil }) {
-                Button { ui.activePage = .quotas } label: {
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
-                            Text("剩余额度").font(.caption.weight(.semibold))
-                            Spacer()
-                            Text("5 小时").frame(width: 40)
-                            Text("本周").frame(width: 37)
-                        }
-                        .font(.caption2).foregroundStyle(.secondary)
-                        ForEach([ProviderID.codex, .antigravity]) { pid in
-                            if appState.preferences.trackedProviders.contains(pid), let st = appState.quotaStates[pid], !st.windows.isEmpty {
-                                let pool = pid == .codex ? "codex" : appState.preferences.antigravityPinnedPoolId
-                                HStack {
-                                    ProviderIconView(provider: pid, size: 14, colored: true)
-                                    Text(pid == .codex ? (appState.codexStatusTag.map { "Codex · " + $0 } ?? "Codex") : (pool == "3p" ? "Claude / GPT" : pool == "argon" ? "Argon" : "AG · Gemini")).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75).help(pid.displayName)
-                                    Spacer(minLength: 0)
-                                    quotaNumber(st, pool, "session").frame(width: 40)
-                                    quotaNumber(st, pool, "weekly").frame(width: 37)
+            Section("分析") {
+                sidebarRow(.activity)
+                sidebarRow(.costs)
+                sidebarRow(.insights)
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
+                if [.antigravity, .codex].contains(where: { appState.preferences.trackedProviders.contains($0) && appState.primaryWindow(for: $0) != nil }) {
+                    Button { ui.activePage = .quotas } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("剩余额度").font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("5 小时").frame(width: 40)
+                                Text("本周").frame(width: 37)
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            ForEach([ProviderID.codex, .antigravity]) { pid in
+                                if appState.preferences.trackedProviders.contains(pid), let st = appState.quotaStates[pid], !st.windows.isEmpty {
+                                    let pool = pid == .codex ? "codex" : appState.preferences.antigravityPinnedPoolId
+                                    HStack {
+                                        ProviderIconView(provider: pid, size: 14, colored: true)
+                                        Text(pid == .codex ? (appState.codexStatusTag.map { "Codex · " + $0 } ?? "Codex") : (pool == "3p" ? "Claude / GPT" : pool == "argon" ? "Argon" : "AG · Gemini"))
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                            .help(pid.displayName)
+                                        Spacer(minLength: 0)
+                                        quotaNumber(st, pool, "session").frame(width: 40)
+                                        quotaNumber(st, pool, "weekly").frame(width: 37)
+                                    }
                                 }
                             }
                         }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(6)
-                }.buttonStyle(.bordered).padding(10).help("查看各模型组的额度与重置时间")
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    if appState.isRefreshing { ProgressView().controlSize(.mini) }
-                    if appState.isRefreshing { Text("正在同步…") }
-                    else if let updated = appState.lastUpdatedAt { Text("更新于 " + PulseDateHelpers.formatLocalClock(updated)) }
-                    else { Text("等待刷新") }
-                    Spacer()
-                    Text("v\(appState.updater.currentVersion)").monospacedDigit()
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(12)), isUniform: true))
+                    .padding(.horizontal, 10)
+                    .help("查看各模型组的额度与重置时间")
                 }
-                Text("\(appState.lifetimeStats.activeDays) 个活跃日 · \(appState.providersWithData.count) 个工具")
-            }.font(.caption2).foregroundStyle(.secondary)
-             .lineLimit(1).padding(.horizontal, 16).padding(.vertical, 13)
+
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        if appState.isRefreshing { ProgressView().controlSize(.mini) }
+                        if appState.isRefreshing { Text("正在同步…") }
+                        else if let updated = appState.lastUpdatedAt { Text("更新于 " + PulseDateHelpers.formatLocalClock(updated)) }
+                        else { Text("等待刷新") }
+                        Spacer()
+                        Text("v\(appState.updater.currentVersion)").monospacedDigit()
+                    }
+                    Text("\(appState.lifetimeStats.activeDays) 个活跃日 · \(appState.providersWithData.count) 个工具")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal)
+                .padding(.bottom, 10)
+            }
+            .padding(.top, 6)
         }
     }
 
@@ -546,20 +679,23 @@ struct DashboardView: View {
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .foregroundStyle(stale ? Color.secondary : UsagePalette.valueTint(usedPercent: 100 - pct))
                 .help("重置 " + PulseDateHelpers.formatLocalClock(w.resetsAt))
-        } else { Text("—").foregroundStyle(.secondary) }
+        } else {
+            Text("—").foregroundStyle(.secondary)
+        }
     }
 
-    private func sidebarRow(_ page: DashboardPage, badge: String? = nil, warning: Bool = false) -> some View {
-        HStack {
-            Label(page.rawValue, systemImage: page.symbolName)
-            Spacer()
+    private func sidebarRow(_ page: DashboardPage, badge: String? = nil) -> some View {
+        let idx = (DashboardPage.allCases.firstIndex(of: page) ?? 0) + 1
+        return Group {
             if let badge {
-                Text(badge).font(.caption.monospacedDigit())
-                    .foregroundStyle(warning ? Color.orange : Color.primary)
+                Label(page.rawValue, systemImage: page.symbolName)
+                    .badge(badge)
+            } else {
+                Label(page.rawValue, systemImage: page.symbolName)
             }
         }
         .tag(page)
-        .help(page.rawValue + "  ⌘" + String((DashboardPage.allCases.firstIndex(of: page) ?? 0) + 1))
+        .help("\(page.rawValue)  ⌘\(idx)")
     }
 
     private var activeQuotaRiskCount: Int {
@@ -598,7 +734,7 @@ struct DashboardView: View {
         appState.selectInterval(DateInterval(start: shift(end, -1), end: end))
     }
 
-    // MARK: - Page 1: 总览 (Pixel-Aligned Apple-Grade Bento Canvas)
+    // MARK: - Page 1: 总览
 
     private var overviewPage: some View {
         LazyVStack(spacing: 16) {
@@ -625,170 +761,176 @@ struct DashboardView: View {
         let cost = appState.activeReport.cost
         let report = appState.activeReport
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(appState.selectedProviderFilter.map { "Token 总量 · \($0.displayName)" } ?? "Token 总量")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .tracking(0.8)
-                Spacer()
-                Text(appState.selectedBucketId ?? formattedRangeSubtitle)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 14) {
-                Text(report.eventCount == 0 ? "暂无记录" : PulseDateHelpers.formatCompactTokens(cost.totalTokens, unitStyle: unit))
-                    .font(.system(size: report.eventCount == 0 ? 25 : unit == .full ? 31 : 46, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.54)
-                    .help(report.eventCount == 0 ? "当前范围没有可用的本地记录" : "\(cost.totalTokens.formatted()) Token")
-
-                Button {
-                    ui.costSheetGroupMode = ui.heroGroupMode
-                    ui.showCostAnalysisSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(cost.estimateLabel(currency: cur, rate: rate))
-                            .font(.system(size: 19, weight: .semibold, design: .rounded).monospacedDigit())
-                            .lineLimit(1).minimumScaleFactor(0.65)
-                        Image(systemName: "info.circle")
-                            .font(.subheadline)
-                            .opacity(0.78)
-                    }
-                    .foregroundStyle(PulseTheme.costGreen)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("按模型单价估算，实际扣费以账单为准。≥ 表示仅统计已定价的用量。点击查看明细。")
-                .accessibilityHint("查看 API 费用估算和模型单价")
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    cacheSummary
-                    callSummary
-                }.fixedSize()
-                VStack(alignment: .leading, spacing: 6) {
-                    cacheSummary
-                    callSummary
-                }
-            }
-            Spacer(minLength: 2)
-            PulseHairline()
-            HStack(spacing: 12) {
-                usageMetric("输入", report.inputTokens)
-                usageMetric("其中缓存命中", report.cachedInputTokens)
-                usageMetric("输出", report.outputTokens)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("定价覆盖率").font(.caption).foregroundStyle(.secondary)
-                    Text(cost.totalTokens == 0 ? "—" : String(format: "%.1f%%", cost.coverageRatio * 100))
-                        .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(cost.hasUnpricedUsage ? AnyShapeStyle(PulseTheme.warmAmber) : AnyShapeStyle(.primary))
-                }
-                .help("已定价 Token 的占比。未定价部分不计入金额。")
-            }
-            Spacer(minLength: 2)
-
-            // Multi-segment distribution bar
-            if ui.heroGroupMode == .byTool && !toolShares.isEmpty {
-                GeometryReader { geo in
-                    HStack(spacing: 0) {
-                        ForEach(toolShares) { item in
-                            Rectangle()
-                                .fill(PulseTheme.providerColor(item.provider))
-                                .frame(width: geo.size.width * CGFloat(item.share))
-                                .opacity(appState.selectedProviderFilter == nil || appState.selectedProviderFilter == item.provider ? 1.0 : 0.25)
-                        }
-                    }
-                }
-                .frame(height: 6.5)
-                .clipShape(Capsule())
-            } else if ui.heroGroupMode == .byCompany && !companyShares.isEmpty {
-                GeometryReader { geo in
-                    HStack(spacing: 0) {
-                        ForEach(companyShares) { item in
-                            Rectangle()
-                                .fill(PulseTheme.companyColor(item.company))
-                                .frame(width: geo.size.width * CGFloat(item.share))
-                                .opacity(ui.expandedCardKey == nil || ui.expandedCardKey == "all" || ui.expandedCardKey == "company:\(item.company.rawValue)" ? 1.0 : 0.28)
-                        }
-                    }
-                }
-                .frame(height: 6.5)
-                .clipShape(Capsule())
-            }
-
-            if !toolShares.isEmpty || !companyShares.isEmpty {
-                HStack(spacing: 9) {
-                    if ui.heroGroupMode == .byTool {
-                        ForEach(toolShares.prefix(5)) { item in
-                            HStack(spacing: 4.5) {
-                                Circle().fill(PulseTheme.providerColor(item.provider)).frame(width: 6.5, height: 6.5)
-                                Text(item.provider.displayName)
-                                Text(String(format: "%.0f%%", item.share * 100)).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption2)
-                        }
-                    } else {
-                        ForEach(companyShares.prefix(5)) { item in
-                            HStack(spacing: 4.5) {
-                                Circle().fill(PulseTheme.companyColor(item.company)).frame(width: 6.5, height: 6.5)
-                                Text(item.company.displayName)
-                                Text(String(format: "%.0f%%", item.share * 100)).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption2)
-                        }
-                    }
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(appState.selectedProviderFilter.map { "Token 总量 · \($0.displayName)" } ?? "Token 总量")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                     Spacer()
+                    Text(appState.selectedBucketId ?? formattedRangeSubtitle)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(.secondary)
+
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                    Text(report.eventCount == 0 ? "暂无记录" : PulseDateHelpers.formatCompactTokens(cost.totalTokens, unitStyle: unit))
+                        .font(report.eventCount == 0 ? .title2.weight(.bold) : .largeTitle.weight(.bold))
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.54)
+                        .help(report.eventCount == 0 ? "当前范围没有可用的本地记录" : "\(cost.totalTokens.formatted()) Token")
+
+                    Button {
+                        ui.costSheetGroupMode = ui.heroGroupMode
+                        ui.showCostAnalysisSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(cost.estimateLabel(currency: cur, rate: rate))
+                                .font(.title3.weight(.semibold).monospacedDigit())
+                                .fontDesign(.rounded)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
+                            Image(systemName: "info.circle")
+                                .font(.subheadline)
+                                .opacity(0.78)
+                        }
+                        .foregroundStyle(PulseTheme.costGreen)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("按模型单价估算，实际扣费以账单为准。≥ 表示仅统计已定价的用量。点击查看明细。")
+                    .accessibilityHint("查看 API 费用估算和模型单价")
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        cacheSummary
+                        callSummary
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 6) {
+                        cacheSummary
+                        callSummary
+                    }
+                }
+                Spacer(minLength: 2)
+                Divider()
+                HStack(spacing: 12) {
+                    usageMetric("输入", report.inputTokens)
+                    usageMetric("其中缓存命中", report.cachedInputTokens)
+                    usageMetric("输出", report.outputTokens)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("定价覆盖率").font(.caption).foregroundStyle(.secondary)
+                        Text(cost.totalTokens == 0 ? "—" : String(format: "%.1f%%", cost.coverageRatio * 100))
+                            .font(.headline.monospacedDigit())
+                            .fontDesign(.rounded)
+                            .foregroundStyle(cost.hasUnpricedUsage ? AnyShapeStyle(PulseTheme.warmAmber) : AnyShapeStyle(.primary))
+                    }
+                    .help("已定价 Token 的占比。未定价部分不计入金额。")
+                }
+                Spacer(minLength: 2)
+
+                if ui.heroGroupMode == .byTool && !toolShares.isEmpty {
+                    GeometryReader { geo in
+                        HStack(spacing: 0) {
+                            ForEach(toolShares) { item in
+                                Rectangle()
+                                    .fill(PulseTheme.providerColor(item.provider))
+                                    .frame(width: geo.size.width * CGFloat(item.share))
+                                    .opacity(appState.selectedProviderFilter == nil || appState.selectedProviderFilter == item.provider ? 1.0 : 0.25)
+                            }
+                        }
+                    }
+                    .frame(height: 6)
+                    .clipShape(Capsule())
+                } else if ui.heroGroupMode == .byCompany && !companyShares.isEmpty {
+                    GeometryReader { geo in
+                        HStack(spacing: 0) {
+                            ForEach(companyShares) { item in
+                                Rectangle()
+                                    .fill(PulseTheme.companyColor(item.company))
+                                    .frame(width: geo.size.width * CGFloat(item.share))
+                                    .opacity(ui.expandedCardKey == nil || ui.expandedCardKey == "all" || ui.expandedCardKey == "company:\(item.company.rawValue)" ? 1.0 : 0.28)
+                            }
+                        }
+                    }
+                    .frame(height: 6)
+                    .clipShape(Capsule())
+                }
+
+                if !toolShares.isEmpty || !companyShares.isEmpty {
+                    HStack(spacing: 9) {
+                        if ui.heroGroupMode == .byTool {
+                            ForEach(toolShares.prefix(5)) { item in
+                                HStack(spacing: 4) {
+                                    Circle().fill(PulseTheme.providerColor(item.provider)).frame(width: 6, height: 6)
+                                    Text(item.provider.displayName)
+                                    Text(String(format: "%.0f%%", item.share * 100)).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption2)
+                            }
+                        } else {
+                            ForEach(companyShares.prefix(5)) { item in
+                                HStack(spacing: 4) {
+                                    Circle().fill(PulseTheme.companyColor(item.company)).frame(width: 6, height: 6)
+                                    Text(item.company.displayName)
+                                    Text(String(format: "%.0f%%", item.share * 100)).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption2)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(.secondary)
+                }
             }
+            .padding(6)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .bentoCard(padding: 17)
     }
 
     @ViewBuilder private var cacheSummary: some View {
-                let cost = appState.activeReport.cost
-                let cur = appState.preferences.currency
-                let rate = appState.exchangeRates[cur]
-                if cost.cacheSavingsUSD > 0 {
-                    HStack(spacing: 5) {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("缓存估省 \(PulseDateHelpers.formatCurrency(cost.cacheSavingsUSD, currency: cur, rateFromUSD: rate))")
-                            .monospacedDigit()
-                        Text("·")
-                            .foregroundStyle(PulseTheme.cacheTeal.opacity(0.55))
-                        Text(String(format: "命中率 %.1f%%", appState.activeReport.cacheHitRate * 100))
-                            .monospacedDigit()
-                    }
+        let cost = appState.activeReport.cost
+        let cur = appState.preferences.currency
+        let rate = appState.exchangeRates[cur]
+        if cost.cacheSavingsUSD > 0 {
+            HStack(spacing: 5) {
+                Image(systemName: "bolt.fill")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(PulseTheme.cacheTeal)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(PulseTheme.cacheTeal.opacity(0.13), in: Capsule())
-                }
-
+                Text("缓存估省 \(PulseDateHelpers.formatCurrency(cost.cacheSavingsUSD, currency: cur, rateFromUSD: rate))")
+                    .monospacedDigit()
+                Text("·")
+                    .foregroundStyle(PulseTheme.cacheTeal.opacity(0.6))
+                Text(String(format: "命中率 %.1f%%", appState.activeReport.cacheHitRate * 100))
+                    .monospacedDigit()
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(PulseTheme.cacheTeal)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(PulseTheme.cacheTeal.opacity(0.13), in: Capsule())
+        }
     }
 
     private var callSummary: some View {
-                Text(appState.activeReport.eventCount == 0 ? "请调整日期或筛选条件" : "\(appState.activeReport.eventCount) 次调用 · \(appState.activeReport.models.count) 个模型")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+        Text(appState.activeReport.eventCount == 0 ? "请调整日期或筛选条件" : "\(appState.activeReport.eventCount) 次调用 · \(appState.activeReport.models.count) 个模型")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+    }
 
     private func usageMetric(_ title: String, _ tokens: Int64) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(appState.activeReport.eventCount == 0 ? "—" : PulseDateHelpers.formatCompactTokens(tokens, unitStyle: appState.preferences.tokenUnitStyle))
-                .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
-                .lineLimit(1).minimumScaleFactor(0.6)
+                .font(.headline.monospacedDigit())
+                .fontDesign(.rounded)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(appState.activeReport.eventCount == 0 ? "暂无记录" : "\(title) · \(tokens.formatted()) Token")
@@ -797,80 +939,78 @@ struct DashboardView: View {
     private var lifetimeOverviewCard: some View {
         let stats = appState.lifetimeStats
         let unit = appState.preferences.tokenUnitStyle
-        return VStack(alignment: .leading, spacing: 12) {
-            // Borderless 2×2 typographic stat grid separated by ultra-thin hairlines
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    borderlessStat(value: PulseDateHelpers.formatCompactTokens(stats.tokens7d, unitStyle: unit), label: "近 7 天")
-                    Divider().opacity(0.4).frame(height: 40)
-                    borderlessStat(value: PulseDateHelpers.formatCompactTokens(stats.tokens30d, unitStyle: unit), label: "近 30 天")
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        borderlessStat(value: PulseDateHelpers.formatCompactTokens(stats.tokens7d, unitStyle: unit), label: "近 7 天")
+                        Divider().frame(height: 40)
+                        borderlessStat(value: PulseDateHelpers.formatCompactTokens(stats.tokens30d, unitStyle: unit), label: "近 30 天")
+                    }
+                    Divider()
+                    HStack(spacing: 0) {
+                        borderlessStat(value: PulseDateHelpers.formatCompactTokens(stats.avgDailyTokens, unitStyle: unit), label: "历史活跃日均")
+                        Divider().frame(height: 40)
+                        borderlessStat(value: "\(stats.activeDays) 天", label: "累计活跃")
+                    }
                 }
-                PulseHairline()
-                HStack(spacing: 0) {
-                    borderlessStat(value: PulseDateHelpers.formatCompactTokens(stats.avgDailyTokens, unitStyle: unit), label: "历史活跃日均")
-                    Divider().opacity(0.4).frame(height: 40)
-                    borderlessStat(value: "\(stats.activeDays) 天", label: "累计活跃")
-                }
-            }
 
-            PulseHairline()
+                Divider()
 
-            if !stats.topModels.isEmpty {
-                HStack {
-                    Text("历史模型占比").font(.caption.weight(.semibold))
-                    Spacer()
-                    Text("全部工具 · 不随筛选变化").font(.caption2).foregroundStyle(.secondary)
-                }
-                VStack(spacing: 7) {
-                    ForEach(Array(stats.topModels.enumerated()), id: \.element.id) { idx, item in
-                        VStack(spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text("\(idx + 1)")
-                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 16, height: 16)
-                                    .background(PulseTheme.insetSurface(for: colorScheme), in: Circle())
-                                Text(item.modelId)
-                                    .font(.caption2.monospaced())
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(String(format: "%.1f%%", item.share * 100))
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                if !stats.topModels.isEmpty {
+                    HStack {
+                        Text("历史模型占比").font(.caption.weight(.semibold))
+                        Spacer()
+                        Text("全部工具 · 不随筛选变化").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    VStack(spacing: 7) {
+                        ForEach(Array(stats.topModels.enumerated()), id: \.element.id) { idx, item in
+                            VStack(spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("\(idx + 1)")
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 18, height: 18)
+                                        .background(PulseTheme.insetSurface, in: Circle())
+                                    Text(item.modelId)
+                                        .font(.caption2.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Text(String(format: "%.1f%%", item.share * 100))
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                }
+                                ProgressView(value: min(1, max(0, item.share)))
+                                    .progressViewStyle(.linear)
+                                    .controlSize(.mini)
+                                    .tint(PulseTheme.chartPalette[idx % PulseTheme.chartPalette.count])
                             }
-                            GeometryReader { geo in
-                                Capsule().fill(PulseTheme.insetSurface(for: colorScheme))
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(PulseTheme.barGradient(PulseTheme.chartPalette[idx % PulseTheme.chartPalette.count]))
-                                            .frame(width: geo.size.width * CGFloat(min(1, max(0, item.share))))
-                                    }
-                            }
-                            .frame(height: 3)
                         }
                     }
                 }
-            }
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
 
-            HStack {
-                Text("始于 \(stats.firstUsedDay ?? "—")")
-                    .monospacedDigit()
-                Spacer()
-                Text("共 \(formatCompactCount(stats.totalSessions > 0 ? stats.totalSessions : stats.totalEvents)) \(stats.totalSessions > 0 ? "会话" : "调用")")
-                    .monospacedDigit()
+                HStack {
+                    Text("始于 \(stats.firstUsedDay ?? "—")")
+                        .monospacedDigit()
+                    Spacer()
+                    Text("共 \(formatCompactCount(stats.totalSessions > 0 ? stats.totalSessions : stats.totalEvents)) \(stats.totalSessions > 0 ? "会话" : "调用")")
+                        .monospacedDigit()
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+            .padding(6)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .bentoCard(padding: 16)
     }
 
     private func borderlessStat(value: String, label: String) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                .font(.title3.weight(.bold).monospacedDigit())
+                .fontDesign(.rounded)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(label)
@@ -898,7 +1038,6 @@ struct DashboardView: View {
         let cardCount = 1 + (ui.heroGroupMode == .byTool ? toolShares.count : companyShares.count)
         let columns = cardCount < 5 ? cardCount : (cardCount == 5 || cardCount == 6 || cardCount == 9 ? 3 : 4)
         return VStack(alignment: .leading, spacing: 10) {
-            // Section header sits directly on the calm canvas (zero box-in-box!)
             HStack(spacing: 10) {
                 Text("用量分布")
                     .font(.subheadline.weight(.semibold))
@@ -932,10 +1071,9 @@ struct DashboardView: View {
                     ui.showAllDrawerModels = false
                 }
             }
-            .padding(.horizontal, 2)
 
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12), count: columns),
+                columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12), count: max(1, columns)),
                 spacing: 12
             ) {
                 let allExpanded = ui.expandedCardKey == "all"
@@ -1017,13 +1155,15 @@ struct DashboardView: View {
             }
 
             if let expandedKey = ui.expandedCardKey {
-                InlineModelBreakdownDrawer(
-                    appState: appState,
-                    ui: ui,
-                    cardKey: expandedKey,
-                    tintColor: drawerTint(for: expandedKey)
-                )
-                .bentoCard(padding: 16)
+                GroupBox {
+                    InlineModelBreakdownDrawer(
+                        appState: appState,
+                        ui: ui,
+                        cardKey: expandedKey,
+                        tintColor: drawerTint(for: expandedKey)
+                    )
+                    .padding(6)
+                }
             }
         }
     }
@@ -1060,7 +1200,7 @@ struct DashboardView: View {
                         ProviderIconView(provider: provider, size: 15, colored: true)
                     } else {
                         Image(systemName: "square.stack.3d.up.fill")
-                            .font(.system(size: 13))
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(width: 15, height: 15)
                     }
@@ -1070,19 +1210,20 @@ struct DashboardView: View {
                     Spacer(minLength: 2)
                     if let badge = trailingBadge {
                         Text(badge.text)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(badge.color)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
                             .background(badge.color.opacity(0.14), in: Capsule())
                     }
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
 
                 Text(String(format: "%.2f%%", percent))
-                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.title2.weight(.bold).monospacedDigit())
+                    .fontDesign(.rounded)
 
                 HStack {
                     Text(subtitle)
@@ -1092,7 +1233,8 @@ struct DashboardView: View {
                     Spacer()
                     Text(trailingCaption)
                         .font(.caption2.monospacedDigit())
-                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1119,331 +1261,371 @@ struct DashboardView: View {
     }
 
     private var overviewTrendCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("使用趋势").font(.subheadline.weight(.semibold))
-                Spacer()
-                zoomButton
-                Button("完整时段  →") { ui.activePage = .activity }.buttonStyle(.link).font(.caption)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("使用趋势").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    zoomButton
+                    Button("完整时段  →") { ui.activePage = .activity }.buttonStyle(.link).font(.caption)
+                }
+                UsageTrend(appState: appState, ui: ui, report: appState.activeReport, compact: true)
             }
-            UsageTrend(appState: appState, ui: ui, report: appState.activeReport, compact: true)
+            .padding(6)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .bentoCard()
     }
 
     private var compactHeatmapCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("15 周热力图").font(.subheadline.weight(.semibold))
-                Spacer()
-                HeatmapScope(appState: appState)
-            }
-            PulseCalendarGrid(cells: appState.visibleDays, selectedDay: $ui.selectedHeatmapDay,
-                              unitStyle: appState.preferences.tokenUnitStyle, weeks: 15, anchor: appState.heatmapAnchor) { date in
-                ui.inspectDate = date
-                ui.showDay = true
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 6) {
-                if let day = ui.selectedHeatmapDay {
-                    Text(day.day).monospacedDigit()
-                    Text(day.eventCount == 0 ? "无记录" : PulseDateHelpers.formatCompactTokens(day.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
-                        .foregroundStyle(.secondary).monospacedDigit()
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("15 周热力图").font(.subheadline.weight(.semibold))
                     Spacer()
-                    Button("按小时查看  →") { ui.inspectDate = day.date; ui.activePage = .activity }.buttonStyle(.link)
-                } else {
-                    Text("选择日期查看当天用量").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("全年热力图  →") { ui.activePage = .activity }.buttonStyle(.link)
+                    HeatmapScope(appState: appState)
                 }
-            }.font(.caption).lineLimit(1)
+                PulseCalendarGrid(cells: appState.visibleDays, selectedDay: $ui.selectedHeatmapDay,
+                                  unitStyle: appState.preferences.tokenUnitStyle, weeks: 15, anchor: appState.heatmapAnchor) { date in
+                    ui.inspectDate = date
+                    ui.showDay = true
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    if let day = ui.selectedHeatmapDay {
+                        Text(day.day).monospacedDigit()
+                        Text(day.eventCount == 0 ? "无记录" : PulseDateHelpers.formatCompactTokens(day.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
+                            .foregroundStyle(.secondary).monospacedDigit()
+                        Spacer()
+                        Button("按小时查看  →") { ui.inspectDate = day.date; ui.activePage = .activity }.buttonStyle(.link)
+                    } else {
+                        Text("选择日期查看当天用量").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("全年热力图  →") { ui.activePage = .activity }.buttonStyle(.link)
+                    }
+                }.font(.caption).lineLimit(1)
+            }
+            .padding(6)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .bentoCard()
     }
 
     private var lowerDetailCard: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Picker("明细", selection: $ui.lowerTab) {
-                    ForEach(LowerDetailTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Picker("明细", selection: $ui.lowerTab) {
+                        ForEach(LowerDetailTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
                     }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
 
-                Spacer()
+                    Spacer()
 
-                if ui.lowerTab == .daily {
-                    Text("点击任意行查看时段详情")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    if ui.lowerTab == .daily {
+                        Text("双击任意行查看时段详情")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    } else if ui.lowerTab == .models || ui.lowerTab == .projects {
+                        Button("在检查器查看") { ui.showInspector = true }
+                            .font(.caption)
+                            .buttonStyle(.link)
+                    }
+                }
+
+                switch ui.lowerTab {
+                case .daily:
+                    dailyBreakdownSection
+                case .models:
+                    modelsBreakdownSection
+                case .projects:
+                    projectsBreakdownSection
+                case .comparison:
+                    UsageComparisonTable(appState: appState, ui: ui)
                 }
             }
-
-            switch ui.lowerTab {
-            case .daily:
-                dailyBreakdownSection
-            case .models:
-                modelsBreakdownSection
-            case .projects:
-                projectsBreakdownSection
-            case .comparison:
-                UsageComparisonTable(appState: appState, ui: ui)
-            }
+            .padding(6)
         }
-        .bentoCard()
+    }
+
+    // MARK: - Native Tables (Overview)
+
+    private var dailyRows: [DailyTableRow] {
+        appState.activeReport.buckets
+            .filter { $0.totalTokens > 0 }
+            .map { b in
+                DailyTableRow(
+                    id: b.id,
+                    bucket: b,
+                    label: String(b.id.prefix(16)),
+                    tooltip: intervalLabel(
+                        max(b.startDate, appState.activeReport.startDate),
+                        min(appState.activeReport.endDate, (b.isHourly ? TrendScale.hour : .day).interval(for: b.startDate).end)
+                    ),
+                    startDate: b.startDate,
+                    totalTokens: b.totalTokens,
+                    freshInputTokens: b.freshInputTokens,
+                    outputTokens: b.outputTokens,
+                    cachedInputTokens: b.cachedInputTokens,
+                    reasoningTokens: b.reasoningTokens,
+                    eventCount: b.eventCount
+                )
+            }
+            .sorted(using: ui.dailySortOrder)
     }
 
     private var dailyBreakdownSection: some View {
-        let rows = sortedDailyBuckets
-        let maxTok = max(Int64(1), rows.map(\.totalTokens).max() ?? 1)
+        let rows = dailyRows
         let unit = appState.preferences.tokenUnitStyle
-
-        return LazyVStack(spacing: 0) {
+        return Group {
             if rows.isEmpty {
-                Text("当前时间范围暂无有效用量明细。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 100)
+                ContentUnavailableView("当前时间范围暂无有效用量明细", systemImage: "calendar")
+                    .frame(maxWidth: .infinity, minHeight: 140)
             } else {
-                HStack(spacing: 8) {
-                    sortHeader("日期", col: .date, width: 120, alignment: .leading)
-                    sortHeader("总计", col: .total, width: 112, alignment: .trailing)
-                    sortHeader("输入", col: .input, width: 72, alignment: .trailing)
-                    sortHeader("输出", col: .output, width: 68, alignment: .trailing)
-                    sortHeader("缓存", col: .cache, width: 76, alignment: .trailing)
-                    sortHeader("推理", col: .reasoning, width: 68, alignment: .trailing)
-                    Spacer(minLength: 4)
-                    sortHeader("调用数", col: .events, width: 62, alignment: .trailing)
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 8)
-                PulseHairline(horizontalInset: 8)
+                Table(rows, selection: $ui.selectedDailyId, sortOrder: $ui.dailySortOrder) {
+                    TableColumn("日期", value: \.startDate) { row in
+                        Text(row.label)
+                            .font(.caption.monospaced())
+                            .help(row.tooltip)
+                    }
+                    .width(min: 110, ideal: 130)
 
-                detailPager(rows.count, page: $ui.dailyPage)
-                ForEach(detailSlice(rows, page: ui.dailyPage)) { b in
-                    let hoverKey = "day:\(b.id)"
-                    let isHovered = ui.hoveredRowID == hoverKey
-                    let frac = min(1.0, max(0.02, Double(b.totalTokens) / Double(maxTok)))
-                    Button {
-                        ui.inspectDate = b.startDate
+                    TableColumn("总计", value: \.totalTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.totalTokens, unitStyle: unit))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .width(min: 76, ideal: 96)
+                    .alignment(.trailing)
+
+                    TableColumn("输入", value: \.freshInputTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.freshInputTokens, unitStyle: unit))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 68, ideal: 82)
+                    .alignment(.trailing)
+
+                    TableColumn("输出", value: \.outputTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.outputTokens, unitStyle: unit))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 68, ideal: 82)
+                    .alignment(.trailing)
+
+                    TableColumn("缓存", value: \.cachedInputTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.cachedInputTokens, unitStyle: unit))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 68, ideal: 82)
+                    .alignment(.trailing)
+
+                    TableColumn("推理", value: \.reasoningTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.reasoningTokens, unitStyle: unit))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 64, ideal: 76)
+                    .alignment(.trailing)
+
+                    TableColumn("调用数", value: \.eventCount) { row in
+                        Text("\(row.eventCount)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 56, ideal: 70)
+                    .alignment(.trailing)
+                }
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if let id = ids.first, let row = rows.first(where: { $0.id == id }) {
+                        Button("查看当日小时分布") {
+                            ui.inspectDate = row.startDate
+                            appState.rangeHeatmap = true
+                            ui.showDay = true
+                        }
+                        Button("查看当日会话") {
+                            let end = (row.bucket.isHourly ? TrendScale.hour : .day).interval(for: row.startDate).end
+                            ui.openSessions()
+                            appState.selectInterval(DateInterval(start: row.startDate, end: end))
+                        }
+                        Button("拷贝用量摘要") {
+                            let text = "\(row.label) · \(row.totalTokens.formatted()) Token · \(row.eventCount) 次调用"
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            ui.statusBanner = "已拷贝用量摘要"
+                        }
+                    }
+                } primaryAction: { ids in
+                    if let id = ids.first, let row = rows.first(where: { $0.id == id }) {
+                        ui.inspectDate = row.startDate
                         appState.rangeHeatmap = true
                         ui.showDay = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(String(b.id.prefix(16))).help(intervalLabel(max(b.startDate, appState.activeReport.startDate), min(appState.activeReport.endDate, (b.isHourly ? TrendScale.hour : .day).interval(for: b.startDate).end)))
-                                .font(.caption.monospaced())
-                                .frame(width: 120, alignment: .leading)
-                            VStack(alignment: .trailing, spacing: 2.5) {
-                                Text(PulseDateHelpers.formatCompactTokens(b.totalTokens, unitStyle: unit))
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                ProgressView(value: frac).progressViewStyle(.linear)
-                                    .controlSize(.mini).frame(width: 72)
-                            }
-                            .frame(width: 112, alignment: .trailing)
-                            Text(PulseDateHelpers.formatCompactTokens(b.freshInputTokens, unitStyle: unit))
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 72, alignment: .trailing)
-                            Text(PulseDateHelpers.formatCompactTokens(b.outputTokens, unitStyle: unit))
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 68, alignment: .trailing)
-                            Text(PulseDateHelpers.formatCompactTokens(b.cachedInputTokens, unitStyle: unit))
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 76, alignment: .trailing)
-                            Text(PulseDateHelpers.formatCompactTokens(b.reasoningTokens, unitStyle: unit))
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 68, alignment: .trailing)
-                            Spacer(minLength: 4)
-                            Text("\(b.eventCount)")
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .frame(width: 62, alignment: .trailing)
-                        }
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 8)
-                        .background(isHovered ? PulseTheme.hoverFill(for: colorScheme) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        if hovering { ui.hoveredRowID = hoverKey }
-                        else if ui.hoveredRowID == hoverKey { ui.hoveredRowID = nil }
-                    }
-                    PulseHairline(horizontalInset: 8)
                 }
+                .frame(height: min(420, max(180, CGFloat(rows.count) * 28 + 36)))
             }
         }
+    }
+
+    private var modelRows: [ModelTableRow] {
+        let grand = max(Int64(1), appState.activeReport.cost.totalTokens)
+        return appState.activeReport.models
+            .map { m in
+                let hit = m.inputTokens > 0 ? Double(m.cachedInputTokens) / Double(m.inputTokens) : 0
+                return ModelTableRow(
+                    id: m.id,
+                    model: m,
+                    modelId: m.modelId,
+                    provider: m.provider,
+                    providerName: m.provider.displayName,
+                    share: Double(m.totalTokens) / Double(grand),
+                    totalTokens: m.totalTokens,
+                    cacheHitRate: hit,
+                    estimatedUSD: m.estimatedAPIEquivalentUSD,
+                    isPriced: m.isPriced,
+                    eventCount: m.eventCount
+                )
+            }
+            .sorted(using: ui.modelSortOrder)
     }
 
     private var modelsBreakdownSection: some View {
-        let models = appState.activeReport.models.sorted { $0.totalTokens > $1.totalTokens }
-        let maxTok = max(Int64(1), models.first?.totalTokens ?? 1)
+        let rows = modelRows
         let unit = appState.preferences.tokenUnitStyle
         let cur = appState.preferences.currency
         let rate = appState.exchangeRates[cur]
-        let grand = max(Int64(1), appState.activeReport.cost.totalTokens)
-
-        return LazyVStack(spacing: 0) {
-            if models.isEmpty {
-                Text("当前时间范围暂无模型用量记录。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 100)
+        return Group {
+            if rows.isEmpty {
+                ContentUnavailableView("当前时间范围暂无模型用量记录", systemImage: "cpu")
+                    .frame(maxWidth: .infinity, minHeight: 140)
             } else {
-                HStack(spacing: 8) {
-                    Text("模型 / 平台").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("占比").frame(width: 58, alignment: .trailing)
-                    Text("总 Token").frame(width: 96, alignment: .trailing)
-                    Text("命中率").frame(width: 64, alignment: .trailing)
-                    Text("API").frame(width: 84, alignment: .trailing).help("按模型单价估算的 API 费用")
-                    Text("调用").frame(width: 56, alignment: .trailing)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 8)
-                PulseHairline(horizontalInset: 8)
-
-                detailPager(models.count, page: $ui.modelPage)
-                ForEach(detailSlice(models, page: ui.modelPage)) { m in
-                    let rowKey = "mdl:\(m.id)"
-                    let fresh = max(0, m.inputTokens - m.cachedInputTokens - m.cacheWriteTokens)
-                    let hit = m.inputTokens > 0 ? Double(m.cachedInputTokens) / Double(m.inputTokens) * 100 : 0
-                    let rule = appState.pricingEngine.resolveRule(for: m.modelId, provider: m.provider, at: Date())
-                    let frac = min(1.0, max(0.02, Double(m.totalTokens) / Double(maxTok)))
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        DisclosureGroup(isExpanded: ui.modelExpansion(rowKey)) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 14) {
-                                    Text("新输入 \(PulseDateHelpers.formatCompactTokens(fresh, unitStyle: unit))")
-                                    Text("缓存读 \(PulseDateHelpers.formatCompactTokens(m.cachedInputTokens, unitStyle: unit))")
-                                    Text("缓存写 \(PulseDateHelpers.formatCompactTokens(m.cacheWriteTokens, unitStyle: unit))")
-                                    Text("输出 \(PulseDateHelpers.formatCompactTokens(m.outputTokens, unitStyle: unit))")
-                                    Text("推理 \(PulseDateHelpers.formatCompactTokens(m.reasoningTokens, unitStyle: unit))")
-                                }
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                if let r = rule {
-                                    Text(String(format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@", r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source, PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)))
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            .padding(.leading, 26)
-                            .padding(.trailing, 10)
-                            .padding(.vertical, 7)
-                            .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        } label: {
-                            HStack(spacing: 8) {
-                                HStack(spacing: 6) {
-                                    ProviderIconView(provider: m.provider, size: 13, colored: true)
-                                    Text(m.modelId)
-                                        .font(.caption.monospaced().weight(.medium))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                                Text(String(format: "%.1f%%", Double(m.totalTokens) / Double(grand) * 100))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 58, alignment: .trailing)
-                                VStack(alignment: .trailing, spacing: 2.5) {
-                                    Text(PulseDateHelpers.formatCompactTokens(m.totalTokens, unitStyle: unit))
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                    ProgressView(value: frac).progressViewStyle(.linear)
-                                        .controlSize(.mini).frame(width: 68)
-                                }
-                                .frame(width: 96, alignment: .trailing)
-                                Text(String(format: "%.1f%%", hit))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 64, alignment: .trailing)
-                                if m.isPriced {
-                                    Text(PulseDateHelpers.formatCurrency(m.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate))
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 84, alignment: .trailing)
-                                } else {
-                                    Button("未定价 · 设置") {
-                                        appState.settingsDestination = .pricing
-                                        appState.pricingDraft = m.modelId
-                                        openSettings()
-                                    }
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(PulseTheme.warmAmber)
-                                    .buttonStyle(.plain)
-                                    .frame(width: 84, alignment: .trailing)
-                                }
-                                Text("\(m.eventCount)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 56, alignment: .trailing)
-                            }
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 8)
-                            .contentShape(Rectangle())
+                Table(rows, selection: $ui.selectedModelId, sortOrder: $ui.modelSortOrder) {
+                    TableColumn("模型", value: \.modelId) { row in
+                        HStack(spacing: 6) {
+                            ProviderIconView(provider: row.provider, size: 13, colored: true)
+                            Text(row.modelId)
+                                .font(.caption.monospaced().weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
-                    PulseHairline(horizontalInset: 8)
+                    .width(min: 180, ideal: 260)
+
+                    TableColumn("平台", value: \.providerName) { row in
+                        Text(row.providerName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 76, ideal: 96)
+
+                    TableColumn("占比", value: \.share) { row in
+                        Text(String(format: "%.1f%%", row.share * 100))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 56, ideal: 68)
+                    .alignment(.trailing)
+
+                    TableColumn("总 Token", value: \.totalTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.totalTokens, unitStyle: unit))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .width(min: 80, ideal: 100)
+                    .alignment(.trailing)
+
+                    TableColumn("命中率", value: \.cacheHitRate) { row in
+                        Text(String(format: "%.1f%%", row.cacheHitRate * 100))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 60, ideal: 72)
+                    .alignment(.trailing)
+
+                    TableColumn("API 估算", value: \.estimatedUSD) { row in
+                        if row.isPriced {
+                            Text(PulseDateHelpers.formatCurrency(row.estimatedUSD, currency: cur, rateFromUSD: rate))
+                                .font(.caption.monospacedDigit())
+                        } else {
+                            Text("未定价")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(PulseTheme.warmAmber)
+                        }
+                    }
+                    .width(min: 74, ideal: 90)
+                    .alignment(.trailing)
+
+                    TableColumn("调用", value: \.eventCount) { row in
+                        Text("\(row.eventCount)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 52, ideal: 64)
+                    .alignment(.trailing)
                 }
+                .onChange(of: ui.selectedModelId) { _, newValue in
+                    if newValue != nil { ui.showInspector = true }
+                }
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if let id = ids.first, let row = rows.first(where: { $0.id == id }) {
+                        Button("查看拆分与单价") {
+                            ui.selectedModelId = row.id
+                            ui.showInspector = true
+                        }
+                        Button("配置自定义单价…") {
+                            appState.settingsDestination = .pricing
+                            appState.pricingDraft = row.modelId
+                            openSettings()
+                        }
+                        Button("查看相关会话") {
+                            ui.openSessions()
+                            ui.sessionModel = row.modelId
+                        }
+                        Divider()
+                        Button("拷贝模型名") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(row.modelId, forType: .string)
+                            ui.statusBanner = "已拷贝模型名"
+                        }
+                    }
+                } primaryAction: { ids in
+                    if let id = ids.first {
+                        ui.selectedModelId = id
+                        ui.showInspector = true
+                    }
+                }
+                .frame(height: min(420, max(180, CGFloat(rows.count) * 28 + 36)))
             }
         }
     }
 
-    private func sortHeader(_ title: String, col: DailySortColumn, width: CGFloat, alignment: Alignment) -> some View {
-        let active = ui.dailySortColumn == col
-        return Button {
-            if active {
-                ui.dailySortAscending.toggle()
-            } else {
-                ui.dailySortColumn = col
-                ui.dailySortAscending = false
-            }
-        } label: {
-            HStack(spacing: 2) {
-                if alignment == .trailing { Spacer(minLength: 0) }
-                Text(title)
-                if active {
-                    Image(systemName: ui.dailySortAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                }
-                if alignment == .leading { Spacer(minLength: 0) }
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(active ? Color.primary : Color.secondary)
-            .frame(width: width, alignment: alignment)
+    private var projectRows: [ProjectTableRow] {
+        let base = appState.activeReport.projects.map { p in
+            let denom = p.freshInputTokens + p.cachedInputTokens + p.cacheWriteTokens
+            let hit = denom > 0 ? Double(p.cachedInputTokens) / Double(denom) : 0
+            return ProjectTableRow(
+                id: p.id,
+                project: p,
+                displayName: p.displayName,
+                primaryPath: p.paths.first ?? "",
+                isGroup: appState.projectGroups.contains { "group:\($0.id)" == p.id },
+                totalTokens: p.totalTokens,
+                estimatedUSD: p.estimatedAPIEquivalentUSD,
+                isPriced: p.unpricedEvents < p.eventCount,
+                cacheHitRate: hit,
+                activeDays: p.activeDays,
+                sessionCount: p.sessionCount
+            )
         }
-        .buttonStyle(.plain)
-    }
-
-    private var sortedDailyBuckets: [TimeBucketSummary] {
-        let nonEmpty = appState.activeReport.buckets.filter { $0.totalTokens > 0 }
-        return nonEmpty.sorted { a, b in
-            let asc = ui.dailySortAscending
-            switch ui.dailySortColumn {
-            case .date: return asc ? a.startDate < b.startDate : a.startDate > b.startDate
-            case .total: return asc ? a.totalTokens < b.totalTokens : a.totalTokens > b.totalTokens
-            case .input: return asc ? a.freshInputTokens < b.freshInputTokens : a.freshInputTokens > b.freshInputTokens
-            case .output: return asc ? a.outputTokens < b.outputTokens : a.outputTokens > b.outputTokens
-            case .cache: return asc ? a.cachedInputTokens < b.cachedInputTokens : a.cachedInputTokens > b.cachedInputTokens
-            case .reasoning: return asc ? a.reasoningTokens < b.reasoningTokens : a.reasoningTokens > b.reasoningTokens
-            case .events: return asc ? a.eventCount < b.eventCount : a.eventCount > b.eventCount
-            }
-        }
+        let sorted = base.sorted(using: ui.projectSortOrder)
+        return ui.projectLimit == 0 ? sorted : Array(sorted.prefix(ui.projectLimit))
     }
 
     private var projectsBreakdownSection: some View {
-        let ranked = appState.activeReport.projects.sorted { a, b in
-            switch ui.projectSort {
-            case "API 估价": return a.estimatedAPIEquivalentUSD > b.estimatedAPIEquivalentUSD
-            case "会话数": return a.sessionCount > b.sessionCount
-            case "活跃天数": return a.activeDays > b.activeDays
-            case "名称": return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
-            default: return a.totalTokens > b.totalTokens
-            }
-        }
-        let projects = ui.projectLimit == 0 ? ranked : Array(ranked.prefix(ui.projectLimit))
+        let rows = projectRows
+        let totalCount = appState.activeReport.projects.count
         let unit = appState.preferences.tokenUnitStyle
         let cur = appState.preferences.currency
         let rate = appState.exchangeRates[cur]
@@ -1465,111 +1647,93 @@ struct DashboardView: View {
                 Spacer()
 
                 Picker("显示", selection: $ui.projectLimit) {
-                    Text("全部 \(ranked.count) 项").tag(0)
+                    Text("全部 \(totalCount) 项").tag(0)
                     ForEach([3, 5, 10, 20], id: \.self) { n in Text("前 \(n) 名").tag(n) }
-                }.labelsHidden().frame(width: 105).onChange(of: ui.projectLimit) { ui.projectPage = 0 }
-                Picker("排序", selection: $ui.projectSort) {
-                    ForEach(["Token", "API 估价", "会话数", "活跃天数", "名称"], id: \.self) { Text($0) }
-                }.frame(width: 152).onChange(of: ui.projectSort) { ui.projectPage = 0 }
-                Button {
+                }
+                .labelsHidden()
+                .frame(width: 110)
+
+                Button("新建项目组", systemImage: "folder.badge.plus") {
                     ui.editingGroup = nil
                     ui.groupEditorState = GroupEditorState(existing: nil)
                     ui.showGroupEditor = true
-                } label: {
-                    Label("新建项目组", systemImage: "folder.badge.plus")
                 }
                 .controlSize(.small)
             }
 
-            if appState.activeReport.projects.isEmpty {
-                Text("当前筛选范围暂无项目记录。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 80)
+            if rows.isEmpty {
+                ContentUnavailableView("当前筛选范围暂无项目记录", systemImage: "folder")
+                    .frame(maxWidth: .infinity, minHeight: 140)
             } else {
-                HStack(spacing: 8) {
-                    Text("项目").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("总计").frame(width: 82, alignment: .trailing)
-                    Text("API").frame(width: 82, alignment: .trailing).help("按模型单价估算的 API 费用")
-                    Text(ui.projectSort == "活跃天数" ? "活跃天数" : "缓存命中").frame(width: 72, alignment: .trailing)
-                    Text("会话").frame(width: 56, alignment: .trailing)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                PulseHairline(horizontalInset: 8)
-
-                detailPager(projects.count, page: $ui.projectPage)
-                ForEach(detailSlice(projects, page: ui.projectPage)) { p in
-                    let hoverKey = "proj:\(p.id)"
-                    let isHovered = ui.hoveredRowID == hoverKey
-                    let matchingGroup = appState.projectGroups.first { "group:\($0.id)" == p.id }
-
-                    HStack(spacing: 4) {
-                        Button {
-                            ui.inspectingProject = p
-                        } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(p.displayName)
-                                            .font(.caption.weight(.medium))
-                                            .lineLimit(1)
-                                        if matchingGroup != nil {
-                                            Text("项目组")
-                                                .font(.system(size: 9, weight: .semibold))
-                                                .foregroundStyle(Color.accentColor)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                        }
-                                    }
-                                    if let first = p.paths.first {
-                                        Text(first)
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.tertiary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
+                Table(rows, selection: $ui.selectedProjectId, sortOrder: $ui.projectSortOrder) {
+                    TableColumn("项目", value: \.displayName) { row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 5) {
+                                Text(row.displayName)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                if row.isGroup {
+                                    Text("项目组")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(PulseDateHelpers.formatCompactTokens(p.totalTokens, unitStyle: unit))
-                                    .font(.caption.weight(.semibold))
-                                    .monospacedDigit()
-                                    .frame(width: 82, alignment: .trailing)
-                                Text(p.costLabel(currency: cur, rate: rate))
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 82, alignment: .trailing)
-                                let denom = p.freshInputTokens + p.cachedInputTokens + p.cacheWriteTokens
-                                let hitRate = denom > 0 ? Double(p.cachedInputTokens) / Double(denom) : 0
-                                Text(ui.projectSort == "活跃天数" ? "\(p.activeDays) 天" : (denom > 0 ? String(format: "%.0f%%", hitRate * 100) : "—"))
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 72, alignment: .trailing)
                             }
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
+                            if !row.primaryPath.isEmpty {
+                                Text(row.primaryPath)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        Button("\(p.sessionCount) ↗") {
-                            ui.openSessions()
-                            appState.selectedProject = p.choice
-                            Task { await appState.reloadReports(refreshData: false) }
-                        }
-                        .font(.caption.monospacedDigit()).buttonStyle(.link)
-                        .frame(width: 60, alignment: .trailing)
-                        .help("查看该项目在当前时段的会话")
                     }
-                    .padding(.horizontal, 8)
-                    .background(isHovered ? PulseTheme.hoverFill(for: colorScheme) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                    .onHover { hovering in
-                        if hovering { ui.hoveredRowID = hoverKey }
-                        else if ui.hoveredRowID == hoverKey { ui.hoveredRowID = nil }
+                    .width(min: 200, ideal: 280)
+
+                    TableColumn("总计", value: \.totalTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.totalTokens, unitStyle: unit))
+                            .font(.caption.weight(.semibold).monospacedDigit())
                     }
-                    .contextMenu {
+                    .width(min: 76, ideal: 92)
+                    .alignment(.trailing)
+
+                    TableColumn("API", value: \.estimatedUSD) { row in
+                        Text(row.project.costLabel(currency: cur, rate: rate))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 74, ideal: 90)
+                    .alignment(.trailing)
+
+                    TableColumn("缓存命中", value: \.cacheHitRate) { row in
+                        Text(row.cacheHitRate > 0 ? String(format: "%.0f%%", row.cacheHitRate * 100) : "—")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 66, ideal: 76)
+                    .alignment(.trailing)
+
+                    TableColumn("活跃天数", value: \.activeDays) { row in
+                        Text("\(row.activeDays) 天")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 64, ideal: 74)
+                    .alignment(.trailing)
+
+                    TableColumn("会话", value: \.sessionCount) { row in
+                        Text("\(row.sessionCount)")
+                            .font(.caption.monospacedDigit())
+                    }
+                    .width(min: 48, ideal: 60)
+                    .alignment(.trailing)
+                }
+                .onChange(of: ui.selectedProjectId) { _, newValue in
+                    if newValue != nil { ui.showInspector = true }
+                }
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if let id = ids.first, let row = rows.first(where: { $0.id == id }) {
+                        let p = row.project
+                        let matchingGroup = appState.projectGroups.first { "group:\($0.id)" == p.id }
                         Button("筛选项目会话") {
                             ui.openSessions()
                             appState.selectedProject = p.choice
@@ -1598,57 +1762,69 @@ struct DashboardView: View {
                             }
                         }
                     }
-                    PulseHairline(horizontalInset: 8)
+                } primaryAction: { ids in
+                    if let id = ids.first, let row = rows.first(where: { $0.id == id }) {
+                        ui.inspectingProject = row.project
+                    }
                 }
+                .frame(height: min(420, max(180, CGFloat(rows.count) * 32 + 36)))
             }
         }
     }
 
-    // MARK: - 实时配额
+    // MARK: - Page 2: 实时配额
 
     private var quotasPage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 12) {
-                    Text("上游服务状态").font(.headline)
-                    if appState.serviceStatuses.isEmpty {
-                        Text("尚未检测").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(appState.serviceStatuses) { st in
-                            Button {
-                                if let url = URL(string: st.statusPageURL) {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle().fill(serviceColor(st.status)).frame(width: 8, height: 8)
-                                    Text(st.displayName).font(.caption)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Text("上游服务状态").font(.headline)
+                        if appState.serviceStatuses.isEmpty {
+                            Text("尚未检测").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            GlassEffectContainer(spacing: 6) {
+                                HStack(spacing: 6) {
+                                    ForEach(appState.serviceStatuses) { st in
+                                        Button {
+                                            if let url = URL(string: st.statusPageURL) {
+                                                NSWorkspace.shared.open(url)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Circle().fill(serviceColor(st.status)).frame(width: 8, height: 8)
+                                                Text(st.displayName).font(.caption)
+                                            }
+                                        }
+                                        .buttonStyle(.glass)
+                                        .controlSize(.small)
+                                        .help(st.incidentTitle ?? st.statusPageURL)
+                                    }
                                 }
                             }
-                            .buttonStyle(.bordered).controlSize(.small)
-                            .help(st.incidentTitle ?? st.statusPageURL)
                         }
+                        Spacer()
+                        Button("检测状态") {
+                            Task { await appState.refreshServiceStatuses(force: true) }
+                        }
+                        .controlSize(.small)
                     }
-                    Spacer()
-                    Button("检测状态") {
-                        Task { await appState.refreshServiceStatuses(force: true) }
-                    }
-                    .controlSize(.small)
+                    Text("各组额度独立计算。悬停在进度条上可查看均匀消耗的参考值。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("各组额度独立计算。悬停在进度条上可查看均匀消耗的参考值。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .padding(6)
             }
-            .bentoCard()
 
             if appState.trackedUsageProviders.isEmpty {
-                ContentUnavailableView(
-                    "还没有追踪工具",
-                    systemImage: "gauge.with.dots.needle.50percent",
-                    description: Text("在设置的菜单栏页面选择要追踪的工具。")
-                )
-                .frame(maxWidth: .infinity, minHeight: 180)
-                .bentoCard()
+                GroupBox {
+                    ContentUnavailableView(
+                        "还没有追踪工具",
+                        systemImage: "gauge.with.dots.needle.50percent",
+                        description: Text("在设置的菜单栏页面选择要追踪的工具。")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 180)
+                }
             }
 
             ForEach(appState.trackedQuotaProviders) { pid in
@@ -1659,7 +1835,6 @@ struct DashboardView: View {
                 }
             }
 
-            // Pay-as-you-go tools have usage, not subscription windows.
             if appState.preferences.trackedProviders.contains(.deepseek) {
                 meteredUsageCard(.deepseek)
             }
@@ -1667,35 +1842,46 @@ struct DashboardView: View {
     }
 
     private var codexAccountsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                ProviderIconView(provider: .codex, size: 19, colored: true)
-                Text("Codex").font(.headline)
-                Text("\(appState.codexDirectory.accounts.count) 个账号")
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                CodexAccountPicker(appState: appState)
-                refreshQuotaButton(.codex)
-            }
-            ForEach(appState.codexDirectory.accounts) { account in
-                if let state = appState.codexStates[account.id] {
-                    Divider()
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 14) {
-                            codexAccountIdentity(account, state: state).frame(width: 186, alignment: .leading)
-                            codexAccountQuota(account, state: state)
-                        }
-                        .frame(minWidth: 714)
-                        VStack(alignment: .leading, spacing: 8) {
-                            codexAccountIdentity(account, state: state)
-                            codexAccountQuota(account, state: state)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    ProviderIconView(provider: .codex, size: 19, colored: true)
+                    Text("Codex").font(.headline)
+                    Text("\(appState.codexDirectory.accounts.count) 个账号")
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    CodexAccountPicker(appState: appState)
+                    refreshQuotaButton(.codex)
+                }
+                ForEach(appState.codexDirectory.accounts) { account in
+                    if let state = appState.codexStates[account.id] {
+                        Divider()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 14) {
+                                codexAccountIdentity(account, state: state).frame(width: 186, alignment: .leading)
+                                codexAccountQuota(account, state: state)
+                            }
+                            .frame(minWidth: 714)
+                            VStack(alignment: .leading, spacing: 8) {
+                                codexAccountIdentity(account, state: state)
+                                codexAccountQuota(account, state: state)
+                            }
                         }
                     }
                 }
             }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bentoCard()
+        .contextMenu {
+            Button("刷新 Codex 额度") { Task { await appState.refreshProvider(.codex) } }
+            Button("查看 Codex 用量") {
+                appState.clearDrilldown()
+                appState.selectedProviderFilter = .codex
+                ui.activePage = .overview
+                Task { await appState.reloadReports(refreshData: false) }
+            }
+        }
     }
 
     private func codexAccountIdentity(_ account: CodexAccount, state: ProviderQuotaState) -> some View {
@@ -1762,72 +1948,87 @@ struct DashboardView: View {
         let pid = state.provider
         let windows = state.displayWindows
         let pending = state.requiresConfirmation(at: Date()) && !windows.isEmpty
-        return VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 8) {
-                ProviderIconView(provider: pid, size: 19, colored: true)
-                Text(pid.displayName).font(.headline)
-                if let plan = state.windows.compactMap(\.planName).first {
-                    Text(plan).font(.caption2.weight(.medium))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
-                }
-                Text(state.health.sourceLabel).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle).help(state.health.sourceLabel)
-                Spacer(minLength: 6)
-                Label(pending ? "待确认" : (windows.isEmpty && state.health.status == .normal ? "本地用量" : state.health.status.localizedLabel),
-                      systemImage: pending ? "clock" : state.health.status.symbolName)
-                    .font(.caption)
-                    .foregroundStyle(state.health.status == .normal && !pending ? Color.secondary : PulseTheme.warmAmber)
-                if let date = state.windows.map(\.capturedAt).max() ?? state.health.lastSuccessAt {
-                    Text(date, style: .relative).font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary).help(date.formatted())
-                }
-                refreshQuotaButton(pid)
-            }
-            if pending || state.hasRefreshIssue {
-                Text(state.health.errorMessage ?? (windows.isEmpty ? "等待连接" : "历史快照 · 等待刷新确认"))
-                    .font(.caption).foregroundStyle(PulseTheme.warmAmber).textSelection(.enabled)
-            }
-            if windows.isEmpty {
-                HStack(spacing: 12) {
-                    if appState.hasValidData(for: pid) {
-                        localUsageStats(pid)
-                        usageLink(pid)
-                    } else {
-                        Text("暂无配额或用量记录").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(spacing: 8) {
+                    ProviderIconView(provider: pid, size: 19, colored: true)
+                    Text(pid.displayName).font(.headline)
+                    if let plan = state.windows.compactMap(\.planName).first {
+                        Text(plan).font(.caption2.weight(.medium))
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(PulseTheme.insetSurface, in: Capsule())
                     }
-                    Button("设置数据源") { appState.settingsDestination = .sources; openSettings() }
-                        .controlSize(.small)
-                }
-            } else if pid == .customCredits {
-                GatewayRows(windows: windows, compact: false)
-            } else {
-                ForEach(Array(windows.quotaRows.enumerated()), id: \.offset) { _, row in
-                    if row.count == 2 {
-                        EqualCardPair {
-                            quotaWindowTile(row[0])
-                            quotaWindowTile(row[1])
-                        }
-                    } else if let only = row.first {
-                        quotaWindowTile(only)
+                    Text(state.health.sourceLabel).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(state.health.sourceLabel)
+                    Spacer(minLength: 6)
+                    Label(pending ? "待确认" : (windows.isEmpty && state.health.status == .normal ? "本地用量" : state.health.status.localizedLabel),
+                          systemImage: pending ? "clock" : state.health.status.symbolName)
+                        .font(.caption)
+                        .foregroundStyle(state.health.status == .normal && !pending ? Color.secondary : PulseTheme.warmAmber)
+                    if let date = state.windows.map(\.capturedAt).max() ?? state.health.lastSuccessAt {
+                        Text(date, style: .relative).font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary).help(date.formatted())
                     }
+                    refreshQuotaButton(pid)
                 }
-                if pid == .codex || state.resetCardWindow != nil {
+                if pending || state.hasRefreshIssue {
+                    Text(state.health.errorMessage ?? (windows.isEmpty ? "等待连接" : "历史快照 · 等待刷新确认"))
+                        .font(.caption).foregroundStyle(PulseTheme.warmAmber).textSelection(.enabled)
+                }
+                if windows.isEmpty {
                     HStack(spacing: 12) {
-                        ResetCardsRow(state: state, online: appState.preferences.codexOnlineOptIn,
-                                      expanded: ui.showResetDetails, toggle: { ui.showResetDetails.toggle() })
-                        if pid == .codex && state.resetCardWindow == nil {
-                            Button("查询设置") { appState.settingsDestination = .sources; openSettings() }
-                                .font(.caption).buttonStyle(.link)
-                                .help(state.health.diagnosticsDetail ?? "在数据源中管理 Codex 只读查询")
+                        if appState.hasValidData(for: pid) {
+                            localUsageStats(pid)
+                            usageLink(pid)
+                        } else {
+                            Text("暂无配额或用量记录").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
                         }
-                    }.padding(.horizontal, 6)
+                        Button("设置数据源") { appState.settingsDestination = .sources; openSettings() }
+                            .controlSize(.small)
+                    }
+                } else if pid == .customCredits {
+                    GatewayRows(windows: windows, compact: false)
+                } else {
+                    ForEach(Array(windows.quotaRows.enumerated()), id: \.offset) { _, row in
+                        if row.count == 2 {
+                            EqualCardPair {
+                                quotaWindowTile(row[0])
+                                quotaWindowTile(row[1])
+                            }
+                        } else if let only = row.first {
+                            quotaWindowTile(only)
+                        }
+                    }
+                    if pid == .codex || state.resetCardWindow != nil {
+                        HStack(spacing: 12) {
+                            ResetCardsRow(state: state, online: appState.preferences.codexOnlineOptIn,
+                                          expanded: ui.showResetDetails, toggle: { ui.showResetDetails.toggle() })
+                            if pid == .codex && state.resetCardWindow == nil {
+                                Button("查询设置") { appState.settingsDestination = .sources; openSettings() }
+                                    .font(.caption).buttonStyle(.link)
+                                    .help(state.health.diagnosticsDetail ?? "在数据源中管理 Codex 只读查询")
+                            }
+                        }.padding(.horizontal, 6)
+                    }
                 }
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contextMenu {
+            Button("刷新 \(pid.displayName)") { Task { await appState.refreshProvider(pid) } }
+            Button("查看用量统计") {
+                appState.clearDrilldown()
+                appState.selectedProviderFilter = pid
+                ui.activePage = .overview
+                Task { await appState.reloadReports(refreshData: false) }
+            }
+            Button("设置数据源…") {
+                appState.settingsDestination = .sources
+                openSettings()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bentoCard()
     }
 
     private func refreshQuotaButton(_ pid: ProviderID) -> some View {
@@ -1846,9 +2047,9 @@ struct DashboardView: View {
         let price = today?.estimateText(currency: currency, rate: appState.exchangeRates[currency]) ?? "—"
         return HStack(spacing: 10) {
             borderlessStat(value: today.map { PulseDateHelpers.formatCompactTokens($0.totalTokens, unitStyle: unit) } ?? "—", label: "今日 Token")
-            Divider().opacity(0.4).frame(height: 30)
+            Divider().frame(height: 30)
             borderlessStat(value: price, label: "今日 API")
-            Divider().opacity(0.4).frame(height: 30)
+            Divider().frame(height: 30)
             borderlessStat(value: recent.map { PulseDateHelpers.formatCompactTokens($0.tokens, unitStyle: unit) } ?? "—", label: recent.map { "近 30 天 · \($0.sessions) 个会话" } ?? "近 30 天无记录")
         }
     }
@@ -1863,18 +2064,30 @@ struct DashboardView: View {
     }
 
     private func meteredUsageCard(_ pid: ProviderID) -> some View {
-        HStack(spacing: 18) {
-            HStack(spacing: 8) {
-                ProviderIconView(provider: pid, size: 19, colored: true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(pid.displayName).font(.headline)
-                    Text("按量计费 · 本地用量").font(.caption).foregroundStyle(.secondary)
-                }
-            }.help(appState.quotaStates[pid]?.health.sourceLabel ?? pid.displayName)
-            localUsageStats(pid)
-            usageLink(pid)
-            refreshQuotaButton(pid)
-        }.bentoCard()
+        GroupBox {
+            HStack(spacing: 18) {
+                HStack(spacing: 8) {
+                    ProviderIconView(provider: pid, size: 19, colored: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(pid.displayName).font(.headline)
+                        Text("按量计费 · 本地用量").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.help(appState.quotaStates[pid]?.health.sourceLabel ?? pid.displayName)
+                localUsageStats(pid)
+                usageLink(pid)
+                refreshQuotaButton(pid)
+            }
+            .padding(6)
+        }
+        .contextMenu {
+            Button("刷新 \(pid.displayName)") { Task { await appState.refreshProvider(pid) } }
+            Button("查看用量") {
+                appState.clearDrilldown()
+                appState.selectedProviderFilter = pid
+                ui.activePage = .overview
+                Task { await appState.reloadReports(refreshData: false) }
+            }
+        }
     }
 
     private func quotaWindowTile(_ w: QuotaWindowSnapshot) -> some View {
@@ -1893,9 +2106,10 @@ struct DashboardView: View {
                 if let rem = w.remainingPercent {
                     let badge = PulseTheme.quotaStatusBadge(remainingPercent: rem, isAtRisk: appState.forecast(w, now: now) != nil)
                     Text(badge.text)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(badge.color)
-                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                         .background(badge.color.opacity(0.14), in: Capsule())
                 }
                 Spacer(minLength: 2)
@@ -1903,14 +2117,16 @@ struct DashboardView: View {
                     let value = remainingMode ? rem : 100 - rem
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(quotaPercentage(value))
-                            .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.title2.weight(.bold).monospacedDigit())
+                            .fontDesign(.rounded)
                             .foregroundStyle(UsagePalette.valueTint(usedPercent: 100 - rem))
                         Text(remainingMode ? "剩余" : "已用")
                             .font(.caption2).foregroundStyle(.secondary)
                     }.fixedSize()
                 } else if let credit = w.creditsRemaining {
                     Text(String(format: "%.2f", credit))
-                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                        .font(.title2.weight(.bold).monospacedDigit())
+                        .fontDesign(.rounded)
                 }
             }
             if let used = w.usedPercent {
@@ -1940,8 +2156,10 @@ struct DashboardView: View {
                     Text(PulseTheme.localizedQuotaSource(w.sourceKind))
                 }
             }
-            .lineLimit(1).minimumScaleFactor(0.85)
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
             if let used = w.usedPercent, used > 0, used < 100, w.resetsAt != nil {
                 if let pace = appState.pace(w, now: now) {
                     Text("近 \(Int(pace.span / 60)) 分钟 · \(pace.samples) 个样本 · \(pace.pointsPerHour.formatted(.number.precision(.fractionLength(1)))) 百分点/小时")
@@ -1953,200 +2171,194 @@ struct DashboardView: View {
                 }
             }
         }
-        .padding(.vertical, 11).padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .padding(.horizontal, 13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
         .help(PulseTheme.localizedQuotaSource(w.sourceKind))
     }
 
-    // MARK: - Page 3: 会话与项目 (TRUE Independent Split-Pane Master-Detail)
+    // MARK: - Page 3: 会话与项目 (Native Table + Native .inspector)
 
-    private var sessionsSplitViewport: some View {
-        let unit = appState.preferences.tokenUnitStyle
-        let cur = appState.preferences.currency
-        let rate = appState.exchangeRates[cur]
+    private var sessionFilterHeader: some View {
         let filtered = filteredSessions
         let selectedCompany = appState.selectedCompany ?? ui.sessionCompanyFilter
         var companies = appState.unfilteredRangeReport.companyShares().map(\.company)
         if let selectedCompany, !companies.contains(selectedCompany) { companies.insert(selectedCompany, at: 0) }
-        let activeSession = filtered.first(where: { $0.id == ui.selectedSessionId }) ?? filtered.first
 
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    TextField("搜索会话、项目、路径或模型…", text: $ui.sessionSearchQuery)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 320)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                TextField("搜索会话、项目、路径或模型…", text: $ui.sessionSearchQuery)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 320)
 
-                    Spacer()
+                Spacer()
 
-                    Picker("排序", selection: $ui.sessionSortMode) {
-                        ForEach(SessionSortMode.allCases) { m in
-                            Text(m.rawValue).tag(m)
-                        }
+                Picker("排序", selection: $ui.sessionSortMode) {
+                    ForEach(SessionSortMode.allCases) { m in
+                        Text(m.rawValue).tag(m)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 240)
+            }
 
-                SessionFilters(appState: appState, ui: ui, count: filtered.count)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        providerFilterChip(title: "全部工具", active: appState.selectedProviderFilter == nil, provider: nil) {
-                            appState.selectedProviderFilter = nil
+            SessionFilters(appState: appState, ui: ui, count: filtered.count)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    providerFilterChip(title: "全部工具", active: appState.selectedProviderFilter == nil, provider: nil) {
+                        appState.selectedProviderFilter = nil
+                        Task { await appState.reloadReports(refreshData: false) }
+                    }
+                    ForEach(appState.providersWithData) { pid in
+                        providerFilterChip(title: pid.displayName, active: appState.selectedProviderFilter == pid, provider: pid) {
+                            appState.selectedProviderFilter = (appState.selectedProviderFilter == pid) ? nil : pid
                             Task { await appState.reloadReports(refreshData: false) }
                         }
-                        ForEach(appState.providersWithData) { pid in
-                            providerFilterChip(title: pid.displayName, active: appState.selectedProviderFilter == pid, provider: pid) {
-                                appState.selectedProviderFilter = (appState.selectedProviderFilter == pid) ? nil : pid
+                    }
+
+                    if !companies.isEmpty {
+                        Divider().frame(height: 16).padding(.horizontal, 4)
+                        filterChip(title: "全部公司", active: selectedCompany == nil, company: nil) {
+                            ui.sessionCompanyFilter = nil
+                            if appState.selectedCompany != nil {
+                                appState.selectedCompany = nil
                                 Task { await appState.reloadReports(refreshData: false) }
                             }
                         }
-
-                        if !companies.isEmpty {
-                            Divider().frame(height: 16).padding(.horizontal, 4)
-                            filterChip(title: "全部公司", active: selectedCompany == nil, company: nil) {
-                                ui.sessionCompanyFilter = nil
+                        ForEach(companies) { c in
+                            filterChip(title: c.displayName, active: selectedCompany == c, company: c) {
+                                ui.sessionCompanyFilter = selectedCompany == c ? nil : c
                                 if appState.selectedCompany != nil {
                                     appState.selectedCompany = nil
                                     Task { await appState.reloadReports(refreshData: false) }
-                                }
-                            }
-                            ForEach(companies) { c in
-                                filterChip(title: c.displayName, active: selectedCompany == c, company: c) {
-                                    ui.sessionCompanyFilter = selectedCompany == c ? nil : c
-                                    if appState.selectedCompany != nil {
-                                        appState.selectedCompany = nil
-                                        Task { await appState.reloadReports(refreshData: false) }
-                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            .bentoCard(padding: 12)
+        }
+    }
 
-            if filtered.isEmpty {
+    private var sessionTableRows: [SessionTableRow] {
+        filteredSessions.map { s in
+            SessionTableRow(
+                id: s.id,
+                session: s,
+                projectName: s.projectDisplayName,
+                provider: s.provider,
+                providerName: s.provider.displayName,
+                primaryModel: s.primaryModel,
+                totalTokens: s.totalTokens,
+                estimatedUSD: s.estimatedAPIEquivalentUSD,
+                lastActive: s.lastActive
+            )
+        }
+        .sorted(using: ui.sessionSortOrder)
+    }
+
+    private var sessionsTableViewport: some View {
+        let unit = appState.preferences.tokenUnitStyle
+        let cur = appState.preferences.currency
+        let rate = appState.exchangeRates[cur]
+        let rows = sessionTableRows
+
+        return Group {
+            if rows.isEmpty {
                 ContentUnavailableView(
                     "暂无匹配的会话",
                     systemImage: "magnifyingglass",
                     description: Text("请尝试调整搜索词、时间范围或工具/公司筛选条件。")
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .bentoCard()
             } else {
-                HStack(alignment: .top, spacing: 14) {
-                    // Left: Independently scrollable session list
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text("会话列表（\(filtered.count)）")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text("单击在右侧检视")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 12)
-                        .padding(.bottom, 8)
-                        PulseHairline()
-
-                        ScrollView(.vertical) {
-                            LazyVStack(spacing: 0) {
-                                ForEach(filtered) { s in
-                                    let selected = activeSession?.id == s.id
-                                    let hoverKey = "sess:\(s.id)"
-                                    let isHovered = ui.hoveredRowID == hoverKey
-                                    Button {
-                                        ui.selectedSessionId = s.id
-                                    } label: {
-                                        HStack(spacing: 9) {
-                                            ProviderIconView(provider: s.provider, size: 15, colored: true)
-                                            VStack(alignment: .leading, spacing: 2.5) {
-                                                HStack(spacing: 5) {
-                                                    Text(s.projectDisplayName)
-                                                        .font(.caption.weight(selected ? .semibold : .medium))
-                                                        .lineLimit(1)
-                                                    Spacer(minLength: 4)
-                                                    Text(PulseDateHelpers.formatCompactTokens(s.totalTokens, unitStyle: unit))
-                                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                                }
-                                                HStack(spacing: 5) {
-                                                    Text(s.primaryModel)
-                                                        .font(.system(size: 10).monospaced())
-                                                        .foregroundStyle(.secondary)
-                                                        .lineLimit(1)
-                                                        .truncationMode(.middle)
-                                                    Spacer(minLength: 4)
-                                                    Text(s.costLabel(currency: cur, rate: rate))
-                                                        .font(.system(size: 10).monospacedDigit())
-                                                        .foregroundStyle(.secondary)
-                                                    Text("·")
-                                                        .foregroundStyle(.quaternary)
-                                                    Text(PulseDateHelpers.formatLocalClock(s.lastActive))
-                                                        .font(.system(size: 10).monospacedDigit())
-                                                        .foregroundStyle(.tertiary)
-                                                }
-                                            }
-                                        }
-                                        .padding(.vertical, 8.5)
-                                        .padding(.horizontal, 10)
-                                        .background(
-                                            selected ? Color.accentColor.opacity(0.14) : (isHovered ? PulseTheme.hoverFill(for: colorScheme) : Color.clear),
-                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        )
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .onHover { hovering in
-                                        if hovering { ui.hoveredRowID = hoverKey }
-                                        else if ui.hoveredRowID == hoverKey { ui.hoveredRowID = nil }
-                                    }
-                                    .contextMenu {
-                                        Button("在独立弹窗打开") { ui.inspectingSession = s }
-                                        if let path = s.projectPath, !path.isEmpty {
-                                            Button("在访达中显示") {
-                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                            }
-                                            Button("拷贝项目路径") {
-                                                NSPasteboard.general.clearContents()
-                                                NSPasteboard.general.setString(path, forType: .string)
-                                                ui.statusBanner = "已拷贝项目路径"
-                                            }
-                                        }
-                                        Button("拷贝会话 ID") {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString(s.sessionId, forType: .string)
-                                            ui.statusBanner = "已拷贝会话 ID"
-                                        }
-                                    }
-                                    PulseHairline(horizontalInset: 12)
-                                }
+                Table(rows, selection: $ui.selectedSessionId, sortOrder: $ui.sessionSortOrder) {
+                    TableColumn("项目 / 工具", value: \.projectName) { row in
+                        HStack(spacing: 7) {
+                            ProviderIconView(provider: row.provider, size: 14, colored: true)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(row.projectName)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                Text(row.providerName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
-                            .padding(.vertical, 4)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .bentoCard(padding: 0)
+                    .width(min: 180, ideal: 240)
 
-                    // Right: Independently scrollable Inspector Panel (stays anchored!)
-                    if let sess = activeSession {
-                        ScrollView(.vertical) {
-                            SessionInspectorPanel(
-                                session: sess,
-                                currency: cur,
-                                exchangeRate: rate,
-                                unitStyle: unit
-                            ) { msg in
-                                ui.statusBanner = msg
+                    TableColumn("主模型", value: \.primaryModel) { row in
+                        Text(row.primaryModel)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .width(min: 140, ideal: 200)
+
+                    TableColumn("总 Token", value: \.totalTokens) { row in
+                        Text(PulseDateHelpers.formatCompactTokens(row.totalTokens, unitStyle: unit))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .width(min: 80, ideal: 96)
+                    .alignment(.trailing)
+
+                    TableColumn("API 估算", value: \.estimatedUSD) { row in
+                        Text(row.session.costLabel(currency: cur, rate: rate))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .width(min: 76, ideal: 90)
+                    .alignment(.trailing)
+
+                    TableColumn("最近活跃", value: \.lastActive) { row in
+                        Text(PulseDateHelpers.formatLocalClock(row.lastActive))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    .width(min: 84, ideal: 108)
+                    .alignment(.trailing)
+                }
+                .onChange(of: ui.selectedSessionId) { _, newValue in
+                    if newValue != nil { ui.showInspector = true }
+                }
+                .onChange(of: ui.sessionSortMode) { _, mode in
+                    switch mode {
+                    case .recent: ui.sessionSortOrder = [KeyPathComparator(\.lastActive, order: .reverse)]
+                    case .tokens: ui.sessionSortOrder = [KeyPathComparator(\.totalTokens, order: .reverse)]
+                    case .cost: ui.sessionSortOrder = [KeyPathComparator(\.estimatedUSD, order: .reverse)]
+                    }
+                }
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if let id = ids.first, let s = rows.first(where: { $0.id == id })?.session {
+                        Button("在检查器中查看") {
+                            ui.selectedSessionId = s.id
+                            ui.showInspector = true
+                        }
+                        Button("在独立弹窗打开") { ui.inspectingSession = s }
+                        if let path = s.projectPath, !path.isEmpty {
+                            Button("在访达中显示") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                            }
+                            Button("拷贝项目路径") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(path, forType: .string)
+                                ui.statusBanner = "已拷贝项目路径"
                             }
                         }
-                        .frame(width: 380)
-                        .frame(maxHeight: .infinity, alignment: .topLeading)
+                        Divider()
+                        Button("拷贝会话 ID") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(s.sessionId, forType: .string)
+                            ui.statusBanner = "已拷贝会话 ID"
+                        }
+                    }
+                } primaryAction: { ids in
+                    if let id = ids.first, let s = rows.first(where: { $0.id == id })?.session {
+                        ui.inspectingSession = s
                     }
                 }
             }
@@ -2170,18 +2382,23 @@ struct DashboardView: View {
 
     private var activityPage: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("按模型查看趋势").font(.headline)
-                    zoomButton
-                    Spacer()
-                    Text(formattedRangeSubtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("按模型查看趋势").font(.headline)
+                        zoomButton
+                        Spacer()
+                        Text(formattedRangeSubtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    UsageTrend(appState: appState, ui: ui, report: appState.activeReport)
                 }
-                UsageTrend(appState: appState, ui: ui, report: appState.activeReport)
-            }.bentoCard()
+                .padding(6)
+            }
             HeatmapAndCircadianView(appState: appState, ui: ui, embedsScrollView: false)
         }
     }
+
+    // MARK: - Page 5: 成本与订阅
 
     private var costsPage: some View {
         let cur = appState.preferences.currency
@@ -2196,89 +2413,98 @@ struct DashboardView: View {
                 costKPICard("API 账单", cost.actualAPIBillUSD > 0 ? PulseDateHelpers.formatCurrency(cost.actualAPIBillUSD, currency: cur, rateFromUSD: rate) : "—", "实际扣费", "doc.text", .primary)
             }
 
-            CostAnalysisContent(appState: appState, ui: ui, showHeaderSummary: false)
-                .bentoCard()
+            GroupBox {
+                CostAnalysisContent(appState: appState, ui: ui, showHeaderSummary: false)
+                    .padding(6)
+            }
 
             if !appState.activeReport.subscriptionROIs.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("当前账期 · 已定价用量与月费对比")
-                        .font(.headline)
-                    ForEach(appState.activeReport.subscriptionROIs) { roi in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                ProviderIconView(provider: roi.provider, size: 15, colored: true)
-                                Text("\(roi.provider.displayName) · \(roi.planName)").font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text(String(format: "%.1f× 月费", roi.roiMultiplier))
-                                    .font(.headline.monospacedDigit())
-                                    .foregroundStyle(roi.roiMultiplier >= 1.0 ? PulseTheme.emerald : PulseTheme.warmAmber)
-                                Text(roi.savedUSD >= 0
-                                    ? "高出 \(PulseDateHelpers.formatCurrency(roi.savedUSD, currency: cur, rateFromUSD: rate))"
-                                    : "低于月费 \(PulseDateHelpers.formatCurrency(-roi.savedUSD, currency: cur, rateFromUSD: rate))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("当前账期 · 已定价用量与月费对比")
+                            .font(.headline)
+                        ForEach(appState.activeReport.subscriptionROIs) { roi in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    ProviderIconView(provider: roi.provider, size: 15, colored: true)
+                                    Text("\(roi.provider.displayName) · \(roi.planName)").font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text(String(format: "%.1f× 月费", roi.roiMultiplier))
+                                        .font(.headline.monospacedDigit())
+                                        .foregroundStyle(roi.roiMultiplier >= 1.0 ? PulseTheme.emerald : PulseTheme.warmAmber)
+                                    Text(roi.savedUSD >= 0
+                                        ? "高出 \(PulseDateHelpers.formatCurrency(roi.savedUSD, currency: cur, rateFromUSD: rate))"
+                                        : "低于月费 \(PulseDateHelpers.formatCurrency(-roi.savedUSD, currency: cur, rateFromUSD: rate))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                ProgressView(value: roi.cycleProgress).tint(PulseTheme.cacheTeal)
+                                HStack {
+                                    Text("本期 API \(PulseDateHelpers.formatCurrency(roi.cycleAPIEquivalentUSD, currency: cur, rateFromUSD: rate)) / 月费 \(PulseDateHelpers.formatCurrency(roi.monthlyFeeUSD, currency: cur, rateFromUSD: rate))")
+                                    Spacer()
+                                    Text("距续费还有 \(roi.daysRemaining) 天")
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                             }
-                            ProgressView(value: roi.cycleProgress).tint(PulseTheme.cacheTeal)
-                            HStack {
-                                Text("本期 API \(PulseDateHelpers.formatCurrency(roi.cycleAPIEquivalentUSD, currency: cur, rateFromUSD: rate)) / 月费 \(PulseDateHelpers.formatCurrency(roi.monthlyFeeUSD, currency: cur, rateFromUSD: rate))")
-                                Spacer()
-                                Text("距续费还有 \(roi.daysRemaining) 天")
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                            Divider()
                         }
-                        .padding(.vertical, 4)
-                        PulseHairline()
                     }
+                    .padding(6)
                 }
-                .bentoCard()
             }
 
             let costProviders = appState.preferences.providerOrder.filter { pid in
                 pid != .doubao && (appState.hasValidData(for: pid) || appState.subscriptions.contains { $0.provider == pid })
             }
             if !costProviders.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("固定订阅").help("月费与 API 估算分开统计")
-                            .font(.headline)
-                        Spacer()
-                        Button("打开价格设置…", action: openSettings)
-                            .controlSize(.small)
-                    }
-                    ForEach(costProviders) { pid in
-                        SubscriptionRow(
-                            provider: pid,
-                            row: ui.subscriptionRow(for: pid, existing: appState.subscriptions.first { $0.provider == pid })
-                        ) { updated in
-                            Task {
-                                let saved = await appState.saveSubscription(updated)
-                                ui.statusBanner = saved ? "已保存 \(pid.displayName) 订阅配置" : "保存失败，请检查数据库状态"
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("固定订阅").help("月费与 API 估算分开统计")
+                                .font(.headline)
+                            Spacer()
+                            Button("打开价格设置…", action: openSettings)
+                                .controlSize(.small)
+                        }
+                        ForEach(costProviders) { pid in
+                            SubscriptionRow(
+                                provider: pid,
+                                row: ui.subscriptionRow(for: pid, existing: appState.subscriptions.first { $0.provider == pid })
+                            ) { updated in
+                                Task {
+                                    let saved = await appState.saveSubscription(updated)
+                                    ui.statusBanner = saved ? "已保存 \(pid.displayName) 订阅配置" : "保存失败，请检查数据库状态"
+                                }
                             }
                         }
                     }
+                    .padding(6)
                 }
-                .bentoCard()
             }
         }
     }
 
     private func costKPICard(_ title: String, _ value: String, _ sub: String, _ symbol: String, _ tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: symbol)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(sub)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(title, systemImage: symbol)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.title2.weight(.bold).monospacedDigit())
+                    .fontDesign(.rounded)
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(sub)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .bentoCard(padding: 15)
     }
 
     // MARK: - Page 6: 洞察与诊断
@@ -2316,44 +2542,48 @@ struct DashboardView: View {
 
         return LazyVStack(alignment: .leading, spacing: 14) {
             if !companies.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("按模型公司汇总（跨工具合并）")
-                        .font(.headline)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
-                        ForEach(companies) { g in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    CompanyIconView(company: g.company, size: 16)
-                                    Text(g.company.displayName).font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Text(String(format: "%.1f%%", g.share * 100))
-                                        .font(.caption.monospacedDigit().weight(.bold))
-                                        .foregroundStyle(PulseTheme.companyColor(g.company))
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("按模型公司汇总（跨工具合并）")
+                            .font(.headline)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
+                            ForEach(companies) { g in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        CompanyIconView(company: g.company, size: 16)
+                                        Text(g.company.displayName).font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Text(String(format: "%.1f%%", g.share * 100))
+                                            .font(.caption.monospacedDigit().weight(.bold))
+                                            .foregroundStyle(PulseTheme.companyColor(g.company))
+                                    }
+                                    Text(PulseDateHelpers.formatCompactTokens(g.totalTokens, unitStyle: unit))
+                                        .font(.title3.weight(.bold).monospacedDigit())
+                                    HStack {
+                                        Text("命中 \(String(format: "%.1f%%", g.cacheHitRate * 100))")
+                                        Spacer()
+                                        Text(PulseDateHelpers.formatCurrency(g.estimatedUSD, currency: cur, rateFromUSD: rate))
+                                    }
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                                 }
-                                Text(PulseDateHelpers.formatCompactTokens(g.totalTokens, unitStyle: unit))
-                                    .font(.title3.weight(.bold).monospacedDigit())
-                                HStack {
-                                    Text("命中 \(String(format: "%.1f%%", g.cacheHitRate * 100))")
-                                    Spacer()
-                                    Text(PulseDateHelpers.formatCurrency(g.estimatedUSD, currency: cur, rateFromUSD: rate))
-                                }
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .padding()
+                                .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
                             }
-                            .padding(12)
-                            .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
+                    .padding(6)
                 }
-                .bentoCard()
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("跨维度对比分析表")
-                    .font(.headline)
-                UsageComparisonTable(appState: appState, ui: ui)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("跨维度对比分析表")
+                        .font(.headline)
+                    UsageComparisonTable(appState: appState, ui: ui)
+                }
+                .padding(6)
             }
-            .bentoCard()
 
             InsightsDashboardView(appState: appState, ui: ui, embedsScrollView: false)
         }
@@ -2361,95 +2591,113 @@ struct DashboardView: View {
 
     private var diagnosticsContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Text("SQLite 与数据维护").font(.headline)
-                    Spacer()
-                    Button("同步 OpenRouter 定价") {
-                        Task {
-                            await appState.syncOpenRouterPricing()
-                            ui.statusBanner = "已更新 OpenRouter 参考模型定价"
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        Text("SQLite 与数据维护").font(.headline)
+                        Spacer()
+                        Button("同步 OpenRouter 定价") {
+                            Task {
+                                await appState.syncOpenRouterPricing()
+                                ui.statusBanner = "已更新 OpenRouter 参考模型定价"
+                            }
+                        }
+                        Button("同步实时汇率") {
+                            Task {
+                                await appState.syncExchangeRates()
+                                ui.statusBanner = "已更新实时汇率"
+                            }
+                        }
+                        Button("清除 Pulse 统计…", role: .destructive) {
+                            ui.showClearConfirm = true
                         }
                     }
-                    Button("同步实时汇率") {
-                        Task {
-                            await appState.syncExchangeRates()
-                            ui.statusBanner = "已更新实时汇率"
-                        }
-                    }
-                    Button("清除 Pulse 统计…", role: .destructive) {
-                        ui.showClearConfirm = true
-                    }
-                }
-                .controlSize(.small)
+                    .controlSize(.small)
 
-                HStack(spacing: 20) {
-                    Label("事件数：\(appState.dbEventCount)", systemImage: "cylinder.split.1x2")
-                    Label("文件游标：\(appState.dbCursorCount)", systemImage: "doc.text.magnifyingglass")
-                    Label("定价覆盖：\(String(format: "%.1f%%", appState.activeReport.cost.coverageRatio * 100))", systemImage: "tag")
+                    HStack(spacing: 20) {
+                        Label("事件数：\(appState.dbEventCount)", systemImage: "cylinder.split.1x2")
+                        Label("文件游标：\(appState.dbCursorCount)", systemImage: "doc.text.magnifyingglass")
+                        Label("定价覆盖：\(String(format: "%.1f%%", appState.activeReport.cost.coverageRatio * 100))", systemImage: "tag")
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .padding(6)
             }
-            .bentoCard()
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("平台数据源健康状态").font(.headline)
-                let activeProviders = appState.preferences.providerOrder.filter { pid in
-                    pid != .doubao && (appState.hasValidData(for: pid) || (appState.quotaStates[pid]?.health.status ?? .disconnected) != .disconnected)
-                }
-                let inactiveProviders = appState.preferences.providerOrder.filter { pid in
-                    pid != .doubao && !activeProviders.contains(pid)
-                }
-                LazyVStack(spacing: 0) {
-                    ForEach(activeProviders) { pid in
-                        if let state = appState.quotaStates[pid] {
-                            diagnosticRow(pid: pid, state: state)
-                        }
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("平台数据源健康状态").font(.headline)
+                    let activeProviders = appState.preferences.providerOrder.filter { pid in
+                        pid != .doubao && (appState.hasValidData(for: pid) || (appState.quotaStates[pid]?.health.status ?? .disconnected) != .disconnected)
                     }
-                    if !inactiveProviders.isEmpty {
-                        DisclosureGroup("未检测到数据的其他平台（\(inactiveProviders.count)）", isExpanded: $ui.showInactiveDiagnostics) {
-                            LazyVStack(spacing: 0) {
-                                ForEach(inactiveProviders) { pid in
-                                    if let state = appState.quotaStates[pid] {
-                                        diagnosticRow(pid: pid, state: state)
+                    let inactiveProviders = appState.preferences.providerOrder.filter { pid in
+                        pid != .doubao && !activeProviders.contains(pid)
+                    }
+                    LazyVStack(spacing: 0) {
+                        ForEach(activeProviders) { pid in
+                            if let state = appState.quotaStates[pid] {
+                                diagnosticRow(pid: pid, state: state)
+                            }
+                        }
+                        if !inactiveProviders.isEmpty {
+                            DisclosureGroup("未检测到数据的其他平台（\(inactiveProviders.count)）", isExpanded: $ui.showInactiveDiagnostics) {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(inactiveProviders) { pid in
+                                        if let state = appState.quotaStates[pid] {
+                                            diagnosticRow(pid: pid, state: state)
+                                        }
                                     }
                                 }
                             }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 6)
-                    }
-                }
-            }
-            .bentoCard()
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("联网目标服务与用途清单（透明声明）").font(.headline)
-                ForEach(NetworkDisclosures.all) { item in
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(item.provider.displayName)
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 100, alignment: .leading)
-                        Text(item.endpoint)
-                            .font(.caption.monospaced())
-                            .frame(width: 290, alignment: .leading)
-                        Text(item.purpose)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(item.nature)
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
+                            .padding(.top, 6)
+                        }
                     }
-                    .padding(.vertical, 4)
-                    PulseHairline()
                 }
+                .padding(6)
             }
-            .bentoCard()
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("联网目标服务与用途清单（透明声明）").font(.headline)
+                    Table(NetworkDisclosures.all) {
+                        TableColumn("平台") { item in
+                            Text(item.provider.displayName)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .width(min: 80, ideal: 110)
+
+                        TableColumn("端点") { item in
+                            Text(item.endpoint)
+                                .font(.caption.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        .width(min: 200, ideal: 290)
+
+                        TableColumn("用途") { item in
+                            Text(item.purpose)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .width(min: 180, ideal: 260)
+
+                        TableColumn("性质") { item in
+                            Text(item.nature)
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(PulseTheme.insetSurface, in: Capsule())
+                        }
+                        .width(min: 70, ideal: 90)
+                    }
+                    .frame(height: min(360, max(140, CGFloat(NetworkDisclosures.all.count) * 28 + 36)))
+                }
+                .padding(6)
+            }
         }
     }
 
@@ -2475,7 +2723,7 @@ struct DashboardView: View {
             Spacer()
         }
         .padding(.vertical, 6)
-        PulseHairline()
+        Divider()
     }
 
     // MARK: - Shared Controls & Helpers
@@ -2508,12 +2756,9 @@ struct DashboardView: View {
                 ui.prepareRange(appState)
                 ui.showCustomRangePopover.toggle()
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label {
-                        Text(shortDateRangePillTitle).monospacedDigit().frame(width: 158)
-                    } icon: {
-                        Image(systemName: "calendar")
-                    }.labelStyle(.titleAndIcon).fixedSize()
+                Label {
+                    Text(shortDateRangePillTitle).monospacedDigit()
+                } icon: {
                     Image(systemName: "calendar")
                 }
             }
@@ -2529,67 +2774,69 @@ struct DashboardView: View {
         let now = Date()
         return VStack(alignment: .leading, spacing: 12) {
             RangeEditor(appState: appState, ui: ui) { ui.showCustomRangePopover = false }
-            PulseHairline()
+            Divider()
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("快捷区间")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 6)], spacing: 6) {
-                    quickRangeChip("24h") {
-                        appState.selectedRangePreset = .hours24
-                        appState.selectedBucketId = nil
-                        ui.showCustomRangePopover = false
-                        Task { await appState.reloadReports(refreshData: false) }
-                    }
-                    quickRangeChip("本周") {
-                        let cal = Calendar.current
-                        let today = cal.startOfDay(for: now)
-                        let offset = (cal.component(.weekday, from: today) + 5) % 7
-                        applyCustomRange(start: cal.date(byAdding: .day, value: -offset, to: today) ?? today, end: today)
-                    }
-                    quickRangeChip("本月") {
-                        let cal = Calendar.current
-                        let today = cal.startOfDay(for: now)
-                        let start = cal.date(from: cal.dateComponents([.year, .month], from: today)) ?? today
-                        applyCustomRange(start: start, end: today)
-                    }
-                    quickRangeChip("上月") {
-                        let cal = Calendar.current
-                        let today = cal.startOfDay(for: now)
-                        let thisStart = cal.date(from: cal.dateComponents([.year, .month], from: today)) ?? today
-                        let prevStart = cal.date(byAdding: .month, value: -1, to: thisStart) ?? today
-                        let prevEnd = cal.date(byAdding: .day, value: -1, to: thisStart) ?? today
-                        applyCustomRange(start: prevStart, end: prevEnd)
-                    }
-                    quickRangeChip("近 14 天") {
-                        let cal = Calendar.current
-                        let today = cal.startOfDay(for: now)
-                        applyCustomRange(start: cal.date(byAdding: .day, value: -13, to: today) ?? today, end: today)
-                    }
-                    quickRangeChip("近 90 天") {
-                        appState.selectedRangePreset = .days90
-                        appState.selectedBucketId = nil
-                        ui.showCustomRangePopover = false
-                        Task { await appState.reloadReports(refreshData: false) }
-                    }
-                    quickRangeChip("今年") {
-                        let cal = Calendar.current
-                        let today = cal.startOfDay(for: now)
-                        let start = cal.date(from: DateComponents(year: cal.component(.year, from: today), month: 1, day: 1)) ?? today
-                        applyCustomRange(start: start, end: today)
+                GlassEffectContainer(spacing: 6) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 6)], spacing: 6) {
+                        quickRangeChip("24h") {
+                            appState.selectedRangePreset = .hours24
+                            appState.selectedBucketId = nil
+                            ui.showCustomRangePopover = false
+                            Task { await appState.reloadReports(refreshData: false) }
+                        }
+                        quickRangeChip("本周") {
+                            let cal = Calendar.current
+                            let today = cal.startOfDay(for: now)
+                            let offset = (cal.component(.weekday, from: today) + 5) % 7
+                            applyCustomRange(start: cal.date(byAdding: .day, value: -offset, to: today) ?? today, end: today)
+                        }
+                        quickRangeChip("本月") {
+                            let cal = Calendar.current
+                            let today = cal.startOfDay(for: now)
+                            let start = cal.date(from: cal.dateComponents([.year, .month], from: today)) ?? today
+                            applyCustomRange(start: start, end: today)
+                        }
+                        quickRangeChip("上月") {
+                            let cal = Calendar.current
+                            let today = cal.startOfDay(for: now)
+                            let thisStart = cal.date(from: cal.dateComponents([.year, .month], from: today)) ?? today
+                            let prevStart = cal.date(byAdding: .month, value: -1, to: thisStart) ?? today
+                            let prevEnd = cal.date(byAdding: .day, value: -1, to: thisStart) ?? today
+                            applyCustomRange(start: prevStart, end: prevEnd)
+                        }
+                        quickRangeChip("近 14 天") {
+                            let cal = Calendar.current
+                            let today = cal.startOfDay(for: now)
+                            applyCustomRange(start: cal.date(byAdding: .day, value: -13, to: today) ?? today, end: today)
+                        }
+                        quickRangeChip("近 90 天") {
+                            appState.selectedRangePreset = .days90
+                            appState.selectedBucketId = nil
+                            ui.showCustomRangePopover = false
+                            Task { await appState.reloadReports(refreshData: false) }
+                        }
+                        quickRangeChip("今年") {
+                            let cal = Calendar.current
+                            let today = cal.startOfDay(for: now)
+                            let start = cal.date(from: DateComponents(year: cal.component(.year, from: today), month: 1, day: 1)) ?? today
+                            applyCustomRange(start: start, end: today)
+                        }
                     }
                 }
             }
         }
-        .padding(14)
-        .frame(width: 390)
+        .padding()
+        .frame(width: 400)
     }
 
     private func quickRangeChip(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
             .controlSize(.small)
     }
 
@@ -2602,7 +2849,8 @@ struct DashboardView: View {
                 Text(title).font(.caption.weight(active ? .semibold : .regular))
             }
         }
-        .toggleStyle(.button).controlSize(.small)
+        .toggleStyle(.button)
+        .controlSize(.small)
     }
 
     private func filterChip(title: String, active: Bool, company: ModelCompany?, action: @escaping () -> Void) -> some View {
@@ -2614,14 +2862,8 @@ struct DashboardView: View {
                 Text(title).font(.caption.weight(active ? .semibold : .regular))
             }
         }
-        .toggleStyle(.button).controlSize(.small)
-    }
-
-    private var localUTCOffsetString: String {
-        let secs = TimeZone.current.secondsFromGMT()
-        let sign = secs >= 0 ? "+" : "-"
-        let absSecs = abs(secs)
-        return String(format: "UTC%@%02d:%02d", sign, absSecs / 3600, (absSecs % 3600) / 60)
+        .toggleStyle(.button)
+        .controlSize(.small)
     }
 
     private var shortDateRangePillTitle: String {
@@ -2718,7 +2960,6 @@ private struct ProjectDetailSheet: View {
     let exchangeRate: Double?
     let unitStyle: TokenUnitStyle
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -2730,7 +2971,7 @@ private struct ProjectDetailSheet: View {
                     }
                 }
                 Spacer()
-                Button("查看项目会话", action: inspectSessions).buttonStyle(.borderedProminent)
+                Button("查看项目会话", action: inspectSessions).buttonStyle(.glassProminent)
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
 
@@ -2766,7 +3007,7 @@ private struct ProjectDetailSheet: View {
                 .font(.caption2)
             }
         }
-        .padding(20)
+        .padding()
         .frame(width: 560)
     }
 
@@ -2777,7 +3018,7 @@ private struct ProjectDetailSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(PulseTheme.insetSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 10))
+        .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
     }
 
     private func barSegment(_ w: CGFloat, _ val: Int64, _ total: Int64, _ color: Color) -> some View {
@@ -2916,11 +3157,12 @@ private struct ProjectGroupEditorSheet: View {
                     onSave(group)
                     dismiss()
                 }
+                .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(editor.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editor.selectedPaths.isEmpty)
             }
         }
-        .padding(20)
+        .padding()
         .frame(width: 520)
     }
 
@@ -2928,39 +3170,5 @@ private struct ProjectGroupEditorSheet: View {
         let q = editor.filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return availablePaths }
         return availablePaths.filter { $0.lowercased().contains(q) }
-    }
-}
-
-@MainActor extension View {
-    private var detailPageSize: Int { 10 }
-
-    func detailSlice<T>(_ rows: [T], page: Int) -> ArraySlice<T> {
-        let active = min(max(page, 0), max(0, rows.count - 1) / detailPageSize)
-        return rows.dropFirst(active * detailPageSize).prefix(detailPageSize)
-    }
-
-    @ViewBuilder func detailPager(_ count: Int, page: Binding<Int>) -> some View {
-        if count > detailPageSize {
-            let last = (count - 1) / detailPageSize
-            let current = min(last, max(0, page.wrappedValue))
-            HStack(spacing: 12) {
-                Text("第 \(current * detailPageSize + 1)–\(min(count, (current + 1) * detailPageSize)) 条，共 \(count) 条")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button { page.wrappedValue = 0 } label: { Image(systemName: "chevron.left.2") }
-                    .disabled(current == 0).help("第一页")
-                Button { page.wrappedValue = current - 1 } label: { Image(systemName: "chevron.left") }
-                    .disabled(current == 0).help("上一页")
-                Text("\(current + 1) / \(last + 1)").monospacedDigit()
-                Button { page.wrappedValue = current + 1 } label: { Image(systemName: "chevron.right") }
-                    .disabled(current == last).help("下一页")
-                Button { page.wrappedValue = last } label: { Image(systemName: "chevron.right.2") }
-                    .disabled(current == last).help("最后一页")
-            }
-            .font(.caption)
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-        }
     }
 }

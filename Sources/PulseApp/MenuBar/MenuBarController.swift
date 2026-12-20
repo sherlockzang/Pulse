@@ -4,19 +4,6 @@ import PulseCore
 import PulseMacServices
 import SwiftUI
 
-/// A status-item click must not activate the app or order its document windows.
-@MainActor
-final class PulseQuickPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-    var dismiss: (() -> Void)?
-    override func cancelOperation(_ sender: Any?) { dismiss?() }
-    override func performClose(_ sender: Any?) { dismiss?() }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { dismiss?() } else { super.keyDown(with: event) }
-    }
-}
-
 struct MenuBarMetricItem: Equatable, Sendable {
     let label: String?     // superscript micro-label ("S", "W", "Cl", etc.) when >1 metric
     let valueText: String  // "0", "47", "12.4M", "$4.20", "↻2"
@@ -234,7 +221,7 @@ enum MenuBarStatusImageRenderer {
 }
 
 @MainActor
-final class MenuBarController: NSObject {
+final class MenuBarController: NSObject, NSPopoverDelegate {
     private static let panelWidth: CGFloat = 392
     private static let panelScreenMargin: CGFloat = 32
     private static let panelMinHeight: CGFloat = 220
@@ -245,9 +232,7 @@ final class MenuBarController: NSObject {
     private let quitApp: @MainActor () -> Void
 
     private var statusItem: NSStatusItem?
-    private var popover: PulseQuickPanel?
-    private var outsideClick: Any?
-    private var localClick: Any?
+    private var popover: NSPopover?
     private var popoverUI: PopoverUIState?
     private var isStarted = false
 
@@ -299,7 +284,7 @@ final class MenuBarController: NSObject {
             showContextMenu(from: sender)
             return
         }
-        if popover?.isVisible == true {
+        if popover?.isShown == true {
             popover?.performClose(sender)
         } else {
             showPopover()
@@ -412,24 +397,12 @@ final class MenuBarController: NSObject {
     func showPopover() {
         guard let button = statusItem?.button, let screen = button.window?.screen ?? NSScreen.main else { return }
         guard popover == nil else { return }
-        let panel = PulseQuickPanel(
-            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelMinHeight),
-            styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false
-        )
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isMovable = false
-        panel.hidesOnDeactivate = false
-        panel.isFloatingPanel = true
-        panel.level = .popUpMenu
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.animationBehavior = .none
-        panel.isExcludedFromWindowsMenu = true
-        panel.title = "Pulse 快览"
-        panel.dismiss = { [weak self] in self?.releasePopover() }
-        popover = panel
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
+
         let ui = PopoverUIState()
         popoverUI = ui
         let heightLimit = min(760, max(160, screen.visibleFrame.height - Self.panelScreenMargin))
@@ -444,8 +417,7 @@ final class MenuBarController: NSObject {
                 self?.openSettings()
             }
         )
-        // A tab switch must not move the panel under the pointer. Set the
-        // frame once per opening, then let the middle scroll view absorb changes.
+        // Measure both collapsed states once so switching tabs does not jump the popover height.
         let proposal = NSSize(width: Self.panelWidth, height: heightLimit)
         var height = min(heightLimit, Self.panelMinHeight)
         for today in [false, true] {
@@ -455,65 +427,29 @@ final class MenuBarController: NSObject {
             height = min(heightLimit, max(height, measured.height))
             if height >= heightLimit { break }
         }
-        let content = view.glassEffect(.regular, in: .rect(cornerRadius: 21))
-        let host = NSHostingController(rootView: content)
+        let host = NSHostingController(rootView: view)
         host.sizingOptions = []
-        panel.contentViewController = host
-        positionPanel(panel, height: height)
+        pop.contentViewController = host
+        pop.contentSize = NSSize(width: Self.panelWidth, height: ceil(height))
+        popover = pop
         button.highlight(true)
-        // A nonactivating panel can receive Escape without raising the dashboard.
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
-            self?.releasePopover()
-        }
-        localClick = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            guard let self, let panel = self.popover else { return event }
-            if event.window !== panel && event.window !== self.statusItem?.button?.window &&
-                event.window?.parent !== panel && (event.window?.level ?? .normal) < .popUpMenu {
-                self.releasePopover()
-            }
-            return event
-        }
-        let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
-                     NSWorkspace.willSleepNotification] {
-            center.addObserver(self, selector: #selector(dismissOnContextChange), name: name, object: nil)
-        }
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
-    @objc private func dismissOnContextChange(_ note: Notification) {
-        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-           app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
-        releasePopover()
-    }
-
-    private func positionPanel(_ panel: PulseQuickPanel, height: CGFloat) {
-        guard let button = statusItem?.button, let window = button.window, let screen = window.screen else { return }
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let visible = screen.visibleFrame
-        let h = ceil(height)
-        let top = min(anchor.minY, visible.maxY) - 7
-        let left = max(visible.minX + 8, min(visible.maxX - Self.panelWidth - 8, anchor.midX - Self.panelWidth / 2))
-        let rect = NSRect(x: left.rounded(), y: max(visible.minY + 6, top - h), width: Self.panelWidth, height: h)
-        if rect != panel.frame {
-            panel.setFrame(rect, display: true)
-            panel.invalidateShadow()
-        }
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        popover = nil
+        popoverUI = nil
+        statusItem?.button?.highlight(false)
     }
 
     private func releasePopover() {
-        guard let panel = popover else { return }
+        guard let pop = popover else { return }
         popover = nil
-        if let outsideClick { NSEvent.removeMonitor(outsideClick); self.outsideClick = nil }
-        if let localClick { NSEvent.removeMonitor(localClick); self.localClick = nil }
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
         statusItem?.button?.highlight(false)
-        panel.dismiss = nil
-        panel.orderOut(nil)
-        panel.contentViewController = nil
-        panel.close()
+        pop.delegate = nil
+        pop.performClose(nil)
+        pop.contentViewController = nil
         popoverUI = nil
     }
 

@@ -133,19 +133,19 @@ struct PopoverView: View {
     private var providerRowsContent: some View {
         VStack(spacing: 8) {
             if displayedProviders.isEmpty {
-                VStack(spacing: 6) {
-                    Text(!todayMode && !appState.trackedUsageProviders.isEmpty ? "暂无订阅额度" : (pinnedOnly ? "没有常显工具" : "还没有追踪工具"))
-                        .font(.subheadline.weight(.medium))
-                    Text(pinnedOnly ? "点击右上角图钉显示全部，再从工具菜单选择常显。" :
-                         (!todayMode && !appState.trackedUsageProviders.isEmpty ? "按量计费工具的记录可在「今日用量」查看。" : "打开设置，在菜单栏页面勾选要追踪的工具。"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                GroupBox {
+                    VStack(spacing: 6) {
+                        Text(!todayMode && !appState.trackedUsageProviders.isEmpty ? "暂无订阅额度" : (pinnedOnly ? "没有常显工具" : "还没有追踪工具"))
+                            .font(.subheadline.weight(.medium))
+                        Text(pinnedOnly ? "点击右上角图钉显示全部，再从工具菜单选择常显。" :
+                             (!todayMode && !appState.trackedUsageProviders.isEmpty ? "按量计费工具的记录可在「今日用量」查看。" : "打开设置，在菜单栏页面勾选要追踪的工具。"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
-                .padding(.horizontal, 16)
-                .bentoCard(padding: 0)
             } else {
                 ForEach(displayedProviders) { provider in
                     if let state = appState.quotaStates[provider] {
@@ -155,6 +155,7 @@ struct PopoverView: View {
                                 ui.expandedProvider = expanded ? nil : provider
                             }
                             .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
+                            .contextMenu { providerContextMenu(provider) }
                         } else {
                             Button {
                                 ui.expandedProvider = expanded ? nil : provider
@@ -177,11 +178,27 @@ struct PopoverView: View {
                             .help(expanded ? "收起工具详情" : "在此展开工具详情")
                             .accessibilityHint("在菜单面板内展开或收起")
                             .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
+                            .contextMenu { providerContextMenu(provider) }
                         }
                         if expanded { inlineDetails(state) }
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func providerContextMenu(_ provider: ProviderID) -> some View {
+        Button("单独刷新") { Task { await appState.refreshProvider(provider) } }
+            .disabled(appState.isRefreshing || appState.refreshingProviders.contains(provider))
+        Button("查看用量明细") { openDashboard(.overview, provider) }
+        Button("查看项目与会话") { openDashboard(.sessions, provider) }
+        Divider()
+        let prefs = appState.preferences
+        let pinned = prefs.menuBarVisibleProviders.contains(provider)
+        Button(pinned ? "从菜单栏取消常显" : "在菜单栏常显") {
+            if pinned { prefs.menuBarVisibleProviders.removeAll { $0 == provider } }
+            else { prefs.menuBarVisibleProviders.append(provider) }
         }
     }
 
@@ -296,7 +313,7 @@ struct PopoverView: View {
                             .fontWeight(.semibold)
                             .monospacedDigit()
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(.tertiary)
                     }
                     .font(.caption2)
@@ -313,9 +330,8 @@ struct PopoverView: View {
                     appState.updater.checkForUpdates()
                 } label: {
                     Label("更新", systemImage: "arrow.down.circle.fill")
-                        .foregroundStyle(.white)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .tint(UsagePalette.accent)
                 .controlSize(.small)
                 .help("发现新版本 v\(newVer)，点击安装")
@@ -326,7 +342,7 @@ struct PopoverView: View {
                     openDashboard(.overview, nil)
                 } label: {
                     Image(systemName: "chart.bar.xaxis")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.body)
                         .frame(width: 28, height: 28)
                         .contentShape(Circle())
                 }
@@ -345,7 +361,7 @@ struct PopoverView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.body)
                     .frame(width: 28, height: 28)
                     .contentShape(Circle())
                 }
@@ -356,7 +372,7 @@ struct PopoverView: View {
 
                 Button(action: openSettings) {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.body)
                         .frame(width: 28, height: 28)
                         .contentShape(Circle())
                 }
@@ -391,6 +407,7 @@ private struct ProviderCardView: View {
 
 
     var body: some View {
+        GroupBox {
         VStack(alignment: .leading, spacing: 0) {
             cardHeader
 
@@ -477,7 +494,7 @@ private struct ProviderCardView: View {
                     .padding(.bottom, 10)
             }
         }
-        .bentoCard(padding: 0)
+        }
     }
 
     private var cardHeader: some View {
@@ -549,16 +566,13 @@ struct QuotaGrid: View {
                     ForEach(Array(row.enumerated()), id: \.element.id) { colIndex, window in
                         QuotaTile(window: window, valueMode: valueMode, appState: appState)
                         if colIndex == 0, row.count == 2 {
-                            Color(nsColor: .separatorColor)
-                                .opacity(0.42)
-                                .frame(width: 0.5, height: 48)
+                            Divider()
+                                .frame(height: 48)
                         }
                     }
                 }
                 if rowIndex < rows.count - 1 {
-                    Color(nsColor: .separatorColor)
-                        .opacity(0.42)
-                        .frame(height: 0.5)
+                    Divider()
                         .padding(.horizontal, 6)
                 }
             }
@@ -688,9 +702,8 @@ private struct LocalUsageGrid: View {
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Color(nsColor: .separatorColor)
-                    .opacity(0.42)
-                    .frame(width: 0.5, height: 46)
+                Divider()
+                    .frame(height: 46)
 
                 VStack(alignment: .leading, spacing: 3) {
                     if let today, today.totalTokens > 0 {
@@ -702,7 +715,7 @@ private struct LocalUsageGrid: View {
                             .foregroundStyle(PulseTheme.costGreen)
                         if let top = today.topModel, !top.isEmpty {
                             Text(top)
-                                .font(.system(size: 10).monospaced())
+                                .font(.caption2.monospaced())
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -909,7 +922,7 @@ struct ResetCardsRow: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8).padding(.vertical, 6)
-                        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+                        .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
                     }
                 }
             }

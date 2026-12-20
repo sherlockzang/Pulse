@@ -3,16 +3,16 @@ import WidgetKit
 
 // Self-contained palette matching PulseTheme, calibrated for macOS Liquid Glass & desktop tint modes.
 enum PulseWidgetTheme {
-    static let sapphire = Color(red: 0.298, green: 0.553, blue: 0.965)
-    static let oceanTeal = Color(red: 0.133, green: 0.722, blue: 0.651)
-    static let irisIndigo = Color(red: 0.486, green: 0.435, blue: 0.965)
-    static let warmAmber = Color(red: 0.961, green: 0.620, blue: 0.043)
-    static let coralRose = Color(red: 0.925, green: 0.420, blue: 0.494)
-    static let emerald = Color(red: 0.133, green: 0.773, blue: 0.369)
-    static let softViolet = Color(red: 0.655, green: 0.545, blue: 0.980)
-    static let coolSlate = Color(red: 0.580, green: 0.639, blue: 0.722)
+    static let sapphire = Color.blue
+    static let oceanTeal = Color.teal
+    static let irisIndigo = Color.indigo
+    static let warmAmber = Color.orange
+    static let coralRose = Color.red
+    static let emerald = Color.green
+    static let softViolet = Color.purple
+    static let coolSlate = Color.secondary
 
-    static let trackFill = Color.primary.opacity(0.10)
+    static let trackFill = Color.secondary.opacity(0.18)
 
     static func providerColor(_ providerId: String) -> Color {
         switch providerId.lowercased() {
@@ -41,13 +41,13 @@ enum PulseWidgetTheme {
     static func heatmapColor(level: Int, scheme: ColorScheme) -> Color {
         switch max(0, min(4, level)) {
         case 0:
-            scheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.055)
+            Color.secondary.opacity(0.14)
         case 1:
-            emerald.opacity(scheme == .dark ? 0.28 : 0.24)
+            emerald.opacity(0.25)
         case 2:
-            emerald.opacity(scheme == .dark ? 0.50 : 0.46)
+            emerald.opacity(0.50)
         case 3:
-            emerald.opacity(scheme == .dark ? 0.74 : 0.72)
+            emerald.opacity(0.75)
         default:
             emerald
         }
@@ -257,11 +257,7 @@ struct PulseMiniBarChartView: View {
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                         .fill(
                             val > 0
-                                ? AnyShapeStyle(LinearGradient(
-                                    colors: isLast ? [color, color.opacity(0.75)] : [color.opacity(0.72), color.opacity(0.42)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ))
+                                ? AnyShapeStyle(isLast ? color : color.opacity(0.65))
                                 : AnyShapeStyle(PulseWidgetTheme.trackFill)
                         )
                         .frame(width: barW, height: barH)
