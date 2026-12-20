@@ -1,6 +1,6 @@
 # Pulse for Windows 使用与构建发布指南
 
-**Pulse for Windows v2.6.2（Build 18）** 是基于 **C# 12 + .NET 8 + WinUI 3 + Fluent Design + SQLite + Velopack** 构建的纯原生 Windows 11 应用，与 Pulse macOS v2.6.2 共享数据库契约 (`Contracts/schema.sql`) 和定价规则 (`Contracts/pricing-overrides.json`)，但拥有完全独立的工程目录与更新通道。
+**Pulse for Windows v3.0.0-beta.1（Build 20）** 是基于 **C# 12 + .NET 8 + WinUI 3 + Fluent Design + SQLite + Velopack** 构建的纯原生 Windows 11 应用，与 Pulse macOS v3.0.0 共享数据库契约 (`Contracts/schema.sql`) 和定价规则 (`Contracts/pricing-overrides.json`)，但拥有完全独立的工程目录与更新通道。
 
 ---
 
@@ -60,27 +60,28 @@ Pulse for Windows 使用 **Velopack 1.2.161** + **ECDSA P-256 分离签名清单
 
 ## 四、真实 Windows x64 CI 验证与 Beta 发布记录
 
-- **GitHub Actions 分支**：`feat/pulse-windows`（已基于 `origin/main` `04cb753` 干净变基，未改动 macOS 主分支及 `appcast.xml`）
-- **独立审计后全绿 CI Run**：`50568052466`（`windows-latest`，.NET 8 + `vpk 1.2.161`）
-  - **Pulse.Core Tests (Windows x64)**：`14/14` 通过（耗时 `43s`，含 6 项新增独立审计回归测试）
+### 最新版本：`win-v3.0.0-beta.1`（Build 20，对齐 macOS v3.0.0）
+- **GitHub Actions 分支**：`feat/pulse-windows`（基于 `origin/main` `88cb42b`，未改动 macOS 主分支及 `appcast.xml`）
+- **Windows x64 CI Run**：`50582900280`（`windows-latest`，.NET 8 + `vpk 1.2.161`）
+  - **Pulse.Core Tests (Windows x64)**：`19/19` 通过（0 失败，耗时 `1 s`，含 5 项新增 v2.7/v3.0 回归测试）
   - **Windows x64 Core 内存与吞吐基准**：
-    - 1,000 条多平台事件入库 SQLite v4：**`16 ms`**
-    - 30 天完整 `AnalyticsReport` + 6 款小组件聚合：**`56 ms`**
-    - `ReleaseMemoryAsync` + GC 压缩后托管堆：**`1.64 MB`** / 私有内存：**`28.16 MB`** / 进程工作集：**`75.97 MB`**（含 xUnit 测试宿主进程）
-  - **WinUI 3 + Widgets + Velopack 产物大小（Artifact `17342122455`）**：
-    - `Pulse-win-x64-Setup.exe`：**`139.32 MB`**
-    - `Pulse-win-x64-Portable.zip`：**`132.06 MB`**
-    - Velopack 全量包（`Pulse-2.6.3-beta.1-win-x64-beta-full.nupkg`）：**`132.02 MB`**
-    - Velopack 跨版本增量包（`2.6.2-beta.1 → 2.6.3-beta.1` delta `.nupkg`）：**`0.31 MB`**
-  - **Velopack 与数字签名 E2E 校验**：
-    - 合法 ECDSA P-256 清单签名：**通过**
-    - 伪造签名：**拒绝**
-    - 篡改 `.nupkg` 字节（SHA-256 不匹配）：**拒绝**
-    - 用户数据目录（`%LOCALAPPDATA%\Pulse\`）与 Velopack 应用目录隔离：**通过**
+    - 1,000 条多平台事件入库 SQLite v4：**`17 ms`**
+    - 30 天完整 `AnalyticsReport` + 6 款小组件聚合：**`58 ms`**
+    - 托管堆：**`2.25 MB`** / 私有内存：**`29.98 MB`** / 进程工作集：**`77.84 MB`**（含 xUnit 测试宿主进程）
+  - **Velopack 与数字签名 E2E 校验**：合法 ECDSA 签名通过、伪造签名拒绝、篡改 `.nupkg` SHA-256 拒绝、用户数据目录隔离通过。
 - **已发布的 Beta 预发布版本**：
-  - **Release URL**：`https://github.com/sherlockzang/Pulse/releases/tag/win-v2.6.2-beta.1`（`Pre-release`，macOS `v2.6.2` 仍保持 `Latest`）
-  - **发布工作流 Run**：`50568438059`（已生成并上传 `pulse-win-x64-beta-manifest.json.sig`）
-  - **ECDSA P-256 更新签名公钥指纹**：`55E7AD4C7A98526A`（私钥已存入 GitHub Secrets `PULSE_WIN_UPDATE_SIGNING_KEY`，本地备份位于 `~/.config/pulse-signing/win-update-ecdsa.pem`，未提交到仓库）
+  - **Release URL**：`https://github.com/sherlockzang/Pulse/releases/tag/win-v3.0.0-beta.1`（`Pre-release`，macOS `v3.0.0` 仍保持 `Latest`）
+  - **发布工作流 Run**：`50583208893`
+  - **发布产物大小**：
+    - `Pulse-win-x64-beta-Setup.exe`：**`139.37 MB`**
+    - `Pulse-3.0.0-beta.1-win-x64-beta-full.nupkg`：**`132.15 MB`**
+    - `Pulse-3.0.0-beta.1-win-x64-beta-delta.nupkg`（`2.6.2-beta.1 → 3.0.0-beta.1`）：**`0.69 MB`**（14 个文件补丁、917 个未变动）
+    - `Pulse-3.0.0-beta.1-win-x64-portable.zip`：**`130.27 MB`** / `Pulse-win-x64-beta-Portable.zip`：**`132.11 MB`**
+  - **云端自动更新兼容性**：沿用同一 ECDSA P-256 更新签名公钥指纹 **`55E7AD4C7A98526A`** 与 `win-x64-beta` 通道（`releases.win-x64-beta.json`），已安装的 `win-v2.6.2-beta.1` 客户端可自动检测并增量升级（私钥已存入 GitHub Secrets `PULSE_WIN_UPDATE_SIGNING_KEY`，本地备份位于 `~/.config/pulse-signing/win-update-ecdsa.pem`，未提交到仓库）。
+
+### 历史版本：`win-v2.6.2-beta.1`（Build 18）
+- CI Run `50568052466`（`14/14` 测试通过，`BENCH_INGEST_1000_MS=16`、`BENCH_REPORT_AND_WIDGET_MS=56`、`BENCH_MANAGED_HEAP_MB=1.64 MB`、`BENCH_PRIVATE_MB=28.16 MB`、`BENCH_WORKING_SET_MB=75.97 MB`）
+- Release Run `50568438059`：`https://github.com/sherlockzang/Pulse/releases/tag/win-v2.6.2-beta.1`
 
 ### 仍需在真实 Windows 11 桌面完成的事项
 - **交互式 Windows 11 桌面实测**：Mica/Acrylic 视觉微调、托盘常驻 `< 50 MB` 与主窗口 `< 150 MB` 的真实 GUI 工作集测量、Win11 Widgets Board（`Win+W`）固定显示与悬浮组件多屏拖动/全屏隐藏验证。

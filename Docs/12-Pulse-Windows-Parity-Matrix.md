@@ -1,7 +1,7 @@
-# Pulse for Windows — macOS v2.6.2 (Build 18) 功能对照清单
+# Pulse for Windows — macOS v3.0.0 (Build 20) 功能对照清单
 
-> 基准版本：**Pulse macOS v2.6.2（Build 18）**  
-> 目标产品：**Pulse for Windows v2.6.2（Build 18）**  
+> 基准版本：**Pulse macOS v3.0.0（Build 20，含 v2.7.0）**  
+> 目标产品：**Pulse for Windows v3.0.0-beta.1（Build 20）**  
 > 技术栈：**C# 12 + .NET 8 + WinUI 3（Windows App SDK 1.6）+ Fluent Design（Mica / Acrylic）+ SQLite + Velopack 1.2 + 原生 Win11 Widgets Board + 可选轻量原生悬浮小组件**  
 > 红线约束：零 Electron、零 Chromium、零 WebView2 主界面、零 Node.js 常驻服务、不修改现有 macOS 代码及 `appcast.xml` 更新通道。
 
@@ -70,8 +70,20 @@
 | 5 | 热门模型 (`PulseTopModels`) | 小 / 中 / 大 | 近 7 天（或 30 天）Top 3/4/6 模型占比条与总量 | `pulse://models` |
 | 6 | 活跃热力图 (`PulseHeatmap`) | 中 / 大 | 24/28 周周一热力图、连续活跃天数胶囊、历史总量与活跃天数 | `pulse://activity` |
 
-## 五、验证状态边界
+## 五、macOS v2.7.0 + v3.0.0 新增对齐项（`win-v3.0.0-beta.1`）
+
+| 模块 / 功能 | macOS v2.7.0 / v3.0.0 基准 | Pulse for Windows v3.0.0-beta.1 实现 | 验证方式 |
+| --- | --- | --- | --- |
+| Codex 多账号与独立重置卡 | `CodexAccounts.swift`, `CodexAccountViews.swift` | `CodexAccounts.cs` + `CodexProviderAdapter.cs`（发现并去重 AI Switcher / 标准目录 / 自定义 / WSL `auth.json` + CredMan；独立 WHAM & 重置卡轮询、429 独立退避、登出自动清理；置顶账号与本地备注；未知重置卡显示「未知」） | xUnit (`CodexAccounts_DeduplicatesAndResolvesPinFallback`) |
+| 真实采样消耗速度预测 (`QuotaPace`) | 60 分钟窗口实时预测 | `PulseSqliteStore.ComputeQuotaPaceAsync`（≥3 样本、≥10 分钟跨度、≥2 次单调递增、间隔 ≤20 分钟、新鲜度 ≤15 分钟；UI 重置时间优先展示） | xUnit (`QuotaPace_RequiresThreeSamplesTenMinutesTwoIncreases`) |
+| 自定义 Credits 网关多周期预算 | `GatewayBudget.swift`, `/v1/usage/daily-credit?days=31` | `GatewayBudget.cs` + `CustomCreditsProviderAdapter`（日/周/月预算、自动推导限额、自定义周/月起始与时区；拒绝缺失、重复与 `mock` 历史数据） | xUnit (`GatewayBudget_ComputesPeriodsDerivesLimitsAndRefusesMissingHistory`) |
+| 可缩放趋势分析 (`TrendSeries`) | `Trend.swift`（30m/h/d/M、最早峰值、仅活跃均值） | `Trend.cs` + `OverviewPage` 放大分析面板（`30 分钟 / 小时 / 日 / 月`、固定柱与 `[start, end)` 下钻） | xUnit (`TrendSeries_EarliestPeakTie_ActiveOnlyMean_AndSessionMatching`) |
+| 全局范围与会话/项目筛选升级 | `company` 全局作用域、`ProjectChoice`、`unpricedEvents`、`SessionSummary.matches` | `AnalyticsEngine.cs` + `MainWindow.cs` / `DashboardPages.cs`（可点击公司/项目/模型全局筛选条 + 「清除全部筛选」；项目页多维度排序 / Top-N / 未计价标识 / 会话跳转；会话页统一 `SessionSummary.Matches`） | xUnit + CI 构建 |
+| 热力图检视与半开区间日期修正 | 15w/53w 检视器、完整周历开关、`exclusiveEnd`、`provider:sessionId` | `PulseDateHelpers.DateRange(..., exclusiveEnd)` + 动态 `TimeZoneInfo` 活跃天数 + `COUNT(DISTINCT provider_id \|\| ':' \|\| session_id)` | xUnit (`PulseDateHelpers_ExclusiveEnd_UsesHalfOpenInterval`) |
+
+## 六、验证状态边界
 
 - **Mac 开发机限制**：本机为 `macOS arm64` 且仅安装 `.NET 8 Runtime`（无 .NET SDK / Windows 桌面）。
-- **真实 Windows x64 验证（已完成独立审计修复）**：GitHub Actions `windows-latest` CI Run `50568052466`（`14/14` xUnit 测试通过）及 Release Run `50568438059` 已产出并发布已签名的 `win-v2.6.2-beta.1` Pre-release（未影响 macOS `v2.6.2` Latest）。
+- **真实 Windows x64 验证（v3.0.0-beta.1 已通过）**：GitHub Actions `windows-latest` CI Run `50582900280`（`19/19` xUnit 测试通过）及 Release Run `50583208893` 已产出并发布已签名的 `win-v3.0.0-beta.1` Pre-release（含 `2.6.2-beta.1 → 3.0.0-beta.1` **0.69 MB** 增量包，沿用 ECDSA 公钥指纹 `55E7AD4C7A98526A`，未影响 macOS `v3.0.0` Latest）。
+- **历史发布记录**：`win-v2.6.2-beta.1` CI Run `50568052466`（`14/14`）、Release Run `50568438059`。
 - **需交互式 Windows 11 桌面环境验收项**：Mica/Acrylic 视觉微调、真实托盘常驻与主窗口打开工作集（<50 MB / <150 MB）实测、Win11 Widgets Board 固定显示与悬浮组件全屏隐藏实测、以及商业 Authenticode 代码签名证书（EV/OV）以消除 SmartScreen 提示。
