@@ -34,7 +34,7 @@ public sealed class QuotaAlertEngine
                 {
                     await store.RecordAlertFiredAsync(key, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "low5", w.ResetsAt?.ToUnixTimeSeconds(), now, ct).ConfigureAwait(false);
                     outList.Add(new AlertNotificationPayload(key, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "low5",
-                        $"{w.Provider.DisplayName} · 额度告急", $"{w.PoolName} {w.WindowLabel} 仅剩 {rem.Value:F0}%。"));
+                        $"{w.Provider.DisplayName()} · 额度告急", $"{w.PoolName} {w.WindowLabel} 仅剩 {rem.Value:F0}%。"));
                 }
             }
             else if (config.Low20Enabled && rem.Value <= 20.0)
@@ -44,7 +44,7 @@ public sealed class QuotaAlertEngine
                 {
                     await store.RecordAlertFiredAsync(key, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "low20", w.ResetsAt?.ToUnixTimeSeconds(), now, ct).ConfigureAwait(false);
                     outList.Add(new AlertNotificationPayload(key, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "low20",
-                        $"{w.Provider.DisplayName} · 低额度提醒", $"{w.PoolName} {w.WindowLabel} 剩余 {rem.Value:F0}%。"));
+                        $"{w.Provider.DisplayName()} · 低额度提醒", $"{w.PoolName} {w.WindowLabel} 剩余 {rem.Value:F0}%。"));
                 }
             }
 
@@ -60,7 +60,7 @@ public sealed class QuotaAlertEngine
                     {
                         await store.RecordAlertFiredAsync(key, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "burn_rate", w.ResetsAt?.ToUnixTimeSeconds(), now, ct).ConfigureAwait(false);
                         outList.Add(new AlertNotificationPayload(key, w.Provider, w.AccountHash, w.PoolId, w.WindowId, "burn_rate",
-                            $"{w.Provider.DisplayName} · 消耗过快", $"按当前速率，{w.PoolName} {w.WindowLabel} 预计 {cd} 后耗尽（早于重置）。"));
+                            $"{w.Provider.DisplayName()} · 消耗过快", $"按当前速率，{w.PoolName} {w.WindowLabel} 预计 {cd} 后耗尽（早于重置）。"));
                     }
                 }
             }
@@ -89,7 +89,7 @@ public sealed class QuotaAlertEngine
                         {
                             newAlertEpoch = now.ToUnixTimeSeconds();
                             outList.Add(new AlertNotificationPayload($"recovery:{bKey}:{(long)curReset}", w.Provider, w.AccountHash, w.PoolId, w.WindowId, "recovery",
-                                $"{w.Provider.DisplayName} · 额度已重置", $"{w.PoolName} {w.WindowLabel} 已恢复至剩余 {rem.Value:F0}%。"));
+                                $"{w.Provider.DisplayName()} · 额度已重置", $"{w.PoolName} {w.WindowLabel} 已恢复至剩余 {rem.Value:F0}%。"));
                         }
                     }
                 }

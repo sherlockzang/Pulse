@@ -604,7 +604,7 @@ public sealed record ProviderQuotaState(
     IReadOnlyList<QuotaWindowSnapshot> Windows)
 {
     public IReadOnlyList<QuotaWindowSnapshot> DisplayWindows =>
-        !Provider.ShowsQuota
+        !Provider.ShowsQuota()
             ? []
             : Windows.Where(w => !w.IsEmptyPool).OrderBy(w => w.PresentationOrder).ToList();
 
