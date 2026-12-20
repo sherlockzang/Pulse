@@ -432,22 +432,26 @@ final class MenuBarController: NSObject {
                 self?.openSettings()
             }
         )
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak panel] height in
-            // The root's ideal height can change on a tab swap or refresh.
-            DispatchQueue.main.async { [weak self, weak panel] in
-                guard let self, let panel, self.popover === panel, height > 0 else { return }
-                self.positionPanel(panel, height: min(heightLimit, height))
-            }
+        // A tab switch must not move the panel under the pointer. Set the
+        // frame once per opening, then let the middle scroll view absorb changes.
+        let proposal = NSSize(width: Self.panelWidth, height: heightLimit)
+        var height = min(heightLimit, Self.panelMinHeight)
+        for today in [false, true] {
+            var sample = view
+            sample.measuringToday = today
+            let measured = NSHostingController(rootView: sample).sizeThatFits(in: proposal)
+            height = min(heightLimit, max(height, measured.height))
+            if height >= heightLimit { break }
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7))
-        let host = NSHostingController(rootView: view)
+        let content = view
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7))
+        let host = NSHostingController(rootView: content)
         host.sizingOptions = []
-        let measured = host.sizeThatFits(in: NSSize(width: Self.panelWidth, height: heightLimit))
         panel.contentViewController = host
-        positionPanel(panel, height: min(heightLimit, measured.height))
+        positionPanel(panel, height: height)
         button.highlight(true)
         // A nonactivating panel can receive Escape without raising the dashboard.
         panel.orderFrontRegardless()

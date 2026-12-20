@@ -13,30 +13,46 @@ final class PopoverUIState {
 struct PopoverView: View {
     @Bindable var appState: PulseAppState
     @Bindable var ui: PopoverUIState
-    @AppStorage("panel.todayMode") private var todayMode = false
+    @AppStorage("panel.todayMode") private var savedTodayMode = false
     @AppStorage("panel.pinnedOnly") private var pinnedOnly = false
     let maxHeight: CGFloat
     let openDashboard: (DashboardPage?, ProviderID?) -> Void
     let openSettings: () -> Void
 
+    // Sample the two collapsed layouts before the panel is presented. Measuring
+    // must leave the saved tab, expansion and scroll position untouched.
+    var measuringToday: Bool? = nil
+    private var todayMode: Bool { measuringToday ?? savedTodayMode }
+
+    private func selectTab(_ today: Bool) {
+        guard today != savedTodayMode else { return }
+        ui.expandedProvider = nil
+        ui.hoveredProvider = nil
+        savedTodayMode = today
+    }
+
     var body: some View {
-        // Keep GlassEffectContainer ONLY on the bottom footer so scrolled card glass never leaks over header/footer.
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             header
-            providerRows
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 14)
-        .padding(.bottom, 6)
-        .safeAreaBar(edge: .bottom, spacing: 0) {
+                .padding(.horizontal, 12)
+                .padding(.top, 14)
+                .padding(.bottom, 8)
+            ScrollView {
+                providerRowsContent
+            }
+            .scrollIndicators(.automatic)
+            .scrollBounceBehavior(.basedOnSize)
+            .id(todayMode)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
             GlassEffectContainer(spacing: 10) {
                 footer
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 392)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: todayMode) { _, _ in ui.expandedProvider = nil }
+        .frame(maxHeight: maxHeight, alignment: .top)
+        .fixedSize(horizontal: false, vertical: measuringToday != nil)
     }
 
     private var displayedProviders: [ProviderID] {
@@ -47,7 +63,7 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Picker("内容", selection: $todayMode) {
+            Picker("内容", selection: Binding(get: { todayMode }, set: selectTab)) {
                 Text("额度").tag(false)
                 Text("今日用量").tag(true)
             }
@@ -65,6 +81,7 @@ struct PopoverView: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 108)
             } else {
                 Text("\(appState.todaySummary.eventCount) 次调用").font(.caption).foregroundStyle(.secondary)
+                    .monospacedDigit().lineLimit(1).frame(width: 108, alignment: .trailing)
             }
             Button { pinnedOnly.toggle() } label: {
                 Image(systemName: pinnedOnly ? "pin.fill" : "pin").frame(width: 22, height: 22)
@@ -116,18 +133,6 @@ struct PopoverView: View {
 
     private var activeServiceIncident: ProviderServiceStatus? {
         appState.serviceStatuses.first { $0.status == .outage || $0.status == .degraded }
-    }
-
-    @ViewBuilder
-    private var providerRows: some View {
-        if !displayedProviders.isEmpty {
-            ScrollView {
-                providerRowsContent
-            }
-            .scrollIndicators(.automatic)
-        } else {
-            providerRowsContent
-        }
     }
 
     private var providerRowsContent: some View {
@@ -290,7 +295,7 @@ struct PopoverView: View {
 
                 // The summary switches tabs. Only named navigation actions raise windows.
                 Button {
-                    todayMode.toggle()
+                    selectTab(!todayMode)
                 } label: {
                     HStack(spacing: 4) {
                         Text("今日")
