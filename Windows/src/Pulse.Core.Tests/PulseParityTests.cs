@@ -347,9 +347,9 @@ public sealed class PulseParityTests(ITestOutputHelper output)
             }
             """);
         var rules = PricingEngine.ParseOpenRouterModelsJson(json);
-        Assert.DoesNotContain(rules, r => r.ModelId == "router/auto");
-        Assert.Contains(rules, r => r.ModelId == "vendor/free-model");
-        Assert.Contains(rules, r => r.ModelId == "vendor/paid-model" && Math.Abs(r.InputPerMTok - 2.0) < 0.001);
+        Assert.DoesNotContain(rules, r => r.Model == "router/auto");
+        Assert.Contains(rules, r => r.Model == "vendor/free-model");
+        Assert.Contains(rules, r => r.Model == "vendor/paid-model" && Math.Abs(r.InputPerMTok - 2.0) < 0.001);
     }
 
     [Fact]
