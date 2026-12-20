@@ -209,7 +209,21 @@ struct SettingsView: View {
                 .onChange(of: appState.preferences.valueMode) { _, _ in
                     appState.triggerWidgetSnapshotRefresh()
                 }
-                Toggle("紧凑间距", isOn: $appState.preferences.compactMenuBar)
+                if appState.preferences.displayStyle != .iconOnly {
+                    Picker("显示密度", selection: $appState.preferences.menuBarDensity) {
+                        ForEach(MenuBarDensity.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Toggle("显示 Codex 账号名称", isOn: $appState.preferences.showMenuBarAccount)
+                        .help("多账号时在图标旁显示简称，各档分别记住选择。悬停可查看完整名称。")
+                    if appState.preferences.menuBarDensity == .standard {
+                        Toggle("紧凑间距", isOn: $appState.preferences.compactMenuBar)
+                    } else {
+                        Text(appState.preferences.menuBarDensity == .minimal
+                             ? "极简省略百分号。小圆点表示预计在重置前用尽，悬停查看详情。"
+                             : "精简保留百分号。小圆点表示预计在重置前用尽，悬停查看详情。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             let indexedOrder = Array(appState.preferences.providerOrder.enumerated()).filter { $0.element != .doubao }
             let detected = indexedOrder.filter { appState.hasValidData(for: $0.element) }
@@ -233,53 +247,21 @@ struct SettingsView: View {
     }
 
     private var menuBarLivePreview: some View {
-        let visible = appState.preferences.providerOrder.filter {
-            appState.preferences.trackedProviders.contains($0) && appState.preferences.menuBarVisibleProviders.contains($0)
-        }
-        let targets = appState.preferences.displayStyle == .singlePrimary ? Array(visible.prefix(1)) : visible
-        return HStack(spacing: 8) {
-            Spacer()
-            HStack(spacing: appState.preferences.compactMenuBar ? 6 : 10) {
-                if appState.preferences.displayStyle == .iconOnly || targets.isEmpty {
-                    Image(systemName: "chart.bar.fill")
-                        .font(.system(size: 13, weight: .medium))
-                } else {
-                    ForEach(targets) { pid in
-                        HStack(spacing: 3) {
-                            ProviderIconView(provider: pid, size: 13.5)
-                            if let valueText = previewValueText(for: pid) {
-                                Text(valueText)
-                                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                            }
-                        }
-                    }
-                    if appState.preferences.displayStyle == .withTodayStats {
-                        Text(PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
-                            .font(.system(size: 12, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
+        let presentation = MenuBarPresentation(appState: appState)
+        return ScrollView(.horizontal) {
+            if let image = presentation.image() {
+                Image(nsImage: image)
+                    .renderingMode(.template)
+                    .fixedSize()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.quaternary.opacity(0.65), in: Capsule())
+                    .help(presentation.accessibilitySummary())
+                    .accessibilityLabel(presentation.accessibilitySummary())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(.quaternary.opacity(0.65), in: Capsule())
-            Spacer()
         }
+        .defaultScrollAnchor(.center, for: .alignment)
         .padding(.vertical, 4)
-    }
-
-    private func previewValueText(for pid: ProviderID) -> String? {
-        if let w = appState.primaryWindow(for: pid),
-           let pct = (appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
-            return "\(Int(pct.rounded()))%"
-        }
-        let selected = appState.preferences.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)
-        if selected.contains(.todayTokens),
-           let tok = appState.todaySummary.byProvider[pid]?.totalTokens,
-           tok > 0 {
-            return PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle)
-        }
-        return nil
     }
 
     @ViewBuilder

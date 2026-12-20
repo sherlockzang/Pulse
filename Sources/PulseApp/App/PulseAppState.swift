@@ -23,6 +23,17 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Codable, Se
     }
 }
 
+enum MenuBarDensity: String, CaseIterable {
+    case standard, compact, minimal
+    var title: String {
+        switch self {
+        case .standard: "标准"
+        case .compact: "精简"
+        case .minimal: "极简"
+        }
+    }
+}
+
 public enum UsageValueMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case remaining
     case used
@@ -61,6 +72,16 @@ public final class PulsePreferences {
     }
     public var currency: CurrencyCode {
         didSet { defaults.set(currency.rawValue, forKey: "display.currency") }
+    }
+    var menuBarDensity: MenuBarDensity {
+        didSet { defaults.set(menuBarDensity.rawValue, forKey: "menuBar.density") }
+    }
+    private var accountLabels: [String: Bool] {
+        didSet { defaults.set(accountLabels, forKey: "menuBar.accountLabels") }
+    }
+    var showMenuBarAccount: Bool {
+        get { accountLabels[menuBarDensity.rawValue] ?? (menuBarDensity == .standard) }
+        set { accountLabels[menuBarDensity.rawValue] = newValue }
     }
     public var compactMenuBar: Bool {
         didSet { defaults.set(compactMenuBar, forKey: "menuBar.compact") }
@@ -154,6 +175,8 @@ public final class PulsePreferences {
         self.refreshIntervalSeconds = savedInterval >= 15 ? savedInterval : 60
         self.wakeRefreshEnabled = defaults.object(forKey: "refresh.onWake") as? Bool ?? true
         self.currency = CurrencyCode(rawValue: defaults.string(forKey: "display.currency") ?? "") ?? .USD
+        self.menuBarDensity = MenuBarDensity(rawValue: defaults.string(forKey: "menuBar.density") ?? "") ?? .standard
+        self.accountLabels = defaults.dictionary(forKey: "menuBar.accountLabels") as? [String: Bool] ?? [:]
         self.compactMenuBar = defaults.object(forKey: "menuBar.compact") as? Bool ?? false
 
         if let rawTracked = defaults.stringArray(forKey: "providers.tracked") {
