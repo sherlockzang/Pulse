@@ -116,9 +116,11 @@ if (-not $SkipPack) {
     & vpk @VpkArgs
     if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
 
-    # Generate architecture+channel-scoped manifest JSON (prevents x64/arm64 release collisions)
+    # Generate architecture+channel-scoped manifest JSON (include ONLY current-version .nupkg + .exe + .zip)
     $Assets = @()
-    foreach ($f in Get-ChildItem $VelopackOut -File | Where-Object { $_.Extension -in @(".exe", ".nupkg", ".zip") }) {
+    foreach ($f in Get-ChildItem $VelopackOut -File | Where-Object {
+        ($_.Extension -in @(".exe", ".zip")) -or ($_.Extension -eq ".nupkg" -and $_.Name -like "*$Version*")
+    }) {
         $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $Assets += [ordered]@{
             fileName = $f.Name

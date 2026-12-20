@@ -32,6 +32,10 @@ public sealed class PulseAppState : IDisposable
     public PulseUpdateService Updater { get; }
 
     public ConcurrentDictionary<ProviderId, ProviderQuotaState> QuotaStates { get; } = new();
+    public CodexAccountDirectory CodexAccounts { get; private set; } = CodexAccountDirectory.Empty;
+    public ConcurrentDictionary<string, ProviderQuotaState> CodexAccountStates { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? SelectedCodexAccountId => CodexAccounts.SelectedId(Preferences.CodexPinnedAccountId, null);
+    public ConcurrentDictionary<string, QuotaPace> QuotaPaces { get; } = new(StringComparer.OrdinalIgnoreCase);
     public TodayMenuSummary TodaySummary { get; private set; } = TodayMenuSummary.Empty;
     public Dictionary<ProviderId, (long Tokens, int Sessions)> Recent30dByProvider { get; private set; } = new();
     public HashSet<ProviderId> ProvidersWithUsageEvents { get; private set; } = [];
@@ -59,7 +63,11 @@ public sealed class PulseAppState : IDisposable
     public TimeRangePreset SelectedRangePreset { get; set; } = TimeRangePreset.Days30;
     public DateTimeOffset CustomStartDate { get; set; } = DateTimeOffset.Now.AddDays(-29);
     public DateTimeOffset CustomEndDate { get; set; } = DateTimeOffset.Now;
+    public bool CustomRangeExclusiveEnd { get; set; }
+    public bool FullCalendarHeatmapMode { get; set; }
     public ProviderId? SelectedProviderFilter { get; set; }
+    public ModelCompany? SelectedCompanyFilter { get; set; }
+    public string? SelectedModelFilter { get; set; }
     public string? SelectedBucketId { get; set; }
     public string? SelectedProjectId { get; set; }
     public string ProjectSearchQuery { get; set; } = "";
@@ -123,7 +131,13 @@ public sealed class PulseAppState : IDisposable
             new CustomCreditsGatewayConfig(
                 Preferences.CustomGatewayUrl,
                 Preferences.CustomGatewayName,
-                double.TryParse(Preferences.CustomGatewayDailyLimit, out var lim) ? lim : null));
+                double.TryParse(Preferences.CustomGatewayDailyLimit, out var lim) ? lim : null,
+                double.TryParse(Preferences.CustomGatewayWeeklyLimit, out var wlim) ? wlim : null,
+                double.TryParse(Preferences.CustomGatewayMonthlyLimit, out var mlim) ? mlim : null,
+                Preferences.CustomGatewayDeriveLimits,
+                Math.Clamp(Preferences.CustomGatewayWeekStart, 1, 7),
+                Math.Clamp(Preferences.CustomGatewayMonthStart, 1, 28),
+                Preferences.CustomGatewayTimeZone));
         _adapters[ProviderId.Muse] = new MuseProviderAdapter(Runner);
         _adapters[ProviderId.Cursor] = new PlaceholderProviderAdapter(ProviderId.Cursor, ProviderHealthStatus.Disconnected, "Cursor（低优先级占位）", "后续版本按需接入 Cursor Connect RPC");
         _adapters[ProviderId.Copilot] = new PlaceholderProviderAdapter(ProviderId.Copilot, ProviderHealthStatus.Disconnected, "GitHub Copilot（低优先级占位）", "后续版本按需接入 Copilot 配额");
@@ -336,7 +350,32 @@ public sealed class PulseAppState : IDisposable
             await Store.InsertQuotaSnapshotsAsync(res.Windows, ct).ConfigureAwait(false);
 
         var windows = res.Windows.Count > 0 ? res.Windows : QuotaStates[p].Windows;
-        QuotaStates[p] = new ProviderQuotaState(p, health, windows);
+        if (p == ProviderId.Codex && res.CodexAccounts is { } report)
+        {
+            CodexAccounts = report.Directory;
+            CodexAccountStates.Clear();
+            foreach (var (acctId, acctState) in report.States)
+                CodexAccountStates[acctId] = acctState;
+
+            var selId = SelectedCodexAccountId;
+            if (!string.IsNullOrEmpty(selId) && report.States.TryGetValue(selId, out var selState))
+                QuotaStates[ProviderId.Codex] = selState;
+            else
+                QuotaStates[ProviderId.Codex] = new ProviderQuotaState(p, health, report.Directory.Accounts.Count == 0 ? [] : windows);
+        }
+        else
+        {
+            QuotaStates[p] = new ProviderQuotaState(p, health, windows);
+        }
+
+        // Recompute real 60m QuotaPace for each active window
+        foreach (var w in windows)
+        {
+            if (w.Provider == ProviderId.CustomCredits) { QuotaPaces.TryRemove(w.Id, out _); continue; }
+            var pace = await Store.ComputeQuotaPaceAsync(w, ct).ConfigureAwait(false);
+            if (pace is not null) QuotaPaces[w.Id] = pace;
+            else QuotaPaces.TryRemove(w.Id, out _);
+        }
 
         var isStale = health.Status is ProviderHealthStatus.Stale or ProviderHealthStatus.Disconnected or ProviderHealthStatus.PermissionDenied;
         if (res.Windows.Count > 0 && !isStale && IsOnline)
@@ -344,6 +383,30 @@ public sealed class PulseAppState : IDisposable
             var alerts = await AlertEngine.EvaluateAsync(res.Windows, Preferences.Alerts, IsOnline, isStale, Store, now, ct).ConfigureAwait(false);
             if (alerts.Count > 0) AlertsTriggered?.Invoke(alerts);
         }
+    }
+
+    public void SelectCodexAccountPin(string? accountId)
+    {
+        Preferences.CodexPinnedAccountId = string.IsNullOrEmpty(accountId) ? null : accountId;
+        SavePreferences();
+        var selId = SelectedCodexAccountId;
+        if (!string.IsNullOrEmpty(selId) && CodexAccountStates.TryGetValue(selId, out var selState))
+            QuotaStates[ProviderId.Codex] = selState;
+        _ = RefreshWidgetSnapshotAsync();
+        NotifyChanged();
+    }
+
+    public async Task ClearAllFiltersAsync()
+    {
+        SelectedRangePreset = TimeRangePreset.Days30;
+        CustomRangeExclusiveEnd = false;
+        SelectedProviderFilter = null;
+        SelectedCompanyFilter = null;
+        SelectedModelFilter = null;
+        SelectedBucketId = null;
+        SelectedProjectId = null;
+        ProjectSearchQuery = "";
+        await ReloadReportsAsync().ConfigureAwait(false);
     }
 
     public void SetDashboardVisible(bool visible)
@@ -388,8 +451,8 @@ public sealed class PulseAppState : IDisposable
         if (HeatmapCells.Count == 0)
             HeatmapCells = await Store.FetchDailyTotalsAsync(DateTimeOffset.Now.AddDays(-370), ct: ct).ConfigureAwait(false);
 
-        var range = PulseDateHelpers.DateRange(SelectedRangePreset, customStart: CustomStartDate, customEnd: CustomEndDate);
-        var sel = new UsageSelection(SelectedProviderFilter, SelectedBucketId, SelectedProjectId, ProjectSearchQuery);
+        var range = PulseDateHelpers.DateRange(SelectedRangePreset, customStart: CustomStartDate, customEnd: CustomEndDate, exclusiveEnd: CustomRangeExclusiveEnd);
+        var sel = new UsageSelection(SelectedProviderFilter, SelectedBucketId, SelectedProjectId, ProjectSearchQuery, null, SelectedCompanyFilter, SelectedModelFilter);
         ActiveReport = await engine.BuildReportAsync(Store, range.Start, range.End, range.IsHourly, ProjectGroups, Subscriptions, sel, ExchangeRates, ct).ConfigureAwait(false);
         UnfilteredRangeReport = sel.IsFiltered
             ? await engine.BuildReportAsync(Store, range.Start, range.End, range.IsHourly, ProjectGroups, Subscriptions, null, ExchangeRates, ct).ConfigureAwait(false)

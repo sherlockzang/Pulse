@@ -427,6 +427,47 @@ public sealed class QuickPanelWindow : Window
         {
             body.Children.Add(BuildTodayUsageBody(pid));
         }
+        else if (pid == ProviderId.Codex && _state.CodexAccounts.Accounts.Count > 1)
+        {
+            // v2.7.0 multi-account Codex quick list (click to pin/unpin display account — read-only!)
+            foreach (var acct in _state.CodexAccounts.Accounts)
+            {
+                if (!_state.CodexAccountStates.TryGetValue(acct.Id, out var aState)) continue;
+                var isPinnedAcct = string.Equals(_state.Preferences.CodexPinnedAccountId, acct.Id, StringComparison.OrdinalIgnoreCase);
+                var isSelected = string.Equals(_state.SelectedCodexAccountId, acct.Id, StringComparison.OrdinalIgnoreCase);
+                var aRow = new StackPanel { Spacing = 5, Padding = new Thickness(6), Background = new SolidColorBrush(isSelected ? Color.FromArgb(26, 76, 141, 246) : Colors.Transparent) };
+                var aHead = new Grid { ColumnSpacing = 6 };
+                aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                aHead.Children.Add(new TextBlock { Text = $"{acct.DisplayName(_state.Preferences.CodexAccountNotes)}{(isPinnedAcct ? " 📌" : isSelected ? " · 当前" : "")}", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                var pinToggle = new Button { Content = isPinnedAcct ? "取消固定" : "固定", FontSize = 10, Padding = new Thickness(6, 1, 6, 1) };
+                var acctId = acct.Id;
+                pinToggle.Click += (_, _) => { _state.SelectCodexAccountPin(isPinnedAcct ? null : acctId); Render(); };
+                Grid.SetColumn(pinToggle, 1);
+                aHead.Children.Add(pinToggle);
+                aRow.Children.Add(aHead);
+
+                var wins = aState.DisplayWindows.Where(w => w.PoolId == "codex").ToList();
+                if (wins.Count > 0)
+                {
+                    var wGrid = new Grid { ColumnSpacing = 10 };
+                    for (var i = 0; i < wins.Count; i++)
+                    {
+                        wGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        var t = BuildQuotaTile(pid, wins[i], showRem, now, aState.Health.Status == ProviderHealthStatus.Stale);
+                        Grid.SetColumn(t, i);
+                        wGrid.Children.Add(t);
+                    }
+                    aRow.Children.Add(wGrid);
+                }
+                else
+                {
+                    aRow.Children.Add(new TextBlock { Text = aState.Health.ErrorMessage ?? "等待同步", FontSize = 10, Opacity = 0.65 });
+                }
+                aRow.Children.Add(BuildCodexResetCardsRow(aState.ResetCardWindow, expanded, now));
+                body.Children.Add(new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.FromArgb(30, 128, 128, 128)), Child = aRow });
+            }
+        }
         else if (st.DisplayWindows.Count > 0)
         {
             // Group into paired pool rows (Antigravity strictly Gemini -> Claude / GPT -> Argon!)
@@ -542,19 +583,32 @@ public sealed class QuickPanelWindow : Window
 
         panel.Children.Add(new QuotaProgressTrack(val / 100.0, used / 100.0, w.ExpectedUsedFraction(now), 7, showRem, atRisk, isStale));
 
-        var ex = w.ProjectedExhaustion();
+        var ex = !isStale && _state.QuotaPaces.TryGetValue(w.Id, out var pace) && pace.IsFresh(now)
+            ? pace.Exhaustion(now)
+            : (!isStale ? w.ProjectedExhaustion() : null);
         var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
-        string sub;
-        if (atRisk && ex.HasValue)
-            sub = $"⏳ 预计 {PulseDateHelpers.CompactCountdown(ex, now)} 用完 · 重置 {cd ?? "待确认"}";
-        else if (cd is not null)
-            sub = $"重置 {cd}";
-        else if (w.ResetsAt.HasValue && w.ResetsAt.Value <= now)
-            sub = "已到重置时间，待确认";
-        else
-            sub = "暂无重置时间";
 
-        panel.Children.Add(new TextBlock { Text = sub, FontSize = 10, Opacity = 0.65, Foreground = atRisk ? PulseColors.Brush(PulseColors.WarmAmber) : null });
+        // v3.0: Always display reset countdown FIRST; append verified pace forecast on a separate line
+        string resetLine;
+        if (cd is not null)
+            resetLine = $"重置 {cd}";
+        else if (w.ResetsAt.HasValue && w.ResetsAt.Value <= now)
+            resetLine = "已到重置时间，待确认";
+        else
+            resetLine = "暂无重置时间";
+
+        panel.Children.Add(new TextBlock { Text = resetLine, FontSize = 10, Opacity = 0.68 });
+        if (ex.HasValue)
+        {
+            var exCd = PulseDateHelpers.CompactCountdown(ex, now);
+            if (exCd is not null)
+            {
+                var rateNote = _state.QuotaPaces.TryGetValue(w.Id, out var pInfo) && pInfo.IsFresh(now)
+                    ? $"（约 {pInfo.PointsPerHour:F1}%/h）"
+                    : "";
+                panel.Children.Add(new TextBlock { Text = $"⏳ 预计 {exCd} 用完{rateNote}", FontSize = 10, Foreground = PulseColors.Brush(PulseColors.WarmAmber) });
+            }
+        }
         return panel;
     }
 

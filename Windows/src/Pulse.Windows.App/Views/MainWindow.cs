@@ -104,14 +104,8 @@ public sealed class MainWindow : Window
         var toolbar = BuildToolbar();
         rightRoot.Children.Add(toolbar);
 
-        var clearFilterBtn = new Button { Content = "清除筛选", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
-        clearFilterBtn.Click += (_, _) =>
-        {
-            _state.SelectedProviderFilter = null;
-            _state.SelectedBucketId = null;
-            _state.SelectedProjectId = null;
-            _ = _state.ReloadReportsAsync();
-        };
+        var clearFilterBtn = new Button { Content = "清除全部筛选", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+        clearFilterBtn.Click += (_, _) => { _ = _state.ClearAllFiltersAsync(); };
         var bannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _filterBannerText, clearFilterBtn } };
         _filterBanner.Margin = new Thickness(20, 0, 20, 6);
         _filterBanner.Padding = new Thickness(12, 6, 12, 6);
@@ -371,7 +365,13 @@ public sealed class MainWindow : Window
             if (!_state.QuotaStates.TryGetValue(pid, out var st) || st.DisplayWindows.Count == 0) continue;
             var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session");
             var ww = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "weekly");
-            lines.Add($"{pid.Abbreviation()}  5h:{(w5?.EffectiveRemainingPercent is { } p5 ? $"{p5:F0}%" : "—")}  周:{(ww?.EffectiveRemainingPercent is { } pw ? $"{pw:F0}%" : "—")}");
+            var label = pid.Abbreviation();
+            if (pid == ProviderId.Codex && _state.CodexAccounts.Accounts.Count > 1 && _state.SelectedCodexAccountId is { } selId)
+            {
+                var acct = _state.CodexAccounts.Accounts.FirstOrDefault(a => a.Id == selId);
+                if (acct is not null) label = $"Codex({acct.DisplayName(_state.Preferences.CodexAccountNotes)})";
+            }
+            lines.Add($"{label}  5h:{(w5?.EffectiveRemainingPercent is { } p5 ? $"{p5:F0}%" : "—")}  周:{(ww?.EffectiveRemainingPercent is { } pw ? $"{pw:F0}%" : "—")}");
         }
         _quotaCardText.Text = lines.Count > 0 ? string.Join("\n", lines) : "点击查看实时配额";
         _footerStatus.Text = $"{(_state.IsRefreshing ? "正在同步…" : $"更新于 {(_state.LastUpdatedAt?.ToLocalTime().ToString("HH:mm") ?? "—")}")} · v{_state.Updater.CurrentVersion}";
@@ -386,6 +386,8 @@ public sealed class MainWindow : Window
         // Active filter / drilldown clear banner
         var filters = new List<string>();
         if (_state.SelectedProviderFilter.HasValue) filters.Add($"平台：{_state.SelectedProviderFilter.Value.DisplayName()}");
+        if (_state.SelectedCompanyFilter.HasValue) filters.Add($"公司：{_state.SelectedCompanyFilter.Value.DisplayName()}");
+        if (!string.IsNullOrEmpty(_state.SelectedModelFilter)) filters.Add($"模型：{_state.SelectedModelFilter}");
         if (!string.IsNullOrEmpty(_state.SelectedBucketId)) filters.Add($"时段：{_state.SelectedBucketId}");
         if (!string.IsNullOrEmpty(_state.SelectedProjectId)) filters.Add($"项目：{_state.SelectedProjectId}");
         if (filters.Count > 0 && _activePage != "quotas")

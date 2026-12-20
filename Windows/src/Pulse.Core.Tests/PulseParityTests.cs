@@ -512,4 +512,137 @@ public sealed class PulseParityTests(ITestOutputHelper output)
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    // =========================================================================
+    // Pulse v2.7.0 + v3.0.0 Regression Tests
+    // =========================================================================
+
+    [Fact]
+    public void CodexAccounts_DeduplicatesAndResolvesPinFallback()
+    {
+        Assert.Equal("Work Main", Pulse.Core.Providers.CodexAccount.CleanNote("  Work   Main  "));
+        var a1 = new Pulse.Core.Providers.CodexAccount("hash-aaa1", "", "dev@example.com", "#4C8DF6", []);
+        var a2 = new Pulse.Core.Providers.CodexAccount("hash-bbb2", "Personal", "p@privaterelay.appleid.com", "#22B8A6", []);
+        Assert.Equal("dev", a1.DisplayName(null));
+        Assert.Equal("主力账号", a1.DisplayName(new Dictionary<string, string> { ["hash-aaa1"] = "主力账号" }));
+        Assert.Equal("Personal", a2.FallbackName);
+
+        var dir = new Pulse.Core.Providers.CodexAccountDirectory([a1, a2], StandardId: a1.Id, RecentId: a2.Id, CustomId: null);
+        Assert.Equal(a2.Id, dir.SelectedId(pin: a2.Id, active: a1.Id));
+        // Signed-out pinned account falls back to StandardId automatically
+        Assert.Equal(a1.Id, dir.SelectedId(pin: "signed-out-id", active: null));
+
+        // JWT presentation claim extraction (no verification / display only)
+        var payload = Convert.ToBase64String(Encoding.UTF8.GetBytes("""{"https://api.openai.com/auth":{"chatgpt_account_id":"acct_123"},"email":"u@openai.com"}"""))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var (aid, email) = Pulse.Core.Providers.CodexAccountSource.ReadJwtIdentity($"hdr.{payload}.sig");
+        Assert.Equal("acct_123", aid);
+        Assert.Equal("u@openai.com", email);
+    }
+
+    [Fact]
+    public async Task QuotaPace_RequiresThreeSamplesTenMinutesTwoIncreases()
+    {
+        var dbPath = TempDbPath();
+        var dir = Path.GetDirectoryName(dbPath)!;
+        try
+        {
+            using var store = new PulseSqliteStore(dbPath);
+            var start = new DateTimeOffset(2026, 12, 20, 4, 0, 0, TimeSpan.Zero);
+            var reset = start.AddHours(5);
+            var s1 = new QuotaWindowSnapshot(ProviderId.Antigravity, "acct", "gemini", "Gemini", "session", "5 小时", 300, 90, 10, reset, null, null, null, null, null, "antigravity_official_cli", start.AddMinutes(30), StartsAt: start);
+            var s2 = s1 with { RemainingPercent = 82, UsedPercent = 18, CapturedAt = start.AddMinutes(40) };
+            var s3 = s1 with { RemainingPercent = 70, UsedPercent = 30, CapturedAt = start.AddMinutes(50) };
+
+            await store.InsertQuotaSnapshotsAsync([s1, s2]);
+            var pace = await store.ComputeQuotaPaceAsync(s3);
+            Assert.NotNull(pace);
+            Assert.Equal(3, pace!.Samples);
+            Assert.Equal(20.0, pace.Change, precision: 2);
+            Assert.Equal(60.0, pace.PointsPerHour, precision: 1);
+            Assert.True(pace.IsFresh(s3.CapturedAt.AddMinutes(2)));
+            Assert.False(pace.IsFresh(s3.CapturedAt.AddMinutes(20)));
+            Assert.NotNull(pace.Exhaustion(s3.CapturedAt.AddMinutes(2)));
+
+            // Recovery resets pace calculation
+            var sDrop = s1 with { RemainingPercent = 95, UsedPercent = 5, CapturedAt = start.AddMinutes(45) };
+            await store.InsertQuotaSnapshotsAsync([sDrop]);
+            Assert.Null(await store.ComputeQuotaPaceAsync(s3));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void GatewayBudget_ComputesPeriodsDerivesLimitsAndRefusesMissingHistory()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 6, 0, 0, TimeSpan.Zero); // 2026-12-20 14:00 UTC+8
+        using var doc = JsonDocument.Parse("""{"window":"today","data":[{"credit":4.5,"total_tokens":1000},{"credit":null,"total_tokens":0}]}""");
+        var today = GatewayBudget.Today(doc.RootElement);
+        Assert.Equal(4.5, today!.Value, precision: 4);
+
+        var badHist = GatewayBudget.History(Encoding.UTF8.GetBytes("""{"data":[{"date":"2026-12-19","credit":3},{"date":"2026-12-19","credit":4}]}"""));
+        Assert.Empty(badHist);
+        var mockHist = GatewayBudget.History(Encoding.UTF8.GetBytes("""{"mock":true,"data":[{"date":"2026-12-19","credit":3}]}"""));
+        Assert.Empty(mockHist);
+
+        var cfg = new Pulse.Core.Providers.CustomCreditsGatewayConfig("https://gw.test", "测试网关", DailyLimit: 10.0, DeriveLimits: true, WeekStart: 2, MonthStart: 1, TimeZoneId: "UTC+8");
+        var wins = GatewayBudget.Windows(cfg, now, "acct-gw", today: 4.5, reportedLimit: null, history: new Dictionary<string, double>());
+        Assert.Equal(3, wins.Count); // Day, derived Week (70), derived Month (310)
+        Assert.Equal(4.5, wins[0].BillingUsed!.Value, precision: 2);
+        Assert.Equal(10.0, wins[0].BillingLimit!.Value, precision: 2);
+        // Prior days missing => weekly & monthly BillingUsed MUST be null (never interpolated!)
+        Assert.Null(wins[1].BillingUsed);
+        Assert.Equal(70.0, wins[1].BillingLimit!.Value, precision: 2);
+        Assert.Null(wins[2].BillingUsed);
+        Assert.Equal(310.0, wins[2].BillingLimit!.Value, precision: 2);
+        Assert.False(wins[1].IsEmptyPool);
+    }
+
+    [Fact]
+    public async Task TrendSeries_EarliestPeakTie_ActiveOnlyMean_AndSessionMatching()
+    {
+        var dbPath = TempDbPath();
+        var dir = Path.GetDirectoryName(dbPath)!;
+        try
+        {
+            using var store = new PulseSqliteStore(dbPath);
+            var t0 = new DateTimeOffset(2026, 12, 20, 2, 0, 0, TimeSpan.Zero);
+            var t1 = t0.AddHours(2);
+            await store.UpsertUsageEventsAsync(
+            [
+                new UsageEvent("tr1", ProviderId.Codex, "h", "codex_tur", "s1", null, @"C:\repo\a", "gpt-6.3-astra", t0, PulseDateHelpers.ToLocalDay(t0), 10, 1000, 0, 0, 200, 0, 1200),
+                new UsageEvent("tr2", ProviderId.Antigravity, "h", "agy", "s2", null, @"C:\repo\a", "gemini-4-hydrogen", t1, PulseDateHelpers.ToLocalDay(t1), 12, 1000, 0, 0, 200, 0, 1200),
+                // Secondary model inside s1 (to verify SessionSummary.Matches keeps full session!)
+                new UsageEvent("tr3", ProviderId.Codex, "h", "codex_tur", "s1", null, @"C:\repo\a", "gpt-6.2-sol", t0.AddMinutes(5), PulseDateHelpers.ToLocalDay(t0), 10, 300, 0, 0, 100, 0, 400)
+            ]);
+
+            var engine = new AnalyticsEngine(PricingEngine.LoadDefault());
+            var range = PulseDateHelpers.DateRange(TimeRangePreset.Custom, customStart: t0.AddHours(-1), customEnd: t1.AddHours(1), exclusiveEnd: true);
+            var report = await engine.BuildReportAsync(store, range.Start, range.End, true, [], [], new UsageSelection(Company: ModelCompany.OpenAI));
+            Assert.Equal(1600, report.Cost.TotalTokens);
+            Assert.NotEmpty(report.ResolvedProjectOptions);
+
+            var full = await engine.BuildReportAsync(store, range.Start, range.End, true, [], []);
+            var series = TrendSeries.Build(full, TrendScale.Hour);
+            Assert.Equal(2, series.ActiveCount);
+            Assert.Equal(1400, series.AverageActiveTokens);
+            Assert.Equal(1600, series.Peak!.Sample.Tokens);
+
+            var s1 = full.Sessions.First(s => s.SessionId == "s1");
+            Assert.True(s1.Matches("gpt-6.2-sol", ModelCompany.OpenAI, "repo"));
+            Assert.False(s1.Matches("gemini-4-hydrogen", null, ""));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void PulseDateHelpers_ExclusiveEnd_UsesHalfOpenInterval()
+    {
+        var start = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.FromHours(8));
+        var end = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.FromHours(8));
+        var (s, e, isHourly) = PulseDateHelpers.DateRange(TimeRangePreset.Custom, customStart: start, customEnd: end, exclusiveEnd: true);
+        Assert.Equal(start, s);
+        Assert.Equal(end, e);
+        Assert.True(isHourly);
+    }
 }

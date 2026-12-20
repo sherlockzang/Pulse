@@ -298,6 +298,9 @@ public sealed class AnalyticsEngine
         private readonly Dictionary<ProviderId, (long Tok, double Usd, int Cnt, HashSet<string> Models, bool Unp)> _providers = new();
         private readonly Dictionary<ModelCompany, (long Tok, long Cached, long Inp, double Usd, int Cnt, HashSet<string> Models, bool Unp)> _companies = new();
         private readonly Dictionary<string, ProjectAcc> _projects = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, ProjectChoice> _projectOptions = new(StringComparer.Ordinal);
+        private readonly ActivityDays _activity = new();
+        private readonly Dictionary<DateTimeOffset, TrendSample> _trendSamples = new();
         private readonly Dictionary<string, SessionAcc> _sessions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, EffortAcc> _efforts = new(StringComparer.Ordinal);
         private readonly List<double> _ttftSamples = [];
@@ -326,8 +329,31 @@ public sealed class AnalyticsEngine
 
         public void Ingest(UsageEvent ev)
         {
-            if (!PulseSqliteStore.MatchesSelection(ev, _selection, _groups)) return;
             var pr = _engine.Pricing.EstimateCost(ev);
+            if (_cycleBounds.TryGetValue(ev.Provider, out var cb) && ev.Timestamp >= cb.Start && ev.Timestamp < cb.End && pr.IsPriced)
+            {
+                _cycleUsd[ev.Provider] = _cycleUsd.GetValueOrDefault(ev.Provider) + pr.EstimatedUsd;
+            }
+
+            // Re-anchor event day/hour to active TimeZoneInfo
+            var localDt = TimeZoneInfo.ConvertTime(ev.Timestamp, _engine.TimeZone);
+            var localDay = localDt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var localHour = localDt.Hour;
+            var localizedEv = ev with { LocalDay = localDay, LocalHour = localHour };
+
+            // 1. Global scope filter (date range + provider + company)
+            if (ev.Timestamp < _start || ev.Timestamp >= _end) return;
+            if (_selection?.Provider.HasValue == true && ev.Provider != _selection.Provider.Value) return;
+            if (_selection?.Company.HasValue == true && ModelCompanyExtensions.Classify(ev.ModelId, ev.Provider) != _selection.Company.Value) return;
+
+            // Collect project choices BEFORE project filtering so the dropdown never loses items
+            var (projKey, projName) = PulseSqliteStore.ResolveProjectIdentity(ev.ProjectPath, _groups);
+            if (!_projectOptions.ContainsKey(projKey))
+                _projectOptions[projKey] = new ProjectChoice(projKey, projName);
+
+            // 2. Remaining selection filters (project, bucket, query, model, sessionIds)
+            if (!PulseSqliteStore.MatchesSelection(localizedEv, _selection, _groups)) return;
+
             var fresh = Math.Max(0, ev.InputTokens - ev.CachedInputTokens - ev.CacheWriteTokens);
             var outTotal = ev.ReasoningIncludedInOutput ? ev.OutputTokens : ev.OutputTokens + ev.ReasoningOutputTokens;
 
@@ -338,7 +364,7 @@ public sealed class AnalyticsEngine
             _out += outTotal;
             _reason += ev.ReasoningOutputTokens;
             _eventCount++;
-            _activeDays.Add(ev.LocalDay);
+            _activeDays.Add(localDay);
 
             if (ev.IsApiBilled && ev.ActualCostUsd.HasValue)
                 _actualBill += ev.ActualCostUsd.Value;
@@ -348,10 +374,6 @@ public sealed class AnalyticsEngine
                 _pricedTok += ev.TotalTokens;
                 _estUsd += pr.EstimatedUsd;
                 _savedUsd += pr.CacheSavingsUsd;
-                if (_cycleBounds.TryGetValue(ev.Provider, out var cb) && ev.Timestamp >= cb.Start && ev.Timestamp < cb.End)
-                {
-                    _cycleUsd[ev.Provider] = _cycleUsd.GetValueOrDefault(ev.Provider) + pr.EstimatedUsd;
-                }
             }
             else
             {
@@ -359,16 +381,22 @@ public sealed class AnalyticsEngine
                 _unpricedModels.Add(ev.ModelId);
             }
 
-            if (ev.LocalHour is >= 0 and < 24) _hourly[ev.LocalHour] += ev.TotalTokens;
-            var localDt = TimeZoneInfo.ConvertTime(ev.Timestamp, _engine.TimeZone);
+            // Zoomable 30-min TrendSample & filtered ActivityDays
+            var slot = TrendSample.FloorHalfHour(ev.Timestamp, _engine.TimeZone);
+            if (!_trendSamples.TryGetValue(slot, out var tsamp))
+                _trendSamples[slot] = tsamp = new TrendSample();
+            tsamp.Add(localizedEv, pr.IsPriced ? pr.EstimatedUsd : null);
+            _activity.Add(localDay, PulseDateHelpers.LocalMidnight(localDt.Date, _engine.TimeZone), ev.Provider, ev.TotalTokens, pr.IsPriced ? pr.EstimatedUsd : 0);
+
+            if (localHour is >= 0 and < 24) _hourly[localHour] += ev.TotalTokens;
             var wd = ((int)localDt.DayOfWeek + 6) % 7; // Mon=0..Sun=6
             _weekday[wd] += ev.TotalTokens;
 
             // Bucket
-            var bId = _isHourly ? $"{ev.LocalDay} {ev.LocalHour:D2}:00" : ev.LocalDay;
-            var bLabel = _isHourly ? $"{ev.LocalHour:D2}:00" : (ev.LocalDay.Length >= 5 ? ev.LocalDay[5..] : ev.LocalDay);
+            var bId = _isHourly ? $"{localDay} {localHour:D2}:00" : localDay;
+            var bLabel = _isHourly ? $"{localHour:D2}:00" : (localDay.Length >= 5 ? localDay[5..] : localDay);
             if (!_buckets.TryGetValue(bId, out var b))
-                _buckets[bId] = b = new BucketAcc(bId, bLabel, _isHourly ? new DateTimeOffset(localDt.Date.AddHours(ev.LocalHour), localDt.Offset) : new DateTimeOffset(localDt.Date, localDt.Offset));
+                _buckets[bId] = b = new BucketAcc(bId, bLabel, _isHourly ? new DateTimeOffset(localDt.Date.AddHours(localHour), localDt.Offset) : PulseDateHelpers.LocalMidnight(localDt.Date, _engine.TimeZone));
             b.Total += ev.TotalTokens; b.Fresh += fresh; b.Cached += ev.CachedInputTokens; b.Cw += ev.CacheWriteTokens;
             b.Out += outTotal; b.Reason += ev.ReasoningOutputTokens; b.Usd += pr.IsPriced ? pr.EstimatedUsd : 0; b.Count++;
             if (!pr.IsPriced) b.HasUnpriced = true;
@@ -401,7 +429,6 @@ public sealed class AnalyticsEngine
             _companies[comp] = cv;
 
             // Project
-            var (projKey, projName) = PulseSqliteStore.ResolveProjectIdentity(ev.ProjectPath, _groups);
             var isUncls = projKey == "__unclassified__";
             var isGrp = projKey.StartsWith("group:", StringComparison.Ordinal);
             if (!_projects.TryGetValue(projKey, out var pa))
@@ -409,9 +436,10 @@ public sealed class AnalyticsEngine
             if (!string.IsNullOrEmpty(ev.ProjectPath)) pa.Paths.Add(ev.ProjectPath);
             pa.Total += ev.TotalTokens; pa.Fresh += fresh; pa.Cached += ev.CachedInputTokens; pa.Cw += ev.CacheWriteTokens;
             pa.Out += outTotal; pa.Reason += ev.ReasoningOutputTokens; pa.Usd += pr.IsPriced ? pr.EstimatedUsd : 0;
+            if (!pr.IsPriced) pa.UnpricedEvents++;
             pa.Count++; pa.Turns += ev.TurnCount; pa.Compactions += ev.CompactionCount;
             pa.Sessions.Add($"{ev.Provider.ToIdString()}:{ev.SessionId}");
-            pa.Days.Add(ev.LocalDay);
+            pa.Days.Add(localDay);
 
             // Session
             var sKey = $"{ev.Provider.ToIdString()}:{ev.SessionId}";
@@ -507,7 +535,7 @@ public sealed class AnalyticsEngine
             var projList = _projects.Values
                 .OrderBy(p => p.IsUnclassified ? 1 : 0)
                 .ThenByDescending(p => p.Total)
-                .Select(p => new ProjectSummary(p.Id, p.Name, p.IsUnclassified, p.IsGrouped, p.Paths.OrderBy(x => x).ToList(), p.Total, p.Fresh, p.Cached, p.Cw, p.Out, p.Reason, p.Usd, p.Count, p.Sessions.Count, p.Days.Count, p.Turns, p.Compactions))
+                .Select(p => new ProjectSummary(p.Id, p.Name, p.IsUnclassified, p.IsGrouped, p.Paths.OrderBy(x => x).ToList(), p.Total, p.Fresh, p.Cached, p.Cw, p.Out, p.Reason, p.Usd, p.Count, p.Sessions.Count, p.Days.Count, p.Turns, p.Compactions, p.UnpricedEvents))
                 .ToList();
 
             var sessList = _sessions.Values
@@ -577,11 +605,17 @@ public sealed class AnalyticsEngine
                     return new ProjectHabitSummary(p.Id, p.DisplayName, p.SessionCount, p.TurnCount, p.CompactionCount, avgTurns, compRate, p.TotalTokens, risk, rec);
                 }).ToList();
 
+            var sortedProjectOptions = _projectOptions.Values
+                .OrderBy(p => p.Id == "__unclassified__" ? 1 : 0)
+                .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
             return new AnalyticsReport(
                 _start, _end, _isHourly, cost, _eventCount, _activeDays.Count, curStreak, longStreak,
                 sortedBuckets.Select(b => new TimeBucketSummary(b.Id, b.Label, b.Start, b.Total, b.Fresh, b.Cached, b.Cw, b.Out, b.Reason, b.Usd, b.Count, b.HasUnpriced)).ToList(),
                 stacked, stackedKeys, sortedModels, provShares, compShares, projList, sessList,
-                _hourly, _weekday, circ, rois, perf, effList, habits);
+                _hourly, _weekday, circ, rois, perf, effList, habits,
+                sortedProjectOptions, _activity.ToCells(), _trendSamples);
         }
 
         private long SumHours(int from, int to)
@@ -631,7 +665,7 @@ public sealed class AnalyticsEngine
             public readonly HashSet<string> Paths = new(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> Sessions = new(StringComparer.Ordinal);
             public readonly HashSet<string> Days = new(StringComparer.Ordinal);
-            public long Total, Fresh, Cached, Cw, Out, Reason; public double Usd; public int Count, Turns, Compactions;
+            public long Total, Fresh, Cached, Cw, Out, Reason; public double Usd; public int Count, Turns, Compactions, UnpricedEvents;
         }
         private sealed class SessionAcc(ProviderId p, string sid, string pk, string pn, string? pp, DateTimeOffset ts)
         {

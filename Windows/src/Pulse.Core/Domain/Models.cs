@@ -485,7 +485,8 @@ public sealed record QuotaWindowSnapshot(
     public string Id => $"{Provider.ToIdString()}:{AccountHash}:{PoolId}:{WindowId}";
 
     public bool IsEmptyPool =>
-        RemainingPercent is null && UsedPercent is null && CreditsRemaining is null && CreditsUsd is null;
+        !(Provider == ProviderId.CustomCredits && BillingCurrency == "Credit")
+        && RemainingPercent is null && UsedPercent is null && CreditsRemaining is null && CreditsUsd is null && BillingUsed is null;
 
     public double? EffectiveUsedPercent =>
         UsedPercent ?? (RemainingPercent.HasValue ? Math.Clamp(100.0 - RemainingPercent.Value, 0, 100) : null);
@@ -541,6 +542,7 @@ public sealed record QuotaWindowSnapshot(
     /// </summary>
     public DateTimeOffset? ProjectedExhaustion(DateTimeOffset? measuredAt = null)
     {
+        if (Provider == ProviderId.CustomCredits) return null;
         var at = measuredAt ?? CapturedAt;
         if (ResetsAt is null || WindowMinutes is null || WindowMinutes <= 0) return null;
         var totalSec = WindowMinutes.Value * 60.0;
@@ -847,6 +849,36 @@ public sealed record ModelSummary(
     public ModelCompany Company => ModelCompanyExtensions.Classify(ModelId, Provider);
 }
 
+public sealed record QuotaPace(
+    QuotaWindowSnapshot Window,
+    int Samples,
+    double SpanSeconds,
+    double Change)
+{
+    public double PointsPerHour => SpanSeconds > 0 ? Change * 3600.0 / SpanSeconds : 0;
+
+    public bool IsFresh(DateTimeOffset now)
+    {
+        var age = (now - Window.CapturedAt).TotalSeconds;
+        return age >= 0 && age <= 900 && Window.ResetsAt.HasValue && Window.ResetsAt.Value > now;
+    }
+
+    public DateTimeOffset? Exhaustion(DateTimeOffset now)
+    {
+        if (!IsFresh(now)) return null;
+        var rem = Window.EffectiveRemainingPercent;
+        var pph = PointsPerHour;
+        if (!rem.HasValue || rem.Value <= 0 || !double.IsFinite(pph) || pph <= 0) return null;
+        var end = Window.CapturedAt.AddSeconds(rem.Value * 3600.0 / pph);
+        return end > now && Window.ResetsAt.HasValue && end < Window.ResetsAt.Value ? end : null;
+    }
+}
+
+public sealed record ProjectChoice(string Id, string DisplayName)
+{
+    public string MenuLabel => Id.StartsWith("path:", StringComparison.Ordinal) ? Id[5..] : DisplayName;
+}
+
 public sealed record ProjectSummary(
     string Id,
     string DisplayName,
@@ -864,8 +896,16 @@ public sealed record ProjectSummary(
     int SessionCount,
     int ActiveDays,
     int TurnCount,
-    int CompactionCount)
+    int CompactionCount,
+    int UnpricedEvents = 0)
 {
+    public ProjectChoice Choice => new(Id, DisplayName);
+
+    public string CostLabel(CurrencyCode currency, IReadOnlyDictionary<CurrencyCode, double>? fxRates)
+    {
+        if (EventCount > 0 && UnpricedEvents >= EventCount) return "未定价";
+        return (UnpricedEvents > 0 ? "≥ " : "") + PulseDateHelpers.FormatCurrency(EstimatedUsd, currency, fxRates);
+    }
     public double CacheHitRate
     {
         get
@@ -1055,8 +1095,15 @@ public sealed record AnalyticsReport(
     IReadOnlyList<SubscriptionRoiSummary> SubscriptionRois,
     SessionPerfSummary SessionPerf,
     IReadOnlyList<ModelEffortSummary> EffortSummaries,
-    IReadOnlyList<ProjectHabitSummary> ProjectHabits)
+    IReadOnlyList<ProjectHabitSummary> ProjectHabits,
+    IReadOnlyList<ProjectChoice>? ProjectOptions = null,
+    IReadOnlyList<DailyHeatmapCell>? FilteredDays = null,
+    IReadOnlyDictionary<DateTimeOffset, Pulse.Core.Aggregation.TrendSample>? TrendSamples = null)
 {
+    public IReadOnlyList<ProjectChoice> ResolvedProjectOptions => ProjectOptions ?? [];
+    public IReadOnlyList<DailyHeatmapCell> ResolvedFilteredDays => FilteredDays ?? [];
+    public IReadOnlyDictionary<DateTimeOffset, Pulse.Core.Aggregation.TrendSample> ResolvedTrendSamples =>
+        TrendSamples ?? new Dictionary<DateTimeOffset, Pulse.Core.Aggregation.TrendSample>();
     public static readonly AnalyticsReport Empty = new(
         DateTimeOffset.MinValue, DateTimeOffset.MinValue, false, CostBreakdown.Empty,
         0, 0, 0, 0, [], [], [], [], [], [], [], [],
@@ -1068,11 +1115,14 @@ public sealed record UsageSelection(
     string? BucketId = null,
     string? ProjectId = null,
     string? Query = null,
-    IReadOnlySet<string>? SessionIds = null)
+    IReadOnlySet<string>? SessionIds = null,
+    ModelCompany? Company = null,
+    string? ModelId = null)
 {
     public bool IsFiltered =>
         Provider.HasValue || !string.IsNullOrEmpty(BucketId) || !string.IsNullOrEmpty(ProjectId)
-        || !string.IsNullOrWhiteSpace(Query) || (SessionIds is { Count: > 0 });
+        || !string.IsNullOrWhiteSpace(Query) || (SessionIds is { Count: > 0 })
+        || Company.HasValue || !string.IsNullOrEmpty(ModelId);
 }
 
 public sealed record ProviderSyncResult(
@@ -1090,7 +1140,8 @@ public sealed record ProviderFetchResult(
     IReadOnlyList<QuotaWindowSnapshot> Windows,
     TimeSpan? RetryAfter = null,
     string? ErrorMessage = null,
-    string? DiagnosticsJson = null);
+    string? DiagnosticsJson = null,
+    Pulse.Core.Providers.CodexAccountReport? CodexAccounts = null);
 
 public sealed record ProviderServiceStatus(
     string Id,
@@ -1136,7 +1187,8 @@ public static class PulseDateHelpers
         DateTimeOffset? now = null,
         DateTimeOffset? customStart = null,
         DateTimeOffset? customEnd = null,
-        TimeZoneInfo? tz = null)
+        TimeZoneInfo? tz = null,
+        bool exclusiveEnd = false)
     {
         var zone = tz ?? TimeZoneInfo.Local;
         var current = TimeZoneInfo.ConvertTime(now ?? DateTimeOffset.Now, zone);
@@ -1151,14 +1203,19 @@ public static class PulseDateHelpers
             TimeRangePreset.Days30 => (LocalMidnight(current.Date.AddDays(-29), zone), todayEnd, false),
             TimeRangePreset.Days90 => (LocalMidnight(current.Date.AddDays(-89), zone), todayEnd, false),
             TimeRangePreset.All => (LocalMidnight(new DateTime(2020, 1, 1), zone), todayEnd, false),
-            TimeRangePreset.Custom => ComputeCustom(customStart, customEnd, todayStart, todayEnd, zone),
+            TimeRangePreset.Custom => ComputeCustom(customStart, customEnd, todayStart, todayEnd, zone, exclusiveEnd),
             _ => (LocalMidnight(current.Date.AddDays(-29), zone), todayEnd, false)
         };
     }
 
     private static (DateTimeOffset Start, DateTimeOffset End, bool IsHourly) ComputeCustom(
-        DateTimeOffset? s, DateTimeOffset? e, DateTimeOffset fallbackStart, DateTimeOffset fallbackEnd, TimeZoneInfo zone)
+        DateTimeOffset? s, DateTimeOffset? e, DateTimeOffset fallbackStart, DateTimeOffset fallbackEnd, TimeZoneInfo zone, bool exclusiveEnd)
     {
+        if (exclusiveEnd && s.HasValue && e.HasValue)
+        {
+            var endEx = e.Value > s.Value ? e.Value : s.Value;
+            return (s.Value, endEx, (endEx - s.Value).TotalHours <= 48.0);
+        }
         var start = s.HasValue ? LocalMidnight(TimeZoneInfo.ConvertTime(s.Value, zone).Date, zone) : LocalMidnight(fallbackStart.Date.AddDays(-29), zone);
         var end = e.HasValue ? LocalMidnight(TimeZoneInfo.ConvertTime(e.Value, zone).Date.AddDays(1), zone) : fallbackEnd;
         if (end <= start) end = LocalMidnight(start.Date.AddDays(1), zone);

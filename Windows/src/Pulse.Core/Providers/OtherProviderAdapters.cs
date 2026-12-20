@@ -263,7 +263,22 @@ public sealed class TokenHarborProviderAdapter : IProviderAdapter
     }
 }
 
-public sealed record CustomCreditsGatewayConfig(string BaseUrl, string DisplayName, double? DailyLimit);
+public sealed record CustomCreditsGatewayConfig(
+    string BaseUrl,
+    string DisplayName,
+    double? DailyLimit,
+    double? WeeklyLimit = null,
+    double? MonthlyLimit = null,
+    bool DeriveLimits = false,
+    int WeekStart = 2,
+    int MonthStart = 1,
+    string TimeZoneId = "UTC+8")
+{
+    public TimeZoneInfo ResolveTimeZone() =>
+        string.Equals(TimeZoneId, "local", StringComparison.OrdinalIgnoreCase)
+            ? TimeZoneInfo.Local
+            : TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8");
+}
 
 public sealed class CustomCreditsProviderAdapter : IProviderAdapter
 {
@@ -284,30 +299,52 @@ public sealed class CustomCreditsProviderAdapter : IProviderAdapter
         var cfg = _config();
         var key = _creds.Read("customCredits.apiKey");
         if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || string.IsNullOrWhiteSpace(key))
-            return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Disconnected, "未配置自定义网关", []);
+            return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Disconnected, cfg.DisplayName, [], ErrorMessage: "请在 设置 → 数据源 配置网关地址与 API Key");
+
+        var baseUrl = cfg.BaseUrl.Trim().TrimEnd('/');
+        var label = $"{cfg.DisplayName} · {cfg.ResolveTimeZone().DisplayName}";
+        if (new[] { cfg.DailyLimit, cfg.WeeklyLimit, cfg.MonthlyLimit }.Any(v => v.HasValue && (!double.IsFinite(v.Value) || v.Value < 0)))
+            return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Disconnected, label, [], ErrorMessage: "预算须为非负数字或留空");
+
         try
         {
-            var url = new Uri(cfg.BaseUrl.TrimEnd('/') + "/v1/usage/by-model?window=today");
-            var resp = await _http.SendAsync(new PulseHttpRequest("GET", url, new Dictionary<string, string> { ["Authorization"] = $"Bearer {key}" }, null, 10), ct).ConfigureAwait(false);
-            if (resp.StatusCode is >= 200 and < 300)
+            var headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {key}", ["Accept"] = "application/json" };
+            var url = new Uri($"{baseUrl}/v1/usage/by-model?window=today");
+            var resp = await _http.SendAsync(new PulseHttpRequest("GET", url, headers, null, 10), ct).ConfigureAwait(false);
+            if (resp.StatusCode is < 200 or >= 300)
+                return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Stale, label, [], ErrorMessage: $"网关连接失败 · HTTP {resp.StatusCode}");
+
+            using var doc = JsonDocument.Parse(resp.Body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || (root.TryGetProperty("mock", out var mockEl) && mockEl.ValueKind == JsonValueKind.True)
+                || (root.TryGetProperty("window", out var wEl) && wEl.ValueKind == JsonValueKind.String && wEl.GetString() != "today"))
             {
-                using var doc = JsonDocument.Parse(resp.Body);
-                var used = CodexQuotaMapper.GetNullableDouble(doc.RootElement, "total_credit")
-                           ?? CodexQuotaMapper.GetNullableDouble(doc.RootElement, "totalCredit") ?? 0;
-                var limit = CodexQuotaMapper.GetNullableDouble(doc.RootElement, "limit") ?? cfg.DailyLimit;
-                var remPct = limit.HasValue && limit.Value > 0 ? Math.Clamp((limit.Value - used) / limit.Value * 100.0, 0, 100) : (double?)null;
-                var w = new QuotaWindowSnapshot(
-                    ProviderId.CustomCredits, PulseCrypto.AnonymousHash(cfg.BaseUrl), "gateway", cfg.DisplayName,
-                    "session", "今日积分", 1440, remPct, remPct.HasValue ? 100 - remPct.Value : null,
-                    null, null, limit.HasValue ? Math.Max(0, limit.Value - used) : null, null, null, null,
-                    "custom_gateway", now,
-                    BillingKind: limit.HasValue && limit.Value > 0 ? "bounded_spend" : "unbounded_spend",
-                    BillingUsed: used, BillingLimit: limit, BillingCurrency: "USD");
-                return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Normal, cfg.DisplayName, [w]);
+                return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Stale, label, [], ErrorMessage: "无法确认网关返回的今日用量");
             }
+
+            var today = GatewayBudget.Today(root);
+            var reportedLimit = root.TryGetProperty("limit", out var limEl) ? GatewayBudget.Amount(limEl) : null;
+            Dictionary<string, double> history = new(StringComparer.Ordinal);
+            if (cfg.WeeklyLimit.HasValue || cfg.MonthlyLimit.HasValue || (cfg.DeriveLimits && cfg.DailyLimit.HasValue))
+            {
+                try
+                {
+                    var hResp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri($"{baseUrl}/v1/usage/daily-credit?days=31"), headers, null, 10), ct).ConfigureAwait(false);
+                    if (hResp.StatusCode is >= 200 and < 300)
+                        history = GatewayBudget.History(hResp.Body);
+                }
+                catch { }
+            }
+
+            var acctHash = PulseCrypto.AnonymousHash($"{baseUrl}|{key}");
+            var windows = GatewayBudget.Windows(cfg, now, acctHash, today, reportedLimit, history);
+            return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Normal, label, windows);
         }
-        catch { }
-        return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Stale, "自定义网关暂不可用", []);
+        catch (Exception ex)
+        {
+            return new ProviderFetchResult(ProviderId.CustomCredits, ProviderHealthStatus.Stale, label, [], ErrorMessage: $"网关连接失败 · {ex.Message}");
+        }
     }
 }
 

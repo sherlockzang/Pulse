@@ -4,6 +4,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Pulse.Core.Aggregation;
 using Pulse.Core.Domain;
 using Pulse.Core.Storage;
 using Pulse.Windows.App.Controls;
@@ -29,6 +30,12 @@ public static class DashboardPageBuilder
     private static string? _selectedSessionId;
     private static int _sessionSortIndex;
     private static DateTime _activityDay = DateTime.Today;
+    private static bool _trendZoomExpanded;
+    private static TrendScale _trendScale = TrendScale.Day;
+    private static string? _pinnedTrendBinId;
+    private static string? _inspectedDayKey;
+    private static int _projectSortIndex; // 0=tokens,1=cost,2=sessions,3=days,4=name
+    private static int _projectTopN = 10; // 0=all
 
     private static bool IsDark(PulseAppState state) => state.Preferences.AppearanceEnum switch
     {
@@ -196,8 +203,14 @@ public static class DashboardPageBuilder
             {
                 foreach (var cs in r.CompanyShares)
                 {
+                    var cCopy = cs.Company;
                     var est = cs.TotalTokens <= 0 ? "—" : (cs.EstimatedUsd <= 0 && cs.HasUnpriced ? "未定价" : (cs.HasUnpriced ? "≥ " : "") + PulseDateHelpers.FormatCurrency(cs.EstimatedUsd, cur, state.ExchangeRates));
-                    tiles.Add(MakeShareTile(null, cs.Company.DisplayName(), cs.Share, est, $"{cs.ModelCount} 个模型 · 命中 {(cs.CacheHitRate * 100):F0}%", () => { }));
+                    var label = state.SelectedCompanyFilter == cCopy ? $"{cCopy.DisplayName()} ✓" : cCopy.DisplayName();
+                    tiles.Add(MakeShareTile(null, label, cs.Share, est, $"{cs.ModelCount} 个模型 · 命中 {(cs.CacheHitRate * 100):F0}%", () =>
+                    {
+                        state.SelectedCompanyFilter = state.SelectedCompanyFilter == cCopy ? null : cCopy;
+                        _ = state.ReloadReportsAsync();
+                    }));
                 }
             }
             var cols = Math.Min(5, Math.Max(1, tiles.Count));
@@ -219,27 +232,47 @@ public static class DashboardPageBuilder
         row3.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
         row3.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var bars = r.Buckets.TakeLast(45).Select(b => (
-            b.Id, b.Label, (double)b.TotalTokens, PulseColors.Sapphire,
-            $"{b.Label}\n{PulseDateHelpers.FormatCompactTokens(b.TotalTokens, unit)} · {b.EventCount} 次")).ToList();
         var trendHost = new StackPanel { Spacing = 8 };
-        trendHost.Children.Add(Heading("使用趋势", 13));
-        trendHost.Children.Add(new PulseBarChartControl(bars, id => { state.SelectedBucketId = id; navigate("sessions", state.SelectedProviderFilter); }) { Height = 160 });
-        row3.Children.Add(Card(trendHost));
+        var trendHdr = new Grid();
+        trendHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        trendHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        trendHdr.Children.Add(Heading("使用趋势", 13));
+        var zoomBtn = new Button { Content = _trendZoomExpanded ? "收起放大分析" : "放大分析", FontSize = 11, Padding = new Thickness(8, 2, 8, 2) };
+        zoomBtn.Click += (_, _) => { _trendZoomExpanded = !_trendZoomExpanded; state.NotifyChanged(); };
+        Grid.SetColumn(zoomBtn, 1);
+        trendHdr.Children.Add(zoomBtn);
+        trendHost.Children.Add(trendHdr);
+
+        if (!_trendZoomExpanded)
+        {
+            var bars = r.Buckets.TakeLast(45).Select(b => (
+                b.Id, b.Label, (double)b.TotalTokens, PulseColors.Sapphire,
+                $"{b.Label}\n{PulseDateHelpers.FormatCompactTokens(b.TotalTokens, unit)} · {b.EventCount} 次")).ToList();
+            trendHost.Children.Add(new PulseBarChartControl(bars, id => { state.SelectedBucketId = id; navigate("sessions", state.SelectedProviderFilter); }) { Height = 160 });
+        }
+        else
+        {
+            trendHost.Children.Add(BuildZoomableTrendPanel(r, state, unit, cur, navigate));
+        }
+        row3.Children.Add(Card(trendHost, state));
 
         var hmStack = new StackPanel { Spacing = 8 };
-        hmStack.Children.Add(Heading("近 15 周热力图（周一为起始）", 13));
-        var (weeks15, labels15) = BuildMondayWeeksWithLabels(state.HeatmapCells, 15, unit);
+        hmStack.Children.Add(Heading("近 15 周热力图（周一为起始 · 点击查看日详情）", 13));
+        var hmCells15 = state.FullCalendarHeatmapMode ? state.HeatmapCells : (r.ResolvedFilteredDays.Count > 0 ? r.ResolvedFilteredDays : state.HeatmapCells);
+        var (weeks15, labels15) = BuildMondayWeeksWithLabels(hmCells15, 15, unit);
         hmStack.Children.Add(new PulseHeatmapGridControl(weeks15, labels15, isDark: IsDark(state), (col, rowIdx) =>
         {
             var idx = col * 7 + rowIdx;
             if (idx >= 0 && idx < labels15.Count && labels15[idx].Length >= 10)
             {
-                _activityDay = DateTime.TryParseExact(labels15[idx][..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : DateTime.Today;
-                state.SelectedBucketId = labels15[idx][..10];
-                navigate("activity", state.SelectedProviderFilter);
+                _inspectedDayKey = labels15[idx][..10];
+                if (DateTime.TryParseExact(_inspectedDayKey, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+                    _activityDay = d;
+                state.NotifyChanged();
             }
         }) { Height = 135 });
+        if (!string.IsNullOrEmpty(_inspectedDayKey))
+            hmStack.Children.Add(BuildHeatmapDayInspector(r, state, _inspectedDayKey, unit, cur, navigate));
         var actBtn = new HyperlinkButton { Content = "查看全年热力图与 24h 回溯 →", Padding = new Thickness(0) };
         actBtn.Click += (_, _) => navigate("activity", null);
         hmStack.Children.Add(actBtn);
@@ -347,42 +380,165 @@ public static class DashboardPageBuilder
 
     private static UIElement BuildProjectsTable(IReadOnlyList<ProjectSummary> projects, TokenUnitStyle unit, CurrencyCode cur, IReadOnlyDictionary<CurrencyCode, double> fx, PulseAppState state, Action<string, ProviderId?> nav)
     {
-        const int pageSize = 10;
-        var totalPages = Math.Max(1, (int)Math.Ceiling(projects.Count / (double)pageSize));
-        _projectsPage = Math.Clamp(_projectsPage, 0, totalPages - 1);
+        var sorted = (_projectSortIndex switch
+        {
+            1 => projects.OrderBy(p => p.IsUnclassified ? 1 : 0).ThenByDescending(p => p.EstimatedUsd),
+            2 => projects.OrderBy(p => p.IsUnclassified ? 1 : 0).ThenByDescending(p => p.SessionCount),
+            3 => projects.OrderBy(p => p.IsUnclassified ? 1 : 0).ThenByDescending(p => p.ActiveDays),
+            4 => projects.OrderBy(p => p.IsUnclassified ? 1 : 0).ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase),
+            _ => projects.OrderBy(p => p.IsUnclassified ? 1 : 0).ThenByDescending(p => p.TotalTokens)
+        }).ToList();
 
+        var capped = _projectTopN > 0 ? sorted.Take(_projectTopN).ToList() : sorted;
         var list = new StackPanel { Spacing = 4, Padding = new Thickness(4) };
-        foreach (var p in projects.Skip(_projectsPage * pageSize).Take(pageSize))
+
+        // v3.0 sort & Top-N controls
+        var ctrlBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 4) };
+        var sortBox = new ComboBox
+        {
+            ItemsSource = new[] { "按用量", "按 API 估价", "按会话数", "按活跃天数", "按名称" },
+            SelectedIndex = _projectSortIndex,
+            FontSize = 11
+        };
+        sortBox.SelectionChanged += (_, _) => { _projectSortIndex = sortBox.SelectedIndex; state.NotifyChanged(); };
+        var topValues = new[] { 3, 5, 10, 20, 0 };
+        var topIdx = Array.IndexOf(topValues, _projectTopN);
+        var topBox = new ComboBox
+        {
+            ItemsSource = new[] { "前 3 名", "前 5 名", "前 10 名", "前 20 名", "全部项目" },
+            SelectedIndex = topIdx >= 0 ? topIdx : 2,
+            FontSize = 11
+        };
+        topBox.SelectionChanged += (_, _) => { _projectTopN = topValues[Math.Clamp(topBox.SelectedIndex, 0, topValues.Length - 1)]; _projectsPage = 0; state.NotifyChanged(); };
+        ctrlBar.Children.Add(sortBox);
+        ctrlBar.Children.Add(topBox);
+        ctrlBar.Children.Add(Subtle($"共 {projects.Count} 项", 11));
+        list.Children.Add(ctrlBar);
+
+        foreach (var p in capped)
         {
             var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 5, 6, 5), Background = new SolidColorBrush(Colors.Transparent) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            row.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 12, FontWeight = p.IsGrouped ? FontWeights.SemiBold : FontWeights.Normal });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 12, FontWeight = p.IsGrouped ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center });
             AddCell(row, 1, PulseDateHelpers.FormatCompactTokens(p.TotalTokens, unit), true);
-            var costTxt = p.TotalTokens > 0 && p.EstimatedUsd <= 0
-                ? "未定价"
-                : PulseDateHelpers.FormatCurrency(p.EstimatedUsd, cur, fx);
-            AddCell(row, 2, costTxt);
-            AddCell(row, 3, $"{p.SessionCount} 会话");
+            AddCell(row, 2, p.CostLabel(cur, fx));
+            AddCell(row, 3, $"{p.ActiveDays} 天");
             var pid = p.Id;
-            row.Tapped += (_, _) => { state.SelectedProjectId = pid; nav("sessions", state.SelectedProviderFilter); };
+            var sessBtn = new HyperlinkButton { Content = $"{p.SessionCount} 会话 →", FontSize = 11, Padding = new Thickness(4, 0, 4, 0) };
+            sessBtn.Click += (_, _) => { state.SelectedProjectId = pid; nav("sessions", state.SelectedProviderFilter); };
+            Grid.SetColumn(sessBtn, 4);
+            row.Children.Add(sessBtn);
             list.Children.Add(row);
         }
-        if (totalPages > 1)
-        {
-            var pager = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
-            var prev = new Button { Content = "上一页", FontSize = 11, IsEnabled = _projectsPage > 0 };
-            prev.Click += (_, _) => { _projectsPage--; state.NotifyChanged(); };
-            var next = new Button { Content = "下一页", FontSize = 11, IsEnabled = _projectsPage < totalPages - 1 };
-            next.Click += (_, _) => { _projectsPage++; state.NotifyChanged(); };
-            pager.Children.Add(prev);
-            pager.Children.Add(Subtle($"{_projectsPage + 1} / {totalPages}", 11));
-            pager.Children.Add(next);
-            list.Children.Add(pager);
-        }
         return projects.Count > 0 ? list : Subtle("当前时间范围无项目数据");
+    }
+
+    private static UIElement BuildZoomableTrendPanel(AnalyticsReport r, PulseAppState state, TokenUnitStyle unit, CurrencyCode cur, Action<string, ProviderId?> navigate)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        var series = TrendSeries.Build(r, _trendScale);
+
+        var topBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var sc in TrendScaleExtensions.All)
+        {
+            var scCopy = sc;
+            var btn = new Button
+            {
+                Content = sc.DisplayName(),
+                FontSize = 11,
+                Padding = new Thickness(8, 2, 8, 2),
+                Background = _trendScale == sc ? new SolidColorBrush(Color.FromArgb(72, 76, 141, 246)) : null
+            };
+            btn.Click += (_, _) => { _trendScale = scCopy; _pinnedTrendBinId = null; state.NotifyChanged(); };
+            topBar.Children.Add(btn);
+        }
+        if (series.Peak is { } peakBin)
+        {
+            var peakBtn = new Button { Content = $"定位峰值 ({_trendScale.FormatLabel(peakBin.Start)})", FontSize = 11, Padding = new Thickness(8, 2, 8, 2) };
+            peakBtn.Click += (_, _) => { _pinnedTrendBinId = peakBin.Id; state.NotifyChanged(); };
+            topBar.Children.Add(peakBtn);
+        }
+        panel.Children.Add(topBar);
+
+        panel.Children.Add(Subtle($"总计 {PulseDateHelpers.FormatCompactTokens(series.Total, unit)} · 活跃 {series.ActiveCount} 时段 · 均值 {PulseDateHelpers.FormatCompactTokens(series.AverageActiveTokens, unit)} / 活跃时段{(series.Peak is not null ? $" · 峰值 {PulseDateHelpers.FormatCompactTokens(series.Peak.Sample.Tokens, unit)}" : "")}", 11));
+
+        var bars = series.Bins.TakeLast(64).Select(b => (
+            b.Id,
+            _trendScale.FormatLabel(b.Start),
+            (double)b.Sample.Tokens,
+            _pinnedTrendBinId == b.Id ? PulseColors.WarmAmber : (series.Peak?.Id == b.Id ? PulseColors.OceanTeal : PulseColors.Sapphire),
+            $"{_trendScale.FormatLabel(b.Start)}\n{PulseDateHelpers.FormatCompactTokens(b.Sample.Tokens, unit)} · {b.Sample.Sessions.Count} 会话 · {b.Sample.Count} 次")).ToList();
+        panel.Children.Add(new PulseBarChartControl(bars, id => { _pinnedTrendBinId = id; state.NotifyChanged(); }) { Height = 180 });
+
+        var pinned = series.Bins.FirstOrDefault(b => b.Id == _pinnedTrendBinId);
+        if (pinned is not null)
+        {
+            var det = new StackPanel { Spacing = 4 };
+            var est = pinned.Sample.PricedCount == 0 ? "未定价"
+                : (pinned.Sample.PricedCount < pinned.Sample.Count ? "≥ " : "") + PulseDateHelpers.FormatCurrency(pinned.Sample.Estimate, cur, state.ExchangeRates);
+            det.Children.Add(Heading($"已固定时段：{_trendScale.FormatLabel(pinned.Start)} · {PulseDateHelpers.FormatCompactTokens(pinned.Sample.Tokens, unit)} · {est} · {pinned.Sample.Sessions.Count} 会话", 11));
+            var topM = pinned.Sample.Models.OrderByDescending(kv => kv.Value).Take(3)
+                .Select(kv => $"{kv.Key} ({PulseDateHelpers.FormatCompactTokens(kv.Value, unit)})");
+            det.Children.Add(Subtle("模型：" + string.Join(" · ", topM), 10));
+            var drill = new HyperlinkButton { Content = "下钻此时间段 →", FontSize = 11, Padding = new Thickness(0) };
+            var ps = pinned.Start; var pe = pinned.End;
+            drill.Click += (_, _) =>
+            {
+                state.SelectedRangePreset = TimeRangePreset.Custom;
+                state.CustomStartDate = ps;
+                state.CustomEndDate = pe;
+                state.CustomRangeExclusiveEnd = true;
+                state.SelectedBucketId = null;
+                navigate("sessions", state.SelectedProviderFilter);
+            };
+            det.Children.Add(drill);
+            panel.Children.Add(Card(det, state, 10));
+        }
+        return panel;
+    }
+
+    private static UIElement BuildHeatmapDayInspector(AnalyticsReport r, PulseAppState state, string dayKey, TokenUnitStyle unit, CurrencyCode cur, Action<string, ProviderId?> navigate)
+    {
+        var daySamples = r.ResolvedTrendSamples
+            .Where(kv => TimeZoneInfo.ConvertTime(kv.Key, TimeZoneInfo.Local).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) == dayKey)
+            .ToList();
+        var total = daySamples.Sum(kv => kv.Value.Tokens);
+        var sessions = new HashSet<string>(StringComparer.Ordinal);
+        var models = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var (_, s) in daySamples)
+        {
+            sessions.UnionWith(s.Sessions);
+            foreach (var (m, t) in s.Models) models[m] = models.GetValueOrDefault(m) + t;
+        }
+        var box = new StackPanel { Spacing = 4 };
+        box.Children.Add(Heading($"日期详情 · {dayKey}", 12));
+        if (total > 0)
+        {
+            box.Children.Add(Subtle($"{PulseDateHelpers.FormatCompactTokens(total, unit)} · {sessions.Count} 会话 · {string.Join(" / ", models.OrderByDescending(kv => kv.Value).Take(3).Select(kv => $"{kv.Key} {(kv.Value * 100.0 / total):F0}%"))}", 11));
+        }
+        else
+        {
+            box.Children.Add(Subtle("该日在当前筛选范围内暂无记录（可切换「完整周历」或扩大日期范围）", 11));
+        }
+        var openBtn = new HyperlinkButton { Content = "查看当日会话 →", FontSize = 11, Padding = new Thickness(0) };
+        openBtn.Click += (_, _) =>
+        {
+            if (DateTime.TryParseExact(dayKey, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+            {
+                state.SelectedRangePreset = TimeRangePreset.Custom;
+                state.CustomStartDate = d;
+                state.CustomEndDate = d;
+                state.CustomRangeExclusiveEnd = false;
+                state.SelectedBucketId = null;
+                navigate("sessions", state.SelectedProviderFilter);
+            }
+        };
+        box.Children.Add(openBtn);
+        return Card(box, state, 10);
     }
 
     // =========================================================================
@@ -439,75 +595,62 @@ public static class DashboardPageBuilder
             head.Children.Add(refBtn);
             stack.Children.Add(head);
 
-            if (st.DisplayWindows.Count > 0)
+            if (pid == ProviderId.Codex && state.CodexAccounts.Accounts.Count > 0)
             {
-                foreach (var group in st.DisplayWindows.GroupBy(w => w.PoolId))
+                // v2.7.0 Codex multi-account section: independent quotas, pin/auto-follow, local notes & read-only reset cards
+                var acctBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                acctBar.Children.Add(Subtle($"已识别 {state.CodexAccounts.Accounts.Count} 个 Codex 账号（只读，不切换登录）：", 11));
+                var autoBtn = new Button
                 {
-                    var wins = group.ToList();
-                    for (var offset = 0; offset < wins.Count; offset += 2)
-                    {
-                        var row = new Grid { ColumnSpacing = 14 };
-                        var cols = Math.Min(2, wins.Count - offset);
-                        for (var i = 0; i < cols; i++)
-                        {
-                            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                            var w = wins[offset + i];
-                            var used = w.EffectiveUsedPercent ?? 0;
-                            var rem = w.EffectiveRemainingPercent ?? 0;
-                            var val = showRem ? rem : used;
-                            var atRisk = w.IsAtRisk(now);
-                            var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
-                            var box = new StackPanel { Spacing = 6 };
-                            box.Children.Add(Heading($"{w.PoolName} · {w.WindowLabel}", 12));
-                            box.Children.Add(new TextBlock { Text = $"{(showRem ? "余" : "用")} {val:F0}%", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = PulseColors.Brush(PulseColors.QuotaStatus(used, atRisk, st.Health.Status == ProviderHealthStatus.Stale)) });
-                            box.Children.Add(new QuotaProgressTrack(val / 100.0, used / 100.0, w.ExpectedUsedFraction(now), 8, showRem, atRisk, st.Health.Status == ProviderHealthStatus.Stale));
-                            var resetInfo = cd is not null ? $"{cd} 后 · {w.ResetsAt!.Value.ToLocalTime():MM-dd HH:mm} 重置" : (w.ResetsAt.HasValue ? "已到重置时间，待确认" : "暂无重置时间");
-                            box.Children.Add(Subtle(resetInfo, 11));
-                            if (atRisk && w.ProjectedExhaustion() is { } ex)
-                                box.Children.Add(new TextBlock { Text = $"⏳ 预计 {PulseDateHelpers.CompactCountdown(ex, now)} 用完（早于重置）", FontSize = 11, Foreground = PulseColors.Brush(PulseColors.WarmAmber) });
-                            var tileCard = Card(box, state, 12);
-                            Grid.SetColumn(tileCard, i);
-                            row.Children.Add(tileCard);
-                        }
-                        stack.Children.Add(row);
-                    }
-                }
+                    Content = "自动跟随",
+                    FontSize = 11,
+                    Padding = new Thickness(8, 2, 8, 2),
+                    Background = string.IsNullOrEmpty(state.Preferences.CodexPinnedAccountId) ? new SolidColorBrush(Color.FromArgb(64, 76, 141, 246)) : null
+                };
+                autoBtn.Click += (_, _) => state.SelectCodexAccountPin(null);
+                acctBar.Children.Add(autoBtn);
+                stack.Children.Add(acctBar);
 
-                // Codex read-only Reset Cards section with expandable expiry breakdown
-                if (pid == ProviderId.Codex)
+                foreach (var acct in state.CodexAccounts.Accounts)
                 {
-                    var rw = st.ResetCardWindow;
-                    var rcPanel = new StackPanel { Spacing = 6 };
-                    if (!state.Preferences.CodexOnlineOptIn)
-                        rcPanel.Children.Add(Subtle("重置卡（只读）：未开启联网查询（可在「设置 → 数据源」开启）"));
-                    else if (rw?.ResetsAvailableCount is null)
-                        rcPanel.Children.Add(Subtle("重置卡（只读）：服务暂未提供卡数"));
-                    else
+                    var acctState = state.CodexAccountStates.TryGetValue(acct.Id, out var aSt) ? aSt : st;
+                    var isPinned = string.Equals(state.Preferences.CodexPinnedAccountId, acct.Id, StringComparison.OrdinalIgnoreCase);
+                    var acctBox = new StackPanel { Spacing = 8 };
+                    var aHead = new Grid { ColumnSpacing = 8 };
+                    aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var nameStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                    nameStack.Children.Add(new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = PulseColors.Brush(PulseColors.Sapphire) });
+                    nameStack.Children.Add(Heading($"{acct.DisplayName(state.Preferences.CodexAccountNotes)} ({acct.ShortId})", 13));
+                    nameStack.Children.Add(Subtle($"· {acctState.Health.SourceLabel} · {PulseDateHelpers.RelativeTimeLabel(acctState.Health.LastSuccessAt, now)}", 10));
+                    aHead.Children.Add(nameStack);
+
+                    var noteBox = new TextBox { PlaceholderText = "本机备注", Text = state.Preferences.CodexAccountNotes.GetValueOrDefault(acct.Id, ""), Width = 140, FontSize = 11 };
+                    var acctIdCopy = acct.Id;
+                    noteBox.LostFocus += (_, _) =>
                     {
-                        var ar = rw.ActiveResets(now);
-                        var expSummary = ar.NextExpiration.HasValue ? $" · 最近到期 {ar.NextExpiration.Value.ToLocalTime():yyyy-MM-dd HH:mm}" : "";
-                        rcPanel.Children.Add(Heading($"Codex 重置卡（只读）：{ar.RemainingCount} 张可用{expSummary}", 12));
-                        if (ar.ActiveExpirations.Count > 0)
-                        {
-                            var expPanel = new StackPanel { Spacing = 3 };
-                            for (var i = 0; i < ar.ActiveExpirations.Count; i++)
-                            {
-                                var d = ar.ActiveExpirations[i];
-                                var urgent = (d - now).TotalHours <= 24;
-                                expPanel.Children.Add(new TextBlock
-                                {
-                                    Text = $"第 {i + 1} 张 · {d.ToLocalTime():yyyy-MM-dd HH:mm} 到期{(urgent ? "（24 小时内到期）" : "")}",
-                                    FontSize = 11,
-                                    Foreground = urgent ? PulseColors.Brush(PulseColors.CoralRose) : null
-                                });
-                            }
-                            var unknown = Math.Max(0, ar.RemainingCount - ar.ActiveExpirations.Count);
-                            if (unknown > 0) expPanel.Children.Add(Subtle($"{unknown} 张未提供到期时间"));
-                            rcPanel.Children.Add(new Expander { Header = "到期明细", Content = expPanel });
-                        }
-                    }
-                    stack.Children.Add(rcPanel);
+                        var cleaned = Pulse.Core.Providers.CodexAccount.CleanNote(noteBox.Text);
+                        if (string.IsNullOrEmpty(cleaned)) state.Preferences.CodexAccountNotes.Remove(acctIdCopy);
+                        else state.Preferences.CodexAccountNotes[acctIdCopy] = cleaned;
+                        state.SavePreferences();
+                    };
+                    Grid.SetColumn(noteBox, 1);
+                    aHead.Children.Add(noteBox);
+
+                    var pinBtn = new Button { Content = isPinned ? "已固定" : "设为固定", FontSize = 11, Padding = new Thickness(8, 2, 8, 2) };
+                    pinBtn.Click += (_, _) => state.SelectCodexAccountPin(isPinned ? null : acctIdCopy);
+                    Grid.SetColumn(pinBtn, 2);
+                    aHead.Children.Add(pinBtn);
+                    acctBox.Children.Add(aHead);
+
+                    RenderQuotaWindowsAndResets(acctBox, pid, acctState, state, showRem, now);
+                    stack.Children.Add(Card(acctBox, state, 12));
                 }
+            }
+            else if (st.DisplayWindows.Count > 0)
+            {
+                RenderQuotaWindowsAndResets(stack, pid, st, state, showRem, now);
             }
             else
             {
@@ -544,20 +687,121 @@ public static class DashboardPageBuilder
         return new ScrollViewer { Content = root };
     }
 
+    private static void RenderQuotaWindowsAndResets(StackPanel stack, ProviderId pid, ProviderQuotaState st, PulseAppState state, bool showRem, DateTimeOffset now)
+    {
+        var isStale = st.Health.Status is ProviderHealthStatus.Stale or ProviderHealthStatus.Disconnected or ProviderHealthStatus.PermissionDenied;
+        if (st.DisplayWindows.Count == 0)
+        {
+            stack.Children.Add(Subtle(st.Health.ErrorMessage ?? "暂无可用额度窗口"));
+            return;
+        }
+
+        foreach (var group in st.DisplayWindows.GroupBy(w => w.PoolId))
+        {
+            var wins = group.ToList();
+            for (var offset = 0; offset < wins.Count; offset += 2)
+            {
+                var row = new Grid { ColumnSpacing = 14 };
+                var cols = Math.Min(2, wins.Count - offset);
+                for (var i = 0; i < cols; i++)
+                {
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    var w = wins[offset + i];
+                    var box = new StackPanel { Spacing = 6 };
+                    box.Children.Add(Heading($"{w.PoolName} · {w.WindowLabel}", 12));
+
+                    if (pid == ProviderId.CustomCredits && w.BillingCurrency == "Credit")
+                    {
+                        var usedStr = w.BillingUsed.HasValue ? $"{w.BillingUsed.Value:F2}" : "缺日数据";
+                        var limStr = w.BillingLimit.HasValue ? $" / {w.BillingLimit.Value:F2} Credit" : " Credit";
+                        box.Children.Add(new TextBlock { Text = $"{usedStr}{limStr}", FontSize = 20, FontWeight = FontWeights.Bold });
+                        if (w.EffectiveUsedPercent is { } pct)
+                            box.Children.Add(new QuotaProgressTrack((showRem ? 100 - pct : pct) / 100.0, pct / 100.0, null, 8, showRem, pct >= 90, isStale));
+                        box.Children.Add(Subtle(w.ResetsAt.HasValue ? $"重置于 {w.ResetsAt.Value.ToLocalTime():MM-dd HH:mm}" : "无固定重置时间", 11));
+                    }
+                    else
+                    {
+                        var used = w.EffectiveUsedPercent ?? 0;
+                        var rem = w.EffectiveRemainingPercent ?? 0;
+                        var val = showRem ? rem : used;
+                        var atRisk = !isStale && w.IsAtRisk(now);
+                        var cd = PulseDateHelpers.CompactCountdown(w.ResetsAt, now);
+                        box.Children.Add(new TextBlock { Text = $"{(showRem ? "余" : "用")} {val:F0}%", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = PulseColors.Brush(PulseColors.QuotaStatus(used, atRisk, isStale)) });
+                        box.Children.Add(new QuotaProgressTrack(val / 100.0, used / 100.0, w.ExpectedUsedFraction(now), 8, showRem, atRisk, isStale));
+
+                        // v3.0: Reset countdown ALWAYS shown first
+                        var resetInfo = cd is not null ? $"{cd} 后 · {w.ResetsAt!.Value.ToLocalTime():MM-dd HH:mm} 重置" : (w.ResetsAt.HasValue ? "已到重置时间，待确认" : "暂无重置时间");
+                        box.Children.Add(Subtle(resetInfo, 11));
+
+                        // Real 60m sample pace forecast (separate line, never replaces reset time)
+                        if (!isStale && state.QuotaPaces.TryGetValue(w.Id, out var pace) && pace.IsFresh(now))
+                        {
+                            var ex = pace.Exhaustion(now);
+                            var spanMin = Math.Max(1, (int)Math.Round(pace.SpanSeconds / 60.0));
+                            var paceText = ex.HasValue
+                                ? $"⏳ 预计 {PulseDateHelpers.CompactCountdown(ex, now)} 用完 · 约 {pace.PointsPerHour:F1}%/h（{pace.Samples} 次 / {spanMin} 分钟）"
+                                : $"近期速率约 {pace.PointsPerHour:F1}%/h（{pace.Samples} 次 / {spanMin} 分钟）";
+                            box.Children.Add(new TextBlock { Text = paceText, FontSize = 11, Foreground = ex.HasValue ? PulseColors.Brush(PulseColors.WarmAmber) : null, Opacity = ex.HasValue ? 1.0 : 0.72 });
+                        }
+                        else if (atRisk && w.ProjectedExhaustion() is { } ex)
+                        {
+                            box.Children.Add(new TextBlock { Text = $"⏳ 预计 {PulseDateHelpers.CompactCountdown(ex, now)} 用完（早于重置）", FontSize = 11, Foreground = PulseColors.Brush(PulseColors.WarmAmber) });
+                        }
+                    }
+
+                    var tileCard = Card(box, state, 12);
+                    Grid.SetColumn(tileCard, i);
+                    row.Children.Add(tileCard);
+                }
+                stack.Children.Add(row);
+            }
+        }
+
+        // Codex read-only Reset Cards section (unknown remains "未知", NEVER 0!)
+        if (pid == ProviderId.Codex)
+        {
+            var rw = st.ResetCardWindow;
+            var rcPanel = new StackPanel { Spacing = 6 };
+            if (!state.Preferences.CodexOnlineOptIn)
+                rcPanel.Children.Add(Subtle("重置卡（只读）：未开启联网查询（可在「设置 → 数据源」开启）"));
+            else if (rw?.ResetsAvailableCount is null)
+                rcPanel.Children.Add(Subtle("重置卡（只读）：未知（服务暂未提供卡数）"));
+            else
+            {
+                var ar = rw.ActiveResets(now);
+                var expSummary = ar.NextExpiration.HasValue ? $" · 最近到期 {ar.NextExpiration.Value.ToLocalTime():yyyy-MM-dd HH:mm}" : "";
+                rcPanel.Children.Add(Heading($"Codex 重置卡（只读）：{ar.RemainingCount} 张可用{expSummary}", 12));
+                if (ar.ActiveExpirations.Count > 0)
+                {
+                    var expPanel = new StackPanel { Spacing = 3 };
+                    for (var i = 0; i < ar.ActiveExpirations.Count; i++)
+                    {
+                        var d = ar.ActiveExpirations[i];
+                        var urgent = (d - now).TotalHours <= 24;
+                        expPanel.Children.Add(new TextBlock
+                        {
+                            Text = $"第 {i + 1} 张 · {d.ToLocalTime():yyyy-MM-dd HH:mm} 到期{(urgent ? "（24 小时内到期）" : "")}",
+                            FontSize = 11,
+                            Foreground = urgent ? PulseColors.Brush(PulseColors.CoralRose) : null
+                        });
+                    }
+                    var unknown = Math.Max(0, ar.RemainingCount - ar.ActiveExpirations.Count);
+                    if (unknown > 0) expPanel.Children.Add(Subtle($"{unknown} 张未提供到期时间"));
+                    rcPanel.Children.Add(new Expander { Header = "到期明细", Content = expPanel });
+                }
+            }
+            stack.Children.Add(rcPanel);
+        }
+    }
+
     // =========================================================================
     // 3. 会话与项目 (Sessions & Projects) — Master-Detail
     // =========================================================================
     private static UIElement BuildSessionsPage(PulseAppState state)
     {
-        var query = state.ProjectSearchQuery?.Trim() ?? "";
-        IEnumerable<SessionSummary> seq = state.ActiveReport.Sessions;
-        if (!string.IsNullOrEmpty(query))
-        {
-            seq = seq.Where(s => s.ProjectDisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || (s.ProjectPath?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
-                || s.PrimaryModel.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || s.SessionId.Contains(query, StringComparison.OrdinalIgnoreCase));
-        }
+        var query = state.ProjectSearchQuery ?? "";
+        var seq = state.ActiveReport.Sessions
+            .Where(s => s.Matches(state.SelectedModelFilter, state.SelectedCompanyFilter, query));
         var sessions = (_sessionSortIndex switch
         {
             1 => seq.OrderByDescending(s => s.TotalTokens),
@@ -572,17 +816,49 @@ public static class DashboardPageBuilder
         outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        // Search + sort toolbar
+        // v3.0 filter toolbar: Search + Project + Model + Sort + Clear All
         var filterBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var searchBox = new TextBox { PlaceholderText = "搜索项目、路径、模型或会话 ID…", Width = 280, Text = state.ProjectSearchQuery };
+        var searchBox = new TextBox { PlaceholderText = "搜索项目、路径、模型或会话 ID…", Width = 230, Text = state.ProjectSearchQuery };
         var applySearchBtn = new Button { Content = "搜索", FontSize = 12 };
-        applySearchBtn.Click += (_, _) => { state.ProjectSearchQuery = searchBox.Text.Trim(); state.NotifyChanged(); };
-        searchBox.KeyDown += (_, e) => { if (e.Key == global::Windows.System.VirtualKey.Enter) { state.ProjectSearchQuery = searchBox.Text.Trim(); state.NotifyChanged(); } };
+        applySearchBtn.Click += (_, _) => { state.ProjectSearchQuery = (searchBox.Text ?? "").Trim(); state.NotifyChanged(); };
+        searchBox.KeyDown += (_, e) => { if (e.Key == global::Windows.System.VirtualKey.Enter) { state.ProjectSearchQuery = (searchBox.Text ?? "").Trim(); state.NotifyChanged(); } };
+
+        var projOpts = state.ActiveReport.ResolvedProjectOptions;
+        var projLabels = new List<string> { "全部项目" };
+        projLabels.AddRange(projOpts.Select(p => p.DisplayName));
+        var projIdx = string.IsNullOrEmpty(state.SelectedProjectId) ? 0 : projOpts.ToList().FindIndex(p => p.Id == state.SelectedProjectId) + 1;
+        if (projIdx < 0) projIdx = 0;
+        var projBox = new ComboBox { ItemsSource = projLabels, SelectedIndex = projIdx, FontSize = 12, MaxWidth = 170 };
+        projBox.SelectionChanged += (_, _) =>
+        {
+            var nextProj = projBox.SelectedIndex <= 0 ? null : projOpts[projBox.SelectedIndex - 1].Id;
+            if (nextProj != state.SelectedProjectId) { state.SelectedProjectId = nextProj; _ = state.ReloadReportsAsync(); }
+        };
+
+        var modelOpts = state.ActiveReport.Models.Select(m => m.ModelId).Distinct(StringComparer.OrdinalIgnoreCase).Take(40).ToList();
+        var modelLabels = new List<string> { "全部模型" };
+        modelLabels.AddRange(modelOpts);
+        var modelIdx = string.IsNullOrEmpty(state.SelectedModelFilter) ? 0 : modelOpts.FindIndex(m => string.Equals(m, state.SelectedModelFilter, StringComparison.OrdinalIgnoreCase)) + 1;
+        if (modelIdx < 0) modelIdx = 0;
+        var modelBox = new ComboBox { ItemsSource = modelLabels, SelectedIndex = modelIdx, FontSize = 12, MaxWidth = 170 };
+        modelBox.SelectionChanged += (_, _) =>
+        {
+            var nextModel = modelBox.SelectedIndex <= 0 ? null : modelOpts[modelBox.SelectedIndex - 1];
+            if (nextModel != state.SelectedModelFilter) { state.SelectedModelFilter = nextModel; state.NotifyChanged(); }
+        };
+
         var sortBox = new ComboBox { ItemsSource = new[] { "最近活跃", "按 Token 排序", "按费用排序" }, SelectedIndex = _sessionSortIndex, FontSize = 12 };
         sortBox.SelectionChanged += (_, _) => { _sessionSortIndex = sortBox.SelectedIndex; state.NotifyChanged(); };
+
+        var clearBtn = new Button { Content = "清除全部", FontSize = 12 };
+        clearBtn.Click += (_, _) => { _ = state.ClearAllFiltersAsync(); };
+
         filterBar.Children.Add(searchBox);
         filterBar.Children.Add(applySearchBtn);
+        filterBar.Children.Add(projBox);
+        filterBar.Children.Add(modelBox);
         filterBar.Children.Add(sortBox);
+        filterBar.Children.Add(clearBtn);
         outer.Children.Add(filterBar);
 
         var split = new Grid { ColumnSpacing = 14 };
@@ -679,23 +955,37 @@ public static class DashboardPageBuilder
         var unit = state.Preferences.TokenUnitEnum;
         var root = new StackPanel { Spacing = 14, Padding = new Thickness(20, 8, 20, 24) };
 
-        // 53-week Monday-start heatmap with hover tooltips & click-to-inspect day
+        // 53-week Monday-start heatmap with global vs full-calendar toggle & day inspector
         var hmStack = new StackPanel { Spacing = 8 };
-        hmStack.Children.Add(Heading($"53 周活跃热力图（活跃 {r.ActiveDays} 天 · 当前连续 {r.CurrentStreak} 天 · 最长 {r.LongestStreak} 天）", 14));
-        var (weeks53, labels53) = BuildMondayWeeksWithLabels(state.HeatmapCells, 53, unit);
+        var hmHdr = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        hmHdr.Children.Add(Heading($"53 周活跃热力图（活跃 {r.ActiveDays} 天 · 当前连续 {r.CurrentStreak} 天 · 最长 {r.LongestStreak} 天）", 14));
+        var scopeFollow = new Button { Content = "跟随全局范围", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), Background = !state.FullCalendarHeatmapMode ? new SolidColorBrush(Color.FromArgb(64, 76, 141, 246)) : null };
+        var scopeFull = new Button { Content = "完整周历", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), Background = state.FullCalendarHeatmapMode ? new SolidColorBrush(Color.FromArgb(64, 76, 141, 246)) : null };
+        scopeFollow.Click += (_, _) => { state.FullCalendarHeatmapMode = false; state.NotifyChanged(); };
+        scopeFull.Click += (_, _) => { state.FullCalendarHeatmapMode = true; state.NotifyChanged(); };
+        hmHdr.Children.Add(scopeFollow);
+        hmHdr.Children.Add(scopeFull);
+        hmStack.Children.Add(hmHdr);
+
+        var hmCells53 = state.FullCalendarHeatmapMode ? state.HeatmapCells : (r.ResolvedFilteredDays.Count > 0 ? r.ResolvedFilteredDays : state.HeatmapCells);
+        var (weeks53, labels53) = BuildMondayWeeksWithLabels(hmCells53, 53, unit);
         hmStack.Children.Add(new PulseHeatmapGridControl(weeks53, labels53, isDark: IsDark(state), (col, rowIdx) =>
         {
             var idx = col * 7 + rowIdx;
             if (idx >= 0 && idx < labels53.Count && labels53[idx].Length >= 10
                 && DateTime.TryParseExact(labels53[idx][..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
             {
+                _inspectedDayKey = labels53[idx][..10];
                 _activityDay = d;
                 state.SelectedRangePreset = TimeRangePreset.Custom;
                 state.CustomStartDate = d;
                 state.CustomEndDate = d;
+                state.CustomRangeExclusiveEnd = false;
                 _ = state.ReloadReportsAsync();
             }
         }) { Height = 155 });
+        if (!string.IsNullOrEmpty(_inspectedDayKey))
+            hmStack.Children.Add(BuildHeatmapDayInspector(r, state, _inspectedDayKey, unit, state.Preferences.CurrencyEnum, nav));
         var dayPickerBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var prevDay = new Button { Content = "‹ 前一天", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
         prevDay.Click += (_, _) => { _activityDay = _activityDay.AddDays(-1); state.SelectedRangePreset = TimeRangePreset.Custom; state.CustomStartDate = _activityDay; state.CustomEndDate = _activityDay; _ = state.ReloadReportsAsync(); };

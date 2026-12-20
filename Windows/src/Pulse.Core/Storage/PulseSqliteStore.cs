@@ -735,9 +735,7 @@ public sealed class PulseSqliteStore : IDisposable
                         COALESCE(SUM(CASE WHEN timestamp_epoch >= $s30 THEN total_tokens ELSE 0 END), 0),
                         COALESCE(SUM(total_tokens), 0),
                         COUNT(*),
-                        COUNT(DISTINCT session_id),
-                        MIN(local_day),
-                        COUNT(DISTINCT local_day)
+                        COUNT(DISTINCT provider_id || ':' || session_id)
                     FROM usage_events;
                     """;
                 cmd.Parameters.AddWithValue("$s7", s7);
@@ -750,8 +748,23 @@ public sealed class PulseSqliteStore : IDisposable
                     all = r.GetInt64(2);
                     totalEvents = r.GetInt32(3);
                     totalSessions = r.GetInt32(4);
-                    firstDay = r.IsDBNull(5) ? null : r.GetString(5);
-                    activeDays = r.GetInt32(6);
+                }
+            }
+
+            // Compute active days & firstUsedDay dynamically in the active TimeZoneInfo (never stale ingestion local_day)
+            using (var stampCmd = _connection.CreateCommand())
+            {
+                stampCmd.CommandText = "SELECT timestamp_epoch FROM usage_events ORDER BY timestamp_epoch;";
+                using var sr = stampCmd.ExecuteReader();
+                var nextDayBoundary = DateTimeOffset.MinValue;
+                while (sr.Read())
+                {
+                    var dt = DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(sr.GetDouble(0) * 1000.0));
+                    if (dt < nextDayBoundary) continue;
+                    var local = TimeZoneInfo.ConvertTime(dt, zone);
+                    if (firstDay is null) firstDay = local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    activeDays++;
+                    nextDayBoundary = PulseDateHelpers.LocalMidnight(local.Date.AddDays(1), zone);
                 }
             }
 
@@ -1362,10 +1375,77 @@ public sealed class PulseSqliteStore : IDisposable
         return Encoding.UTF8.GetBytes(sb.ToString());
     }
 
+    /// <summary>
+    /// Computes real consumption pace from the last 60 minutes of SQLite samples strictly isolated
+    /// by (provider, account, pool, window, source_kind, reset cycle). Port of macOS v3.0 quotaPace(for:).
+    /// Requires >= 3 samples, >= 10m span, >= 2 monotonic rises, max gap 20m, and recent change within 15m.
+    /// </summary>
+    public async Task<QuotaPace?> ComputeQuotaPaceAsync(QuotaWindowSnapshot window, CancellationToken ct = default)
+    {
+        if (window.Provider == ProviderId.CustomCredits) return null;
+        var used = window.EffectiveUsedPercent;
+        if (!window.ResetsAt.HasValue || !used.HasValue || used.Value <= 0 || used.Value >= 100) return null;
+        var start = window.StartsAt ?? (window.WindowMinutes is > 0 ? window.ResetsAt.Value.AddMinutes(-window.WindowMinutes.Value) : (DateTimeOffset?)null);
+        if (!start.HasValue || start.Value >= window.CapturedAt || window.ResetsAt.Value <= window.CapturedAt) return null;
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT captured_at_epoch, used_percent, resets_at_epoch, source_kind
+                FROM quota_snapshots
+                WHERE provider_id = $p AND account_hash = $a AND pool_id = $pool AND window_id = $w
+                  AND captured_at_epoch >= $from AND captured_at_epoch < $to
+                ORDER BY captured_at_epoch DESC LIMIT 240;
+                """;
+            var last = window.CapturedAt.ToUnixTimeMilliseconds() / 1000.0;
+            var fromSec = Math.Max(start.Value.ToUnixTimeMilliseconds() / 1000.0, last - 3600.0);
+            var resetSec = window.ResetsAt.Value.ToUnixTimeMilliseconds() / 1000.0;
+            cmd.Parameters.AddWithValue("$p", window.Provider.ToIdString());
+            cmd.Parameters.AddWithValue("$a", window.AccountHash);
+            cmd.Parameters.AddWithValue("$pool", window.PoolId);
+            cmd.Parameters.AddWithValue("$w", window.WindowId);
+            cmd.Parameters.AddWithValue("$from", fromSec);
+            cmd.Parameters.AddWithValue("$to", last);
+
+            using var r = cmd.ExecuteReader();
+            var earliest = last;
+            var low = used.Value;
+            var changes = 0;
+            var samples = 1;
+            while (r.Read())
+            {
+                var at = r.GetDouble(0);
+                if (r.IsDBNull(1) || r.IsDBNull(2) || r.IsDBNull(3)) break;
+                var prev = r.GetDouble(1);
+                var ep = r.GetDouble(2);
+                var src = r.GetString(3);
+                if (prev > low || prev < 0 || Math.Abs(ep - resetSec) > 60.0 || src != window.SourceKind || (earliest - at) > 1200.0)
+                    break;
+                if (prev < low)
+                {
+                    if (changes == 0 && (last - earliest) > 900.0) return null;
+                    changes++;
+                }
+                earliest = at;
+                low = prev;
+                samples++;
+            }
+
+            var elapsed = last - earliest;
+            if (changes < 2 || elapsed < 600.0) return null;
+            return new QuotaPace(window, samples, elapsed, used.Value - low);
+        }
+        finally { _gate.Release(); }
+    }
+
     public static bool MatchesSelection(UsageEvent ev, UsageSelection? selection, IReadOnlyList<ProjectGroup> groups)
     {
         if (selection is null) return true;
         if (selection.Provider.HasValue && ev.Provider != selection.Provider.Value) return false;
+        if (selection.Company.HasValue && ModelCompanyExtensions.Classify(ev.ModelId, ev.Provider) != selection.Company.Value) return false;
+        if (!string.IsNullOrEmpty(selection.ModelId) && !string.Equals(ev.ModelId, selection.ModelId, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.IsNullOrEmpty(selection.BucketId))
         {
             var expectedDay = ev.LocalDay;

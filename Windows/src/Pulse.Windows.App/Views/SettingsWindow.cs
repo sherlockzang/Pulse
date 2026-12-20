@@ -324,6 +324,55 @@ public sealed class SettingsWindow : Window
         agyWatch.LostFocus += (_, _) => { _state.Preferences.AntigravityWatchFile = agyWatch.Text.Trim(); _state.Preferences.Save(); };
         p.Children.Add(agyWatch);
 
+        // v2.7.0 Codex account pin selector
+        if (_state.CodexAccounts.Accounts.Count > 0)
+        {
+            var acctItems = new List<string> { "自动跟随当前账号" };
+            acctItems.AddRange(_state.CodexAccounts.Accounts.Select(a => $"{a.DisplayName(_state.Preferences.CodexAccountNotes)} ({a.ShortId})"));
+            var selIdx = 0;
+            if (!string.IsNullOrEmpty(_state.Preferences.CodexPinnedAccountId))
+            {
+                var found = _state.CodexAccounts.Accounts.ToList().FindIndex(a => string.Equals(a.Id, _state.Preferences.CodexPinnedAccountId, StringComparison.OrdinalIgnoreCase));
+                if (found >= 0) selIdx = found + 1;
+            }
+            var codexPinBox = new ComboBox { Header = "菜单栏 / 侧栏 / 小组件 Codex 账号", ItemsSource = acctItems, SelectedIndex = selIdx };
+            codexPinBox.SelectionChanged += (_, _) =>
+            {
+                var target = codexPinBox.SelectedIndex <= 0 ? null : _state.CodexAccounts.Accounts[codexPinBox.SelectedIndex - 1].Id;
+                _state.SelectCodexAccountPin(target);
+            };
+            p.Children.Add(codexPinBox);
+        }
+
+        // v3.0.0 Custom Credits Gateway budget settings
+        p.Children.Add(new TextBlock { Text = "自定义积分网关预算（v3.0）", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+        var gwUrl = new TextBox { Header = "网关地址（如 https://gateway.example.com）", Text = _state.Preferences.CustomGatewayUrl };
+        gwUrl.LostFocus += (_, _) => { _state.Preferences.CustomGatewayUrl = gwUrl.Text.Trim(); _state.Preferences.Save(); };
+        var gwName = new TextBox { Header = "显示名称", Text = _state.Preferences.CustomGatewayName };
+        gwName.LostFocus += (_, _) => { _state.Preferences.CustomGatewayName = gwName.Text.Trim(); _state.Preferences.Save(); };
+        var gwBudgets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var gwDay = new TextBox { Header = "日预算 (Credit)", Text = _state.Preferences.CustomGatewayDailyLimit, PlaceholderText = "留空不设上限", Width = 130 };
+        gwDay.LostFocus += (_, _) => { _state.Preferences.CustomGatewayDailyLimit = gwDay.Text.Trim(); _state.Preferences.Save(); };
+        var gwWeek = new TextBox { Header = "周预算 (Credit)", Text = _state.Preferences.CustomGatewayWeeklyLimit, PlaceholderText = "留空", Width = 130 };
+        gwWeek.LostFocus += (_, _) => { _state.Preferences.CustomGatewayWeeklyLimit = gwWeek.Text.Trim(); _state.Preferences.Save(); };
+        var gwMonth = new TextBox { Header = "月预算 (Credit)", Text = _state.Preferences.CustomGatewayMonthlyLimit, PlaceholderText = "留空", Width = 130 };
+        gwMonth.LostFocus += (_, _) => { _state.Preferences.CustomGatewayMonthlyLimit = gwMonth.Text.Trim(); _state.Preferences.Save(); };
+        gwBudgets.Children.Add(gwDay); gwBudgets.Children.Add(gwWeek); gwBudgets.Children.Add(gwMonth);
+
+        var gwDerive = new ToggleSwitch { Header = "空白周/月预算按日预算 × 周期天数推算", IsOn = _state.Preferences.CustomGatewayDeriveLimits };
+        gwDerive.Toggled += (_, _) => { _state.Preferences.CustomGatewayDeriveLimits = gwDerive.IsOn; _state.SavePreferences(); };
+
+        var gwCycle = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var gwWeekStart = new ComboBox { Header = "周起点", ItemsSource = new[] { "周日", "周一", "周二", "周三", "周四", "周五", "周六" }, SelectedIndex = Math.Clamp(_state.Preferences.CustomGatewayWeekStart - 1, 0, 6) };
+        gwWeekStart.SelectionChanged += (_, _) => { _state.Preferences.CustomGatewayWeekStart = gwWeekStart.SelectedIndex + 1; _state.SavePreferences(); };
+        var gwMonthStart = new TextBox { Header = "月起点 (1–28)", Text = _state.Preferences.CustomGatewayMonthStart.ToString(CultureInfo.InvariantCulture), Width = 110 };
+        gwMonthStart.LostFocus += (_, _) => { if (int.TryParse(gwMonthStart.Text, out var ms)) { _state.Preferences.CustomGatewayMonthStart = Math.Clamp(ms, 1, 28); _state.SavePreferences(); } };
+        var gwTz = new ComboBox { Header = "结算时区", ItemsSource = new[] { "UTC+8", "本机时区" }, SelectedIndex = string.Equals(_state.Preferences.CustomGatewayTimeZone, "local", StringComparison.OrdinalIgnoreCase) ? 1 : 0 };
+        gwTz.SelectionChanged += (_, _) => { _state.Preferences.CustomGatewayTimeZone = gwTz.SelectedIndex == 1 ? "local" : "UTC+8"; _state.SavePreferences(); };
+        gwCycle.Children.Add(gwWeekStart); gwCycle.Children.Add(gwMonthStart); gwCycle.Children.Add(gwTz);
+
+        p.Children.Add(gwUrl); p.Children.Add(gwName); p.Children.Add(gwBudgets); p.Children.Add(gwDerive); p.Children.Add(gwCycle);
+
         p.Children.Add(new TextBlock { Text = "安全凭据（存入 Windows 凭据管理器 / DPAPI，禁止明文落盘）", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
         p.Children.Add(SecretField("Codex OAuth Access Token（可选）", "codex.oauth.accessToken"));
         p.Children.Add(SecretField("Antigravity Access Token（可选）", "antigravity.oauth.accessToken"));
@@ -488,9 +537,9 @@ public sealed class SettingsWindow : Window
     {
         var p = new StackPanel { Spacing = 10 };
         p.Children.Add(TitleBlock("关于 Pulse for Windows"));
-        p.Children.Add(new TextBlock { Text = $"Pulse for Windows v{_state.Updater.CurrentVersion} (Build 18)", FontSize = 14, FontWeight = FontWeights.SemiBold });
+        p.Children.Add(new TextBlock { Text = $"Pulse for Windows v{_state.Updater.CurrentVersion} (Build 20)", FontSize = 14, FontWeight = FontWeights.SemiBold });
         p.Children.Add(new TextBlock { Text = "纯原生 C# 12 + .NET 8 + WinUI 3 + Fluent Design 应用。零 Electron、零 Chromium、零 Node.js 常驻服务。", FontSize = 12, Opacity = 0.78 });
-        p.Children.Add(new TextBlock { Text = "开源致谢（MIT / BSD / Apache）：\n• AI Token Meter (prefect12/codex-token-meter) — MIT\n• AI Usage (burakgon/ai-usage-menubar) — MIT\n• TokenTracker (xiufengsun/TokenTracker) — MIT\n• Velopack — MIT\n• ZstdSharp.Port — MIT\n• Microsoft.Data.Sqlite / Windows App SDK — MIT", FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
+        p.Children.Add(new TextBlock { Text = "开源致谢（MIT / BSD / Apache）：\n• AI Token Meter (prefect12/codex-token-meter) — MIT\n• AI Usage (burakgon/ai-usage-menubar) — MIT\n• TokenTracker v1.5.62 (xiufengsun/TokenTracker) — MIT（趋势统计与 Credit 预算规则参考）\n• Velopack — MIT\n• ZstdSharp.Port — MIT\n• Microsoft.Data.Sqlite / Windows App SDK — MIT", FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
         return p;
     }
 

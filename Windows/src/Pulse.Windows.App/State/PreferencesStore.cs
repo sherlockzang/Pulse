@@ -51,9 +51,18 @@ public sealed class PulsePreferences
     public bool CodexOnlineOptIn { get; set; } = true;
     public bool AutoAuthEnabled { get; set; } = true;
     public bool SharingEnabled { get; set; }
+    public string? CodexPinnedAccountId { get; set; }
+    public Dictionary<string, string> CodexAccountNotes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public string CustomGatewayUrl { get; set; } = "";
     public string CustomGatewayName { get; set; } = "自定义积分网关";
     public string CustomGatewayDailyLimit { get; set; } = "";
+    public string CustomGatewayWeeklyLimit { get; set; } = "";
+    public string CustomGatewayMonthlyLimit { get; set; } = "";
+    public bool CustomGatewayDeriveLimits { get; set; }
+    public int CustomGatewayWeekStart { get; set; } = 2; // 1=Sun, 2=Mon .. 7=Sat
+    public int CustomGatewayMonthStart { get; set; } = 1; // 1..28
+    public string CustomGatewayTimeZone { get; set; } = "UTC+8"; // UTC+8 | local
 
     public AlertsConfig Alerts { get; set; } = AlertsConfig.DefaultOff;
 

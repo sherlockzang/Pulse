@@ -8,8 +8,11 @@ using Pulse.Core.Storage;
 namespace Pulse.Core.Providers;
 
 /// <summary>
-/// Codex adapter: local rollout logs + optional read-only WHAM usage & reset cards API.
-/// Reset cards are strictly GET-only, never redeemed, and never store grant IDs.
+/// Codex multi-account adapter (parity with macOS v2.7.0 + v3.0.0):
+/// - Syncs local rollout logs incrementally
+/// - Discovers every signed-in Codex account (standard .codex, .config/codex, CODEX_HOME, WSL, AI Switcher, manual CredMan)
+/// - Queries each account independently (failure in one never blocks others; signed-out accounts auto-hide)
+/// - Reset cards are strictly GET-only, never redeemed, never retain grant IDs, and unknown stays null (never 0).
 /// </summary>
 public sealed class CodexProviderAdapter : IProviderAdapter
 {
@@ -20,15 +23,20 @@ public sealed class CodexProviderAdapter : IProviderAdapter
     private readonly Func<bool> _onlineEnabled;
     private readonly Func<bool> _autoAuthEnabled;
 
-    private ResetCacheEntry? _resetCache;
-    private DateTimeOffset? _backoffUntil;
+    private readonly Dictionary<string, ResetCacheEntry> _resetCaches = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _backoffByAccount = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record ResetCacheEntry(
-        string AccountHash,
         int ExpectedCount,
         CodexResetCards Cards,
         DateTimeOffset CheckedAt,
         bool Complete);
+
+    private sealed record AccountReadResult(
+        IReadOnlyList<QuotaWindowSnapshot> Windows,
+        TimeSpan? RetryAfter,
+        string? Issue,
+        bool AuthDenied);
 
     public ProviderId ProviderId => ProviderId.Codex;
 
@@ -92,85 +100,164 @@ public sealed class CodexProviderAdapter : IProviderAdapter
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         var sync = await SyncLocalSessionsAsync(ct).ConfigureAwait(false);
+        var online = _onlineEnabled();
+        var before = CodexAccountSource.Discover(_paths, _autoAuthEnabled(), _creds);
 
-        if (_onlineEnabled() && (_backoffUntil is null || now >= _backoffUntil.Value))
+        var reads = new Dictionary<string, AccountReadResult>(StringComparer.OrdinalIgnoreCase);
+        if (online && before.Directory.Accounts.Count > 0)
         {
-            var (token, accountId) = ReadAuth();
-            if (!string.IsNullOrEmpty(token))
+            var tasks = before.Directory.Accounts.Select(async acct =>
             {
-                try
-                {
-                    var headers = BuildWhamHeaders(token, accountId);
-                    var resp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri("https://chatgpt.com/backend-api/wham/usage"), headers, null, 12), ct).ConfigureAwait(false);
-                    if (resp.StatusCode == 429)
-                    {
-                        var retryAfter = TimeSpan.FromSeconds(120);
-                        if (resp.Headers.TryGetValue("Retry-After", out var ra) && int.TryParse(ra, out var secs) && secs > 0)
-                            retryAfter = TimeSpan.FromSeconds(Math.Min(secs, 3600));
-                        _backoffUntil = now + retryAfter;
-                        return FallbackLocalOrStatus(sync, ProviderHealthStatus.Stale, "Codex 请求受限（已退避）", $"HTTP 429，{retryAfter.TotalSeconds:F0}s 后重试");
-                    }
-                    if (resp.StatusCode is 401 or 403)
-                    {
-                        _resetCache = null;
-                        return FallbackLocalOrStatus(sync, ProviderHealthStatus.PermissionDenied, "Codex 登录状态已失效（仅本地日志）", "HTTP " + resp.StatusCode);
-                    }
-                    if (resp.StatusCode is >= 200 and < 300)
-                    {
-                        var acctHash = PulseCrypto.AnonymousHash(accountId ?? "codex-online");
-                        var (initialWindows, embedded) = CodexQuotaMapper.FromWhamUsage(resp.Body, resp.Headers, acctHash, now);
-                        CodexResetCards? details = null;
-                        if (embedded is { Count: > 0 } && embedded.Dates.Count != embedded.Count)
-                        {
-                            details = await FetchResetDetailsCachedAsync(acctHash, embedded.Count, headers, now, ct).ConfigureAwait(false);
-                        }
-                        if (details is not null)
-                        {
-                            (initialWindows, _) = CodexQuotaMapper.FromWhamUsage(resp.Body, resp.Headers, acctHash, now, details);
-                        }
-                        if (initialWindows.Count > 0)
-                        {
-                            return new ProviderFetchResult(ProviderId.Codex, ProviderHealthStatus.Normal, "Codex 实时额度（只读）", initialWindows);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    return FallbackLocalOrStatus(sync, ProviderHealthStatus.Stale, "Codex 在线查询暂不可用", ex.Message);
-                }
+                if (!before.ById.TryGetValue(acct.Id, out var login)) return (acct.Id, (AccountReadResult?)null);
+                var r = await FetchSingleAccountAsync(login, now, ct).ConfigureAwait(false);
+                return (acct.Id, (AccountReadResult?)r);
+            });
+            foreach (var (id, res) in await Task.WhenAll(tasks).ConfigureAwait(false))
+            {
+                if (res is not null) reads[id] = res;
             }
         }
 
+        // Reconcile after async suspension so signed-out accounts never re-appear
+        var current = CodexAccountSource.Discover(_paths, _autoAuthEnabled(), _creds);
+        var directory = current.Directory;
+        var detail = $"已扫描 {sync.FilesDiscovered} 个会话文件，本次增量更新 {sync.FilesParsed} 个。";
         var local = sync.LocalQuotas.Count > 0
             ? sync.LocalQuotas
             : await _store.FetchLatestQuotaSnapshotsAsync(ProviderId.Codex, ct).ConfigureAwait(false);
 
-        if (local.Count > 0)
+        if (directory.Accounts.Count == 0)
         {
-            var status = _onlineEnabled() ? ProviderHealthStatus.Stale : ProviderHealthStatus.Normal;
-            var label = _onlineEnabled() ? "本地会话快照（未配置在线凭据）" : "本地会话日志（未开启联网查询）";
-            return new ProviderFetchResult(ProviderId.Codex, status, label, local);
+            if (!_autoAuthEnabled() && before.ById.Count == 0 && local.Count > 0)
+            {
+                return new ProviderFetchResult(ProviderId.Codex, ProviderHealthStatus.Normal, "本地 Codex 会话日志", local, DiagnosticsJson: detail);
+            }
+            return new ProviderFetchResult(
+                ProviderId.Codex, ProviderHealthStatus.Disconnected, "Codex 账号", [],
+                ErrorMessage: "暂无已登录的 Codex 账号",
+                DiagnosticsJson: detail,
+                CodexAccounts: new CodexAccountReport(directory, new Dictionary<string, ProviderQuotaState>()));
         }
 
-        return new ProviderFetchResult(ProviderId.Codex, ProviderHealthStatus.Disconnected, "本地会话日志", [], ErrorMessage: "尚未检测到 Codex 额度记录");
+        var apiCached = await _store.FetchLatestQuotaSnapshotsAsync(ProviderId.Codex, ct).ConfigureAwait(false);
+        var perAccount = new Dictionary<string, ProviderQuotaState>(StringComparer.OrdinalIgnoreCase);
+        var allLiveWindows = new List<QuotaWindowSnapshot>();
+        var available = 0;
+
+        foreach (var acct in directory.Accounts)
+        {
+            var id = acct.Id;
+            var sameToken = before.ById.TryGetValue(id, out var bLogin)
+                            && current.ById.TryGetValue(id, out var cLogin)
+                            && bLogin.Token == cLogin.Token;
+            var read = online && sameToken && reads.TryGetValue(id, out var rr) ? rr : null;
+            var windows = read?.Windows?.ToList() ?? [];
+            var isLive = windows.Count > 0;
+            if (isLive) allLiveWindows.AddRange(windows);
+
+            if (!isLive)
+            {
+                var cached = apiCached.Where(w => string.Equals(w.AccountHash, id, StringComparison.OrdinalIgnoreCase) && w.SourceKind == "codex_wham_api").ToList();
+                var logs = local.Where(w => string.Equals(w.AccountHash, id, StringComparison.OrdinalIgnoreCase)).ToList();
+                var pool = cached.Count > 0 ? cached : logs;
+                if (pool.Count > 0)
+                {
+                    var latestAt = pool.Max(w => w.CapturedAt);
+                    windows = pool.Where(w => w.CapturedAt == latestAt).ToList();
+                }
+            }
+
+            var ok = isLive || (!online && windows.Count > 0);
+            if (ok) available++;
+            var status = read?.AuthDenied == true
+                ? ProviderHealthStatus.PermissionDenied
+                : ok ? ProviderHealthStatus.Normal : ProviderHealthStatus.Stale;
+            var srcLabel = isLive
+                ? "ChatGPT 额度 · 本地用量"
+                : windows.FirstOrDefault()?.SourceKind == "codex_wham_api" ? "上次同步（只读）" : "本地 Codex 日志";
+            var errMsg = ok ? null : read?.Issue ?? (online ? "等待同步" : "尚无本地额度记录");
+
+            var health = new ProviderHealthRecord(
+                ProviderId.Codex, status, srcLabel, now,
+                windows.FirstOrDefault()?.CapturedAt, ok ? 0 : 1,
+                read?.RetryAfter, errMsg, detail);
+            perAccount[id] = new ProviderQuotaState(ProviderId.Codex, health, windows);
+        }
+
+        // Prune caches for signed-out accounts
+        foreach (var staleId in _resetCaches.Keys.Where(k => !directory.Contains(k)).ToList())
+            _resetCaches.Remove(staleId);
+        foreach (var staleId in _backoffByAccount.Keys.Where(k => !directory.Contains(k)).ToList())
+            _backoffByAccount.Remove(staleId);
+
+        var overallOk = available > 0;
+        var summarySource = online ? "ChatGPT 额度 · 本地用量" : "本地 Codex 会话日志";
+        var firstErr = overallOk ? null : perAccount.Values.Select(s => s.Health.ErrorMessage).FirstOrDefault(m => !string.IsNullOrEmpty(m));
+        var retryMin = overallOk ? null : perAccount.Values.Select(s => s.Health.RetryAfter).Where(r => r.HasValue).Min();
+
+        return new ProviderFetchResult(
+            ProviderId.Codex,
+            overallOk ? ProviderHealthStatus.Normal : ProviderHealthStatus.Stale,
+            summarySource,
+            allLiveWindows.Count > 0 ? allLiveWindows : perAccount.Values.SelectMany(s => s.Windows).ToList(),
+            retryMin,
+            firstErr,
+            $"已同步 {available}/{directory.Accounts.Count} 个账号。{detail}",
+            new CodexAccountReport(directory, perAccount));
     }
 
-    private ProviderFetchResult FallbackLocalOrStatus(ProviderSyncResult sync, ProviderHealthStatus status, string source, string err)
+    private async Task<AccountReadResult> FetchSingleAccountAsync(CodexLogin login, DateTimeOffset now, CancellationToken ct)
     {
-        return new ProviderFetchResult(ProviderId.Codex, status, source, sync.LocalQuotas, ErrorMessage: err);
+        if (_backoffByAccount.TryGetValue(login.Id, out var until) && now < until)
+            return new AccountReadResult([], until - now, $"HTTP 429 退避中（{(until - now).TotalSeconds:F0}s）", false);
+
+        try
+        {
+            var headers = BuildWhamHeaders(login.Token, login.AccountId);
+            var resp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri("https://chatgpt.com/backend-api/wham/usage"), headers, null, 12), ct).ConfigureAwait(false);
+            if (resp.StatusCode == 429)
+            {
+                var retryAfter = TimeSpan.FromSeconds(120);
+                if (resp.Headers.TryGetValue("Retry-After", out var ra) && int.TryParse(ra, out var secs) && secs > 0)
+                    retryAfter = TimeSpan.FromSeconds(Math.Min(secs, 3600));
+                _backoffByAccount[login.Id] = now + retryAfter;
+                return new AccountReadResult([], retryAfter, $"HTTP 429，{retryAfter.TotalSeconds:F0}s 后重试", false);
+            }
+            if (resp.StatusCode is 401 or 403)
+            {
+                _resetCaches.Remove(login.Id);
+                return new AccountReadResult([], null, $"HTTP {resp.StatusCode} 登录已失效", true);
+            }
+            if (resp.StatusCode is >= 200 and < 300)
+            {
+                _backoffByAccount.Remove(login.Id);
+                var (initialWindows, embedded) = CodexQuotaMapper.FromWhamUsage(resp.Body, resp.Headers, login.Id, now);
+                CodexResetCards? details = null;
+                if (embedded is { Count: > 0 } && embedded.Dates.Count != embedded.Count)
+                    details = await FetchResetDetailsCachedAsync(login.Id, embedded.Count, headers, now, ct).ConfigureAwait(false);
+                if (details is not null)
+                    (initialWindows, _) = CodexQuotaMapper.FromWhamUsage(resp.Body, resp.Headers, login.Id, now, details);
+                if (initialWindows.Count > 0)
+                    return new AccountReadResult(initialWindows, null, null, false);
+                return new AccountReadResult([], null, "服务未返回有效额度窗口", false);
+            }
+            return new AccountReadResult([], null, $"HTTP {resp.StatusCode}", false);
+        }
+        catch (Exception ex)
+        {
+            return new AccountReadResult([], null, ex.Message, false);
+        }
     }
 
     private async Task<CodexResetCards?> FetchResetDetailsCachedAsync(
         string accountHash, int expectedCount, Dictionary<string, string> headers, DateTimeOffset now, CancellationToken ct)
     {
-        if (_resetCache is not null
-            && _resetCache.AccountHash == accountHash
-            && _resetCache.ExpectedCount == expectedCount)
+        if (_resetCaches.TryGetValue(accountHash, out var cached) && cached.ExpectedCount == expectedCount)
         {
-            var crossedExpiry = _resetCache.Cards.Dates.Any(d => _resetCache.CheckedAt < d && d <= now);
-            var ttl = _resetCache.Complete ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(5);
-            if (!crossedExpiry && (now - _resetCache.CheckedAt) < ttl)
-                return _resetCache.Cards;
+            var crossedExpiry = cached.Cards.Dates.Any(d => cached.CheckedAt < d && d <= now);
+            var ttl = cached.Complete ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(5);
+            if (!crossedExpiry && (now - cached.CheckedAt) < ttl)
+                return cached.Cards;
         }
 
         try
@@ -178,7 +265,7 @@ public sealed class CodexProviderAdapter : IProviderAdapter
             var resp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"), headers, null, 8), ct).ConfigureAwait(false);
             if (resp.StatusCode is 401 or 403)
             {
-                _resetCache = null;
+                _resetCaches.Remove(accountHash);
                 return null;
             }
             if (resp.StatusCode is >= 200 and < 300)
@@ -188,48 +275,19 @@ public sealed class CodexProviderAdapter : IProviderAdapter
                 if (parsed is not null && parsed.Count == expectedCount)
                 {
                     var complete = parsed.Dates.Count == expectedCount;
-                    _resetCache = new ResetCacheEntry(accountHash, expectedCount, parsed, now, complete);
+                    _resetCaches[accountHash] = new ResetCacheEntry(expectedCount, parsed, now, complete);
                     return parsed;
                 }
             }
         }
         catch { }
 
-        // Reuse prior cache on transient failure ONLY if none of its dates have expired
-        if (_resetCache is not null && _resetCache.AccountHash == accountHash && _resetCache.ExpectedCount == expectedCount
-            && _resetCache.Cards.Dates.All(d => d > now))
+        if (_resetCaches.TryGetValue(accountHash, out var prev) && prev.ExpectedCount == expectedCount
+            && prev.Cards.Dates.All(d => d > now))
         {
-            return _resetCache.Cards;
+            return prev.Cards;
         }
         return null;
-    }
-
-    private (string? Token, string? AccountId) ReadAuth()
-    {
-        var kcToken = _creds.Read("codex.oauth.accessToken");
-        var kcAcct = _creds.Read("codex.oauth.accountId");
-        if (!string.IsNullOrWhiteSpace(kcToken)) return (kcToken, kcAcct);
-        if (!_autoAuthEnabled()) return (null, null);
-
-        foreach (var path in _paths.GetCodexAuthFiles())
-        {
-            if (!File.Exists(path)) continue;
-            try
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
-                var root = doc.RootElement;
-                if (root.TryGetProperty("tokens", out var tokens) && tokens.ValueKind == JsonValueKind.Object)
-                {
-                    var t = CodexQuotaMapper.GetString(tokens, "access_token");
-                    var a = CodexQuotaMapper.GetString(tokens, "account_id");
-                    if (!string.IsNullOrWhiteSpace(t)) return (t, a);
-                }
-                var topToken = CodexQuotaMapper.GetString(root, "access_token") ?? CodexQuotaMapper.GetString(root, "OPENAI_API_KEY");
-                if (!string.IsNullOrWhiteSpace(topToken)) return (topToken, null);
-            }
-            catch { }
-        }
-        return (null, null);
     }
 
     private static Dictionary<string, string> BuildWhamHeaders(string token, string? accountId)
