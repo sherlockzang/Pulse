@@ -9,6 +9,15 @@ struct PulseLauncher {
     static func main() {
         let args = CommandLine.arguments
 
+        if args.dropFirst().first == "--claude-statusline" {
+            umask(0o077)
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            if let text = try? ClaudeStatusLine.capture(data, home: FileManager.default.homeDirectoryForCurrentUser, now: Date()) {
+                print(text.isEmpty ? "Claude Code" : "剩余 " + text)
+            }
+            return
+        }
+
         // CLI mode 1: Read-only verification probe (never touches other apps or credentials)
         if args.contains("--verify-probe") {
             let customDBPath = args.first(where: { $0.hasPrefix("--db=") }).map { String($0.dropFirst("--db=".count)) }

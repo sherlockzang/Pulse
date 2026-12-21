@@ -292,3 +292,62 @@ enum ClaudeUsageCache {
             }
     }
 }
+
+/// Only the documented subscription windows cross the process boundary.
+public enum ClaudeStatusLine {
+    private struct Window: Codable {
+        let used: Double
+        let reset: Double
+    }
+    private struct Snapshot: Codable {
+        let captured: Double
+        var fiveHour: Window?
+        var sevenDay: Window?
+    }
+    private struct InputWindow: Decodable {
+        let used_percentage: Double
+        let resets_at: Double
+    }
+    public static func directory(home: URL) -> URL {
+        home.appendingPathComponent("Library/Application Support/Pulse/ClaudeStatusLine", isDirectory: true)
+    }
+    private static func file(_ home: URL) -> URL {
+        directory(home: home).appendingPathComponent("quota.json")
+    }
+
+    public static func capture(_ input: Data, home: URL, now: Date) throws -> String {
+        guard let object = try JSONSerialization.jsonObject(with: input) as? [String: Any] else { return "" }
+        let limits = object["rate_limits"] as? [String: Any] ?? [:]
+        func read(_ name: String) -> Window? {
+            guard let value = limits[name] as? [String: Any],
+                  let payload = try? JSONSerialization.data(withJSONObject: value),
+                  let w = try? JSONDecoder().decode(InputWindow.self, from: payload),
+                  (0...100).contains(w.used_percentage), w.resets_at > now.timeIntervalSince1970 else { return nil }
+            return Window(used: w.used_percentage, reset: w.resets_at)
+        }
+        let snapshot = Snapshot(captured: now.timeIntervalSince1970, fiveHour: read("five_hour"), sevenDay: read("seven_day"))
+        try FileManager.default.createDirectory(at: directory(home: home), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(snapshot).write(to: file(home), options: .atomic)
+        return [("5h", snapshot.fiveHour), ("7d", snapshot.sevenDay)].compactMap { label, window in
+            window.map { label + " " + String(format: "%.1f%%", 100 - $0.used) }
+        }.joined(separator: " · ")
+    }
+
+    public static func windows(home: URL, now: Date) -> [QuotaWindowSnapshot] {
+        guard let data = try? Data(contentsOf: file(home)), data.count < 4096,
+              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+              (0...1800).contains(now.timeIntervalSince1970 - snapshot.captured) else { return [] }
+        func map(_ value: Window?, id: String, label: String, minutes: Int) -> QuotaWindowSnapshot? {
+            guard let value, (0...100).contains(value.used), value.reset > now.timeIntervalSince1970 else { return nil }
+            let reset = Date(timeIntervalSince1970: value.reset)
+            return QuotaWindowSnapshot(provider: .claude, accountHash: "statusline", poolId: "claude",
+                poolName: "Claude", windowId: id, windowLabel: label, windowMinutes: minutes,
+                usedPercent: value.used, resetsAt: reset, sourceKind: "claude_statusline",
+                capturedAt: Date(timeIntervalSince1970: snapshot.captured),
+                startsAt: reset.addingTimeInterval(-Double(minutes) * 60))
+        }
+        return [map(snapshot.fiveHour, id: "session", label: "5 小时窗口", minutes: 300),
+                map(snapshot.sevenDay, id: "weekly", label: "周窗口", minutes: 10080)].compactMap { $0 }
+    }
+}

@@ -72,6 +72,12 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
         let localNote = "\(probe.summary)，本次更新 \(parsed) 个（解析 \(ingested) 条）。本地统计仅用于用量与估算费用，不代表订阅额度。"
 
         // 2. Official read-only OAuth usage API (strict 15m floor, never rotates refresh token).
+        let statusWindows = ClaudeStatusLine.windows(home: home, now: now)
+        if let first = statusWindows.first {
+            return ProviderFetchResult(provider: .claude, status: .normal,
+                sourceLabel: "Claude StatusLine · " + PulseDateHelpers.formatLocalClock(first.capturedAt),
+                windows: statusWindows, diagnosticsDetail: localNote + " 额度来自最近一次 Claude Code 状态栏更新。")
+        }
         if options.readUsageCache,
            let data = try? Data(contentsOf: home.appendingPathComponent(".claude.json")) {
             let windows = ClaudeUsageCache.windows(data: data, now: now)

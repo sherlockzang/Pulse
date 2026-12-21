@@ -416,6 +416,7 @@ public final class PulseAppState {
     private var summaryNeedsRefresh = true
     private var overviewNeedsRefresh = true
     private var reloadTask: Task<Void, Never>?
+    private var statusLineWatcher: DirectoryFileWatcher?
     private var fileWatcher: DirectoryFileWatcher?
     private var loginWatcher: DirectoryFileWatcher?
     private var desktopFocus: CodexDesktopFocus?
@@ -616,6 +617,15 @@ public final class PulseAppState {
         watchRoots.append(home.appendingPathComponent(".gemini/antigravity/brain"))
         watchRoots.append(home.appendingPathComponent(".dsh/sessions"))
         watchRoots.append(home.appendingPathComponent(".claude/projects"))
+        let statusDirectory = ClaudeStatusLine.directory(home: home)
+        try? FileManager.default.createDirectory(at: statusDirectory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        statusLineWatcher = DirectoryFileWatcher(directories: [statusDirectory], debounceSeconds: 2) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.preferences.trackedProviders.contains(.claude) else { return }
+                await self.refreshProvider(.claude)
+            }
+        }
         watchRoots.append(home.appendingPathComponent(".gemini/tmp"))
         fileWatcher = DirectoryFileWatcher(directories: watchRoots, debounceSeconds: 2.5) { [weak self] in
             Task { @MainActor in
@@ -661,6 +671,8 @@ public final class PulseAppState {
         loginWatcher = nil
         accountChangeTask?.cancel()
         accountChangeTask = nil
+        statusLineWatcher?.stop()
+        statusLineWatcher = nil
         fileWatcher?.stop()
         fileWatcher = nil
         lifecycleMonitor?.stop()
@@ -814,7 +826,7 @@ public final class PulseAppState {
             now: now
         )
         try? await store.upsertHealth(health)
-        let localClaudeCache = result.windows.first?.sourceKind == "claude_usage_cache"
+        let localClaudeCache = ["claude_usage_cache", "claude_statusline"].contains(result.windows.first?.sourceKind ?? "")
         if !localClaudeCache && !result.windows.isEmpty && result.windows != quotaStates[provider]?.windows {
             try? await store.insertQuotaSnapshots(result.windows)
         }

@@ -388,6 +388,13 @@ struct SettingsView: View {
                     Text(message).font(.caption).foregroundStyle(.secondary)
                 }
                 LabeledContent("本地会话日志", value: "~/.claude/projects & CLAUDE_CONFIG_DIR（增量只读）")
+                LabeledContent("Claude Code StatusLine") {
+                    Text(ClaudeStatusLine.windows(home: FileManager.default.homeDirectoryForCurrentUser, now: Date()).isEmpty
+                         ? "等待有效额度" : "已收到额度")
+                }
+                Text("Claude Code 状态栏命令（优先使用最近 30 分钟的额度）").font(.caption)
+                Text("/Applications/Pulse.app/Contents/MacOS/Pulse --claude-statusline")
+                    .font(.caption.monospaced()).textSelection(.enabled)
                 Toggle("优先读取 Claude Code 本机额度缓存", isOn: $appState.preferences.claudeReadUsageCache)
                     .onChange(of: appState.preferences.claudeReadUsageCache) { _, _ in
                         Task { await appState.refreshProvider(.claude) }

@@ -263,4 +263,27 @@ struct ClaudeDataSourceTests {
         #expect(ClaudeUsageCache.windows(data: Data(json.utf8), now: now.addingTimeInterval(1801)).isEmpty)
         #expect(ClaudeUsageCache.windows(data: Data(json.utf8), now: now.addingTimeInterval(-1)).isEmpty)
     }
+
+    @Test("StatusLine strips unrelated fields, expires windows and never fabricates missing quota")
+    func statusLine() async throws {
+        let fx = try Fixture(); defer { fx.cleanUp() }
+        let now = Date(timeIntervalSince1970: 1700000000)
+        let json = #"{"cwd":"private-path","rate_limits":{"five_hour":{"used_percentage":32.5,"resets_at":1700000060},"seven_day":{"used_percentage":0,"resets_at":1700200000}}}"#
+        let text = try ClaudeStatusLine.capture(Data(json.utf8), home: fx.home, now: now)
+        #expect(text.contains("67.5%"))
+        let data = try Data(contentsOf: ClaudeStatusLine.directory(home: fx.home).appendingPathComponent("quota.json"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("private-path"))
+        let adapter = ClaudeProviderAdapter(store: try makeStore(fx), http: FixedHTTP(status: 500, body: Data()),
+            commandRunner: NoEnvRunner(keychainValue: nil), autoAuthEnabled: { false }, home: fx.home)
+        let result = await adapter.fetchQuota(now: now)
+        #expect(result.windows.map(\.usedPercent) == [32.5, 0])
+        #expect(result.windows.first?.sourceKind == "claude_statusline")
+        #expect(ClaudeStatusLine.windows(home: fx.home, now: now.addingTimeInterval(60)).count == 1)
+        #expect(ClaudeStatusLine.windows(home: fx.home, now: now.addingTimeInterval(1801)).isEmpty)
+        let invalid = json.replacingOccurrences(of: "32.5", with: "101")
+        _ = try ClaudeStatusLine.capture(Data(invalid.utf8), home: fx.home, now: now)
+        #expect(ClaudeStatusLine.windows(home: fx.home, now: now).map(\.windowId) == ["weekly"])
+        _ = try ClaudeStatusLine.capture(Data("{}".utf8), home: fx.home, now: now)
+        #expect(ClaudeStatusLine.windows(home: fx.home, now: now).isEmpty)
+    }
 }
