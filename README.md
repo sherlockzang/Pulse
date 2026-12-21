@@ -5,13 +5,16 @@
 <h1 align="center">Pulse</h1>
 
 <p align="center">
-  Pulse 是一款原生 macOS 菜单栏应用，集中查看 Codex、Antigravity 和 DeepSeek 的 AI 额度、Token 用量与预估费用。<br>
-  Pulse is a native macOS menu bar app for tracking AI quotas, token usage, and estimated costs across Codex, Antigravity, and DeepSeek.
+  Pulse 是一款原生桌面应用（macOS 菜单栏 / Windows 系统托盘 Beta），集中查看 Codex、Antigravity 和 DeepSeek 的 AI 额度、Token 用量与预估费用。<br>
+  Pulse is a native desktop app (macOS menu bar / Windows system tray Beta) for tracking AI quotas, token usage, and estimated costs across Codex, Antigravity, and DeepSeek.
 </p>
 
 <p align="center">
   <strong>macOS 26+ · Apple Silicon · SwiftUI · WidgetKit</strong><br>
-  <a href="https://github.com/sherlockzang/Pulse/releases/latest">下载最新版 · Download</a>
+  <strong>Windows 11 (x64) Beta · WinUI 3 · Fluent Design · Velopack</strong><br>
+  <a href="https://github.com/sherlockzang/Pulse/releases/latest">下载最新版 · Download (macOS)</a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/sherlockzang/Pulse/releases/tag/win-v3.0.0-beta.1">下载 Windows 版 (Beta) · Windows (Beta)</a>
   &nbsp; · &nbsp;
   <a href="https://github.com/sherlockzang/Pulse/releases">版本记录 · Releases</a>
   &nbsp; · &nbsp;
@@ -39,7 +42,7 @@ Click the menu bar icon to check your remaining Codex (multi-account supported) 
 
 Select a heatmap day for its hourly and model breakdown, zoom from months to half hours, or select a project's session count. Local time ranges include the start and exclude the end. Costs are API estimates. Missing observations stay unknown.
 
-[3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
+[3.1.4 常驻菜单栏修复 · Menu bar persistence fix](Docs/releases/3.1.4.md) · [3.1.3 工具栏修复 · Toolbar fix](Docs/releases/3.1.3.md) · [3.1.2 工具栏精简 · Toolbar cleanup](Docs/releases/3.1.2.md) · [3.1.1 自定义时段保留 · Persistent custom range](Docs/releases/3.1.1.md) · [3.1.0 原生 UI 重构 · Native UI refresh](Docs/releases/3.1.0.md) · [3.0.2 菜单栏密度 · Menu bar density](Docs/releases/3.0.2.md) · [3.0.1 快览修复 · Panel fix](Docs/releases/3.0.1.md) · [3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
 
 ## 多账号 · Multiple accounts
 
@@ -49,9 +52,21 @@ Pulse recognizes the default Codex login and connected AI Switcher desktop profi
 
 ## 安装与更新 · Install and update
 
+### macOS
+
 - **首次安装 · First install**　从 [Releases](https://github.com/sherlockzang/Pulse/releases/latest) 下载 DMG，打开后将 Pulse 拖至「应用程序」。<br>Download the DMG, open it, and drag Pulse to Applications.
 - **已有用户 · Existing users**　在「设置 → 软件更新」检查更新，下载后选择安装并重新启动。<br>Open **Settings → Software Update** in Pulse, check for updates, then install and relaunch.
-- **签名 · Signing**　3.0.0 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.0.0 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+- **签名 · Signing**　3.1.4 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.1.4 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+
+### Windows (Beta)
+
+> [!NOTE]
+> Windows 11 (x64) 版本目前为 **Beta 预发布**，源码位于独立分支 [`feat/pulse-windows`](https://github.com/sherlockzang/Pulse/tree/feat/pulse-windows)，与 macOS 版本及更新通道互不影响。<br>
+> Pulse for Windows (x64) is currently in **Beta** on the separate [`feat/pulse-windows`](https://github.com/sherlockzang/Pulse/tree/feat/pulse-windows) branch and uses an independent update channel.
+
+- **首次安装 · First install**　从 [win-v3.0.0-beta.1](https://github.com/sherlockzang/Pulse/releases/tag/win-v3.0.0-beta.1) 下载 `Pulse-win-x64-beta-Setup.exe` 安装（无需管理员权限），或解压 Portable ZIP 直接运行。<br>Download `Pulse-win-x64-beta-Setup.exe` from [win-v3.0.0-beta.1](https://github.com/sherlockzang/Pulse/releases/tag/win-v3.0.0-beta.1) (per-user install, no admin required), or extract the Portable ZIP.
+- **已有用户 · Existing users**　通过独立的 **Velopack Beta 通道**自动检查并增量更新，更新过程完整保留本地数据库与个人设置。<br>Updates arrive automatically via the independent **Velopack Beta** delta channel while preserving your local database and settings.
+- **签名 · Signing**　安装包暂未进行 Authenticode 代码签名，首次运行可能触发 Windows SmartScreen 提示；应用内更新清单使用 ECDSA P-256 签名并校验 SHA-256。<br>The installer is not yet Authenticode-signed, so Windows SmartScreen may warn on first run. In-app update manifests are signed with ECDSA P-256 and verified with SHA-256.
 
 ## 数据来源 · Data sources
 

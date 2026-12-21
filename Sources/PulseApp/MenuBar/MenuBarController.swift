@@ -4,19 +4,6 @@ import PulseCore
 import PulseMacServices
 import SwiftUI
 
-/// A status-item click must not activate the app or order its document windows.
-@MainActor
-final class PulseQuickPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-    var dismiss: (() -> Void)?
-    override func cancelOperation(_ sender: Any?) { dismiss?() }
-    override func performClose(_ sender: Any?) { dismiss?() }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { dismiss?() } else { super.keyDown(with: event) }
-    }
-}
-
 struct MenuBarMetricItem: Equatable, Sendable {
     let label: String?     // superscript micro-label ("S", "W", "Cl", etc.) when >1 metric
     let valueText: String  // "0", "47", "12.4M", "$4.20", "↻2"
@@ -34,10 +21,7 @@ struct MenuBarProviderGroup: Equatable, Sendable {
 /// Pixel-accurate monochrome template `NSImage` compositor matching `ai-usage-menubar` (Image 1).
 @MainActor
 enum MenuBarStatusImageRenderer {
-    private static let iconSize: CGFloat = 15
-    private static let iconTextSpacing: CGFloat = 3
     private static let labelValueSpacing: CGFloat = 1
-    private static let separatorSpacing: CGFloat = 3
     private static let staleSpacing: CGFloat = 1.5
     private static let suffixSpacing: CGFloat = 0.5
     private static let microLabelRaise: CGFloat = 2
@@ -54,6 +38,7 @@ enum MenuBarStatusImageRenderer {
         let suffix: TextRun?
         let staleIndicator: TextRun?
         let riskImage: NSImage?
+        let riskDot: Bool
         let width: CGFloat
     }
 
@@ -61,9 +46,16 @@ enum MenuBarStatusImageRenderer {
         groups: [MenuBarProviderGroup],
         trailingText: String? = nil,
         compact: Bool = false,
-        font: NSFont
+        density: MenuBarDensity
     ) -> NSImage {
-        let providerSpacing: CGFloat = compact ? 6.5 : 10
+        let slim = density != .standard
+        let minimal = density == .minimal
+        let iconSize: CGFloat = minimal ? 12 : slim ? 13 : 15
+        let iconTextSpacing: CGFloat = minimal ? 1 : slim ? 2 : 3
+        let separatorSpacing: CGFloat = slim ? 1 : 3
+        let providerSpacing: CGFloat = minimal ? 4 : slim ? 5 : compact ? 6.5 : 10
+        let pointSize = NSFont.menuBarFont(ofSize: 0).pointSize
+        let font = NSFont.monospacedDigitSystemFont(ofSize: slim ? max(11, pointSize - 1) : pointSize, weight: .medium)
         let microFont = NSFont.systemFont(
             ofSize: max(8, floor(font.pointSize * 0.62)),
             weight: .semibold
@@ -72,20 +64,22 @@ enum MenuBarStatusImageRenderer {
 
         let entries = groups.map { group -> (provider: ProviderID, runs: [MetricRun], sharedSuffix: TextRun?, tag: TextRun?, width: CGFloat) in
             let allPercent = !group.items.isEmpty && group.items.allSatisfy { $0.suffix == "%" }
-            let sharedSuffix: TextRun? = (allPercent && group.items.count > 1) ? textRun("%", font: microFont) : nil
+            let sharedSuffix: TextRun? = (!minimal && allPercent && group.items.count > 1) ? textRun("%", font: microFont) : nil
             let runs = group.items.map { item -> MetricRun in
                 let label = (group.items.count > 1 ? item.label : nil).map { textRun($0, font: microFont) }
                 let value = textRun(item.valueText, font: font)
-                let itemSuffix: TextRun? = (sharedSuffix == nil) ? item.suffix.map { textRun($0, font: font) } : nil
+                let itemSuffix: TextRun? = (sharedSuffix == nil && !(minimal && item.suffix == "%")) ? item.suffix.map { textRun($0, font: font) } : nil
                 let stale = item.isStale ? textRun("⚠︎", font: microFont) : nil
-                let risk = (item.isAtRisk && stale == nil) ? riskHourglassImage(pointSize: max(9, font.pointSize * 0.72)) : nil
-                let w = (label?.width ?? 0)
+                let dot = slim && item.isAtRisk && stale == nil
+                let risk = (!slim && item.isAtRisk && stale == nil) ? riskHourglassImage(pointSize: max(9, font.pointSize * 0.72)) : nil
+                let markerWidth: CGFloat = dot ? 4 : 0
+                let w = markerWidth + (label?.width ?? 0)
                     + (label == nil ? 0 : labelValueSpacing)
                     + value.width
                     + (itemSuffix?.width ?? 0)
                     + (stale == nil ? 0 : staleSpacing + stale!.width)
                     + (risk == nil ? 0 : staleSpacing + ceil(risk!.size.width))
-                return MetricRun(label: label, value: value, suffix: itemSuffix, staleIndicator: stale, riskImage: risk, width: w)
+                return MetricRun(label: label, value: value, suffix: itemSuffix, staleIndicator: stale, riskImage: risk, riskDot: dot, width: w)
             }
             let sepW = (separator.width + separatorSpacing * 2) * CGFloat(max(runs.count - 1, 0))
             let valuesW = runs.map(\.width).reduce(0, +)
@@ -180,6 +174,11 @@ enum MenuBarStatusImageRenderer {
                         )
                         x += stale.width
                     }
+                    if run.riskDot {
+                        NSColor.black.setFill()
+                        NSBezierPath(ovalIn: NSRect(x: x + 1, y: midY + 2, width: 3, height: 3)).fill()
+                        x += 4
+                    }
                     if let risk = run.riskImage {
                         x += staleSpacing
                         risk.draw(
@@ -222,7 +221,7 @@ enum MenuBarStatusImageRenderer {
 }
 
 @MainActor
-final class MenuBarController: NSObject {
+final class MenuBarController: NSObject, NSPopoverDelegate {
     private static let panelWidth: CGFloat = 392
     private static let panelScreenMargin: CGFloat = 32
     private static let panelMinHeight: CGFloat = 220
@@ -233,9 +232,7 @@ final class MenuBarController: NSObject {
     private let quitApp: @MainActor () -> Void
 
     private var statusItem: NSStatusItem?
-    private var popover: PulseQuickPanel?
-    private var outsideClick: Any?
-    private var localClick: Any?
+    private var popover: NSPopover?
     private var popoverUI: PopoverUIState?
     private var isStarted = false
 
@@ -287,7 +284,7 @@ final class MenuBarController: NSObject {
             showContextMenu(from: sender)
             return
         }
-        if popover?.isVisible == true {
+        if popover?.isShown == true {
             popover?.performClose(sender)
         } else {
             showPopover()
@@ -400,24 +397,12 @@ final class MenuBarController: NSObject {
     func showPopover() {
         guard let button = statusItem?.button, let screen = button.window?.screen ?? NSScreen.main else { return }
         guard popover == nil else { return }
-        let panel = PulseQuickPanel(
-            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelMinHeight),
-            styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false
-        )
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isMovable = false
-        panel.hidesOnDeactivate = false
-        panel.isFloatingPanel = true
-        panel.level = .popUpMenu
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.animationBehavior = .none
-        panel.isExcludedFromWindowsMenu = true
-        panel.title = "Pulse 快览"
-        panel.dismiss = { [weak self] in self?.releasePopover() }
-        popover = panel
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
+
         let ui = PopoverUIState()
         popoverUI = ui
         let heightLimit = min(760, max(160, screen.visibleFrame.height - Self.panelScreenMargin))
@@ -432,121 +417,73 @@ final class MenuBarController: NSObject {
                 self?.openSettings()
             }
         )
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak panel] height in
-            // The root's ideal height can change on a tab swap or refresh.
-            DispatchQueue.main.async { [weak self, weak panel] in
-                guard let self, let panel, self.popover === panel, height > 0 else { return }
-                self.positionPanel(panel, height: min(heightLimit, height))
-            }
+        // Measure both collapsed states once so switching tabs does not jump the popover height.
+        let proposal = NSSize(width: Self.panelWidth, height: heightLimit)
+        var height = min(heightLimit, Self.panelMinHeight)
+        for today in [false, true] {
+            var sample = view
+            sample.measuringToday = today
+            let measured = NSHostingController(rootView: sample).sizeThatFits(in: proposal)
+            height = min(heightLimit, max(height, measured.height))
+            if height >= heightLimit { break }
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7))
         let host = NSHostingController(rootView: view)
         host.sizingOptions = []
-        let measured = host.sizeThatFits(in: NSSize(width: Self.panelWidth, height: heightLimit))
-        panel.contentViewController = host
-        positionPanel(panel, height: min(heightLimit, measured.height))
+        pop.contentViewController = host
+        pop.contentSize = NSSize(width: Self.panelWidth, height: ceil(height))
+        popover = pop
         button.highlight(true)
-        // A nonactivating panel can receive Escape without raising the dashboard.
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
-            self?.releasePopover()
-        }
-        localClick = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            guard let self, let panel = self.popover else { return event }
-            if event.window !== panel && event.window !== self.statusItem?.button?.window &&
-                event.window?.parent !== panel && (event.window?.level ?? .normal) < .popUpMenu {
-                self.releasePopover()
-            }
-            return event
-        }
-        let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
-                     NSWorkspace.willSleepNotification] {
-            center.addObserver(self, selector: #selector(dismissOnContextChange), name: name, object: nil)
-        }
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+        pop.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func dismissOnContextChange(_ note: Notification) {
-        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-           app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
-        releasePopover()
+    func popoverDidShow(_ notification: Notification) {
+        NSApp.activate(ignoringOtherApps: true)
+        popover?.contentViewController?.view.window?.makeKey()
     }
 
-    private func positionPanel(_ panel: PulseQuickPanel, height: CGFloat) {
-        guard let button = statusItem?.button, let window = button.window, let screen = window.screen else { return }
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let visible = screen.visibleFrame
-        let h = ceil(height)
-        let top = min(anchor.minY, visible.maxY) - 7
-        let left = max(visible.minX + 8, min(visible.maxX - Self.panelWidth - 8, anchor.midX - Self.panelWidth / 2))
-        let rect = NSRect(x: left.rounded(), y: max(visible.minY + 6, top - h), width: Self.panelWidth, height: h)
-        if rect != panel.frame {
-            panel.setFrame(rect, display: true)
-            panel.invalidateShadow()
-        }
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        popover = nil
+        popoverUI = nil
+        statusItem?.button?.highlight(false)
     }
 
     private func releasePopover() {
-        guard let panel = popover else { return }
+        guard let pop = popover else { return }
         popover = nil
-        if let outsideClick { NSEvent.removeMonitor(outsideClick); self.outsideClick = nil }
-        if let localClick { NSEvent.removeMonitor(localClick); self.localClick = nil }
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
         statusItem?.button?.highlight(false)
-        panel.dismiss = nil
-        panel.orderOut(nil)
-        panel.contentViewController = nil
-        panel.close()
+        pop.delegate = nil
+        pop.performClose(nil)
+        pop.contentViewController = nil
         popoverUI = nil
     }
 
     private func trackState() {
         guard isStarted else { return }
         withObservationTracking {
-            let _ = appState.preferences.displayStyle
-            let _ = appState.preferences.valueMode
-            let _ = appState.preferences.compactMenuBar
-            let _ = appState.preferences.providerOrder
-            let _ = appState.preferences.menuBarVisibleProviders
-            let _ = appState.preferences.menuBarMetricSelections
-            let _ = appState.preferences.trackedProviders
-            let _ = appState.preferences.antigravityPinnedPoolId
-            let _ = appState.preferences.pinnedMetricByProvider
-            let _ = appState.exchangeRates
-            let _ = appState.preferences.currency
-            let _ = appState.preferences.tokenUnitStyle
-            let _ = appState.quotaStates
-            let _ = appState.codexDirectory
-            let _ = appState.activeCodexID
-            let _ = appState.preferences.codexNotes
-            let _ = appState.preferences.codexMenuPin
-            let _ = appState.todaySummary
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.trackState()
-            }
-        }
-        renderStatusItem()
-    }
-
-    private func renderStatusItem() {
-        guard let button = statusItem?.button else { return }
-        let prefs = appState.preferences
-
-        if prefs.displayStyle == .iconOnly {
+            guard let button = statusItem?.button else { return }
+            let presentation = MenuBarPresentation(appState: appState)
             button.title = ""
             button.imagePosition = .imageOnly
-            button.image = templatePulseSymbol()
-            button.toolTip = accessibilitySummary()
-            button.setAccessibilityLabel(accessibilitySummary())
-            return
+            button.image = presentation.image()
+            let summary = presentation.accessibilitySummary()
+            button.toolTip = summary
+            button.setAccessibilityLabel(summary)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.trackState() }
         }
+    }
+}
 
+@MainActor
+struct MenuBarPresentation {
+    let appState: PulseAppState
+
+    func image() -> NSImage? {
+        let prefs = appState.preferences
+        if prefs.displayStyle == .iconOnly { return templatePulseSymbol() }
         let orderedVisible = prefs.providerOrder.filter {
             prefs.trackedProviders.contains($0) && prefs.menuBarVisibleProviders.contains($0)
         }
@@ -583,7 +520,7 @@ final class MenuBarController: NSObject {
             if items.isEmpty && !selected.isEmpty {
                 items.append(MenuBarMetricItem(label: nil, valueText: "—", suffix: nil, isStale: false, isAtRisk: false))
             }
-            groups.append(MenuBarProviderGroup(provider: pid, items: items, accountTag: pid == .codex ? appState.codexStatusTag : nil))
+            groups.append(MenuBarProviderGroup(provider: pid, items: items, accountTag: pid == .codex && prefs.showMenuBarAccount ? appState.codexStatusTag : nil))
         }
 
         let trailing: String?
@@ -595,23 +532,9 @@ final class MenuBarController: NSObject {
             trailing = nil
         }
 
-        if groups.isEmpty && trailing == nil {
-            button.title = ""
-            button.imagePosition = .imageOnly
-            button.image = templatePulseSymbol()
-        } else {
-            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .medium)
-            button.title = ""
-            button.imagePosition = .imageOnly
-            button.image = MenuBarStatusImageRenderer.render(
-                groups: groups,
-                trailingText: trailing,
-                compact: prefs.compactMenuBar,
-                font: font
-            )
-        }
-        button.toolTip = accessibilitySummary()
-        button.setAccessibilityLabel(accessibilitySummary())
+        if groups.isEmpty && trailing == nil { return templatePulseSymbol() }
+        return MenuBarStatusImageRenderer.render(groups: groups, trailingText: trailing,
+            compact: prefs.compactMenuBar, density: prefs.menuBarDensity)
     }
 
     private func buildMetricItem(
@@ -666,15 +589,23 @@ final class MenuBarController: NSObject {
         }
     }
 
-    private func accessibilitySummary() -> String {
+    func accessibilitySummary() -> String {
+        let now = Date()
+        func timing(_ w: QuotaWindowSnapshot, stale: Bool) -> String {
+            var text = w.resetsAt.map { " · 重置 " + PulseDateHelpers.formatLocalClock($0, now: now) } ?? ""
+            if !stale, let end = appState.forecast(w, now: now) {
+                text += " · 预计 " + PulseDateHelpers.formatLocalClock(end, now: now) + " 用尽"
+            }
+            return text
+        }
         let modeText = appState.preferences.valueMode == .remaining ? "剩余" : "已用"
         var chunks: [String] = ["Pulse"]
         for pid in appState.preferences.providerOrder where appState.preferences.trackedProviders.contains(pid) && appState.preferences.menuBarVisibleProviders.contains(pid) {
             if pid == .codex, let account = appState.menuCodexAccount, let state = appState.quotaStates[pid] {
                 var details = ["Codex · " + appState.codexName(account) + (appState.codexFollowsDesktop ? "（跟随）" : "（固定）")]
-                for w in state.displayWindows where w.poolId == "codex" {
+                for w in state.displayWindows where w.poolId == "codex" || appState.preferences.menuBarMetricSelections[pid]?.contains(w.metricID) == true {
                     guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
-                    details.append("\(w.windowId == "weekly" ? "本周" : "5 小时")\(modeText) \(quotaPercentage(value))")
+                    details.append("\(w.metricID.localizedTitle)\(modeText) \(quotaPercentage(value))" + timing(w, stale: state.requiresConfirmation(at: now)))
                 }
                 if let count = state.resetCardWindow?.activeResets(at: Date()).availableCount {
                     details.append("重置卡 \(count) 张")
@@ -682,16 +613,17 @@ final class MenuBarController: NSObject {
                 if state.requiresConfirmation(at: Date()) { details.append("待确认") }
                 chunks.append(details.joined(separator: " · "))
             } else if pid == .antigravity, let state = appState.quotaStates[pid], !state.windows.isEmpty {
-                for w in state.displayWindows where w.poolId == appState.preferences.antigravityPinnedPoolId {
+                let selected = appState.preferences.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)
+                for w in state.displayWindows where w.poolId == appState.preferences.antigravityPinnedPoolId || selected.contains(w.metricID) {
                     guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
                     let stale = state.hasRefreshIssue || (w.resetsAt.map { $0 <= Date() } ?? false)
                     let amount = stale ? "缓存待确认" : "\(modeText) \(PulseDateHelpers.percentNumber(value))%"
-                    chunks.append("\(pid.displayName) · \(w.displayPoolName) \(w.windowLabel) \(amount) · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))")
+                    chunks.append("\(pid.displayName) · \(w.displayPoolName) \(w.windowLabel) \(amount)" + timing(w, stale: stale))
                 }
             } else if let w = appState.primaryWindow(for: pid),
                let pct = (appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
-                let risk = appState.quotaStates[pid]?.requiresConfirmation(at: Date()) == true ? "（缓存，待确认）" : (appState.forecast(w) != nil ? "（预计重置前用完）" : "")
-                chunks.append("\(pid.displayName) \(modeText) \(PulseDateHelpers.percentNumber(pct))%\(risk)")
+                let stale = appState.quotaStates[pid]?.requiresConfirmation(at: now) == true
+                chunks.append("\(pid.displayName) \(modeText) \(quotaPercentage(pct))" + (stale ? "（缓存，待确认）" : "") + timing(w, stale: stale))
             } else if let tok = appState.todaySummary.byProvider[pid]?.totalTokens, tok > 0 {
                 chunks.append("\(pid.displayName) 今日 \(PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle))")
             } else {
@@ -699,7 +631,7 @@ final class MenuBarController: NSObject {
             }
         }
         chunks.append("今日合计 \(PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: appState.preferences.tokenUnitStyle)) Tokens")
-        return chunks.joined(separator: "，")
+        return chunks.joined(separator: "\n")
     }
 
     private func templatePulseSymbol() -> NSImage? {

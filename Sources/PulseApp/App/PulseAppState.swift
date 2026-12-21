@@ -23,6 +23,17 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Codable, Se
     }
 }
 
+enum MenuBarDensity: String, CaseIterable {
+    case standard, compact, minimal
+    var title: String {
+        switch self {
+        case .standard: "标准"
+        case .compact: "精简"
+        case .minimal: "极简"
+        }
+    }
+}
+
 public enum UsageValueMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case remaining
     case used
@@ -61,6 +72,16 @@ public final class PulsePreferences {
     }
     public var currency: CurrencyCode {
         didSet { defaults.set(currency.rawValue, forKey: "display.currency") }
+    }
+    var menuBarDensity: MenuBarDensity {
+        didSet { defaults.set(menuBarDensity.rawValue, forKey: "menuBar.density") }
+    }
+    private var accountLabels: [String: Bool] {
+        didSet { defaults.set(accountLabels, forKey: "menuBar.accountLabels") }
+    }
+    var showMenuBarAccount: Bool {
+        get { accountLabels[menuBarDensity.rawValue] ?? (menuBarDensity == .standard) }
+        set { accountLabels[menuBarDensity.rawValue] = newValue }
     }
     public var compactMenuBar: Bool {
         didSet { defaults.set(compactMenuBar, forKey: "menuBar.compact") }
@@ -154,6 +175,8 @@ public final class PulsePreferences {
         self.refreshIntervalSeconds = savedInterval >= 15 ? savedInterval : 60
         self.wakeRefreshEnabled = defaults.object(forKey: "refresh.onWake") as? Bool ?? true
         self.currency = CurrencyCode(rawValue: defaults.string(forKey: "display.currency") ?? "") ?? .USD
+        self.menuBarDensity = MenuBarDensity(rawValue: defaults.string(forKey: "menuBar.density") ?? "") ?? .standard
+        self.accountLabels = defaults.dictionary(forKey: "menuBar.accountLabels") as? [String: Bool] ?? [:]
         self.compactMenuBar = defaults.object(forKey: "menuBar.compact") as? Bool ?? false
 
         if let rawTracked = defaults.stringArray(forKey: "providers.tracked") {
@@ -309,10 +332,16 @@ public final class PulseAppState {
     public private(set) var launchAtLoginRequiresApproval = false
     public private(set) var lastErrorMessage: String?
 
-    public var selectedRangePreset: TimeRangePreset = .days30
+    private static let savedRangeKey = "dashboard.lastCustomInterval"
+    private static let savedPresetKey = "dashboard.selectedRangePreset"
+
+    public var selectedRangePreset: TimeRangePreset = .days30 {
+        didSet { UserDefaults.standard.set(selectedRangePreset.rawValue, forKey: Self.savedPresetKey) }
+    }
     public var selectedProviderFilter: ProviderID?
     public var customStartDate: Date = Calendar.current.date(byAdding: .day, value: -29, to: Date()) ?? Date()
     public var customEndDate: Date = Date()
+    public var savedCustomInterval: DateInterval?
     public var selectedBucketId: String?
     public var projectSearchQuery: String = ""
     var pricingDraft: String?
@@ -346,6 +375,24 @@ public final class PulseAppState {
         selectedBucketId = nil
         Task { await reloadReports(refreshData: false) }
     }
+    func saveAndSelectCustomInterval(_ interval: DateInterval) {
+        savedCustomInterval = interval
+        UserDefaults.standard.set([interval.start, interval.end], forKey: Self.savedRangeKey)
+        selectInterval(interval)
+    }
+    func selectSavedCustomInterval() {
+        guard let saved = savedCustomInterval else { return }
+        selectInterval(saved)
+    }
+    func clearSavedCustomInterval() {
+        savedCustomInterval = nil
+        UserDefaults.standard.removeObject(forKey: Self.savedRangeKey)
+        if selectedRangePreset == .custom {
+            selectedRangePreset = .days30
+            selectedBucketId = nil
+            Task { await reloadReports(refreshData: false) }
+        }
+    }
     public func clearDrilldown() {
         selectedProject = nil
         selectedCompany = nil
@@ -378,6 +425,21 @@ public final class PulseAppState {
         self.preferences = preferences
         self.updater = updater ?? PulseUpdateManager()
         self.serviceStatusClient = ServiceStatusClient(http: self.httpClient)
+
+        var restoredCustomInterval: DateInterval?
+        if let dates = UserDefaults.standard.array(forKey: Self.savedRangeKey) as? [Date],
+           dates.count == 2, dates[0] < dates[1], dates[0] <= Date() {
+            let saved = DateInterval(start: dates[0], end: dates[1])
+            restoredCustomInterval = saved
+            self.savedCustomInterval = saved
+            self.customStartDate = saved.start
+            self.customEndDate = saved.end
+        }
+        if let rawPreset = UserDefaults.standard.string(forKey: Self.savedPresetKey),
+           let preset = TimeRangePreset(rawValue: rawPreset),
+           preset != .custom || restoredCustomInterval != nil {
+            self.selectedRangePreset = preset
+        }
 
         let keychain = self.keychain
         let http = self.httpClient

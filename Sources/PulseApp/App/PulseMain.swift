@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import PulseCore
 import PulseMacServices
+import SwiftUI
 
 @main
 struct PulseLauncher {
@@ -46,13 +47,51 @@ struct PulseLauncher {
             return
         }
 
-        // Normal native macOS menu bar GUI launch (also supports opt-in --profile-exercise and --verify-sparkle-feed)
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let delegate = PulseAppDelegate(arguments: args)
-        app.delegate = delegate
-        withExtendedLifetime(delegate) {
+        // CLI mode 3: Headless Sparkle feed verification probe
+        if let feedArg = args.first(where: { $0.hasPrefix("--verify-sparkle-feed=") }) {
+            let feedURL = String(feedArg.dropFirst("--verify-sparkle-feed=".count))
+            let channelArg = args.first(where: { $0.hasPrefix("--channel=") }).map { String($0.dropFirst("--channel=".count)) } ?? "stable"
+            let channel: UpdateChannel = channelArg == "beta" ? .beta : .stable
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            runSparkleFeedVerification(feedURL: feedURL, channel: channel)
             app.run()
+            return
+        }
+
+        // Normal native macOS SwiftUI App lifecycle
+        PulseSwiftUIApp.main()
+    }
+
+    @MainActor
+    private static func runSparkleFeedVerification(feedURL: String, channel: UpdateChannel) {
+        setenv("PULSE_UPDATE_FEED_URL", feedURL, 1)
+        let updater = PulseUpdateManager(startingUpdater: false)
+        updater.channel = channel
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled {
+                fputs("SPARKLE_PROBE:TIMEOUT\n", stderr)
+                exit(2)
+            }
+        }
+        updater.probeFeed(feedURL: feedURL, channel: channel) { found, version, build, error in
+            timeoutTask.cancel()
+            let payload: [String: Any] = [
+                "channel": channel.rawValue,
+                "feedURL": feedURL,
+                "currentVersion": updater.currentVersion,
+                "currentBuild": updater.currentBuild,
+                "foundUpdate": found,
+                "availableVersion": version as Any,
+                "availableBuild": build as Any,
+                "error": error as Any
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(error == nil ? 0 : 1)
         }
     }
 
@@ -161,65 +200,168 @@ struct PulseLauncher {
     }
 }
 
+struct PulseSwiftUIApp: App {
+    @NSApplicationDelegateAdaptor(PulseAppDelegate.self) private var delegate
+    private var runtime: PulseRuntime { PulseRuntime.shared }
+
+    var body: some Scene {
+        Window("Pulse", id: "dashboard") {
+            DashboardSceneBridge(runtime: runtime)
+        }
+        .defaultSize(width: 1240, height: 780)
+        .defaultLaunchBehavior(.suppressed)
+        .windowToolbarStyle(.unified)
+        .commands {
+            PulseCommands(runtime: runtime)
+        }
+
+        Settings {
+            SettingsSceneBridge(runtime: runtime)
+        }
+    }
+}
+
+private struct DashboardSceneBridge: View {
+    let runtime: PulseRuntime
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        DashboardView(
+            appState: runtime.appState,
+            ui: runtime.dashboardUI,
+            openSettings: { runtime.showSettings() }
+        )
+        .onAppear {
+            runtime.openDashboardScene = { openWindow(id: "dashboard") }
+            runtime.openSettingsScene = { openSettings() }
+            runtime.appState.setDashboardVisible(true)
+        }
+        .onDisappear {
+            runtime.appState.setDashboardVisible(false)
+        }
+    }
+}
+
+private struct SettingsSceneBridge: View {
+    let runtime: PulseRuntime
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        SettingsView(appState: runtime.appState, ui: runtime.settingsUI)
+            .onAppear {
+                runtime.openDashboardScene = { openWindow(id: "dashboard") }
+                runtime.openSettingsScene = { openSettings() }
+            }
+    }
+}
+
+struct PulseCommands: Commands {
+    let runtime: PulseRuntime
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("关于 Pulse") {
+                runtime.openDashboardScene = { openWindow(id: "dashboard") }
+                runtime.openSettingsScene = { openSettings() }
+                runtime.showSettings(section: .about)
+            }
+        }
+        CommandGroup(after: .appInfo) {
+            Button("检查更新…") {
+                runtime.appState.updater.checkForUpdates()
+            }
+            .disabled(!runtime.appState.updater.isAvailableInCurrentBundle)
+        }
+        CommandGroup(after: .sidebar) {
+            Section("导航") {
+                Button("总览") { runtime.showDashboard(page: .overview) }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("实时配额") { runtime.showDashboard(page: .quotas) }
+                    .keyboardShortcut("2", modifiers: .command)
+                Button("会话与项目") { runtime.showDashboard(page: .sessions) }
+                    .keyboardShortcut("3", modifiers: .command)
+                Button("时段与热力图") { runtime.showDashboard(page: .activity) }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("成本与订阅") { runtime.showDashboard(page: .costs) }
+                    .keyboardShortcut("5", modifiers: .command)
+                Button("洞察与诊断") { runtime.showDashboard(page: .insights) }
+                    .keyboardShortcut("6", modifiers: .command)
+            }
+            Divider()
+            Button("显示或隐藏检查器") {
+                runtime.dashboardUI.showInspector.toggle()
+            }
+            .keyboardShortcut("i", modifiers: [.option, .command])
+            Button("刷新数据") {
+                Task { await runtime.appState.refreshAll(force: true) }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            Button("切换币种 (USD / CNY)") {
+                runtime.appState.preferences.currency = runtime.appState.preferences.currency == .USD ? .CNY : .USD
+            }
+            .keyboardShortcut("c", modifiers: [.shift, .command])
+        }
+        CommandGroup(before: .windowArrangement) {
+            Button("显示主窗口") {
+                runtime.openDashboardScene = { openWindow(id: "dashboard") }
+                runtime.openSettingsScene = { openSettings() }
+                NSApp.setActivationPolicy(.regular)
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: "dashboard")
+            }
+            .keyboardShortcut("0", modifiers: .command)
+        }
+    }
+}
+
 @MainActor
 final class PulseAppDelegate: NSObject, NSApplicationDelegate {
-    private let launchArguments: [String]
-    private var appState: PulseAppState?
     private var menuBar: MenuBarController?
-    private var windows: WindowCoordinator?
     private var pendingWidgetURL: URL?
-
-    init(arguments: [String]) {
-        self.launchArguments = arguments
-        super.init()
-    }
+    private var windowCloseObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
-        if let feedArg = launchArguments.first(where: { $0.hasPrefix("--verify-sparkle-feed=") }) {
-            let feedURL = String(feedArg.dropFirst("--verify-sparkle-feed=".count))
-            let channelArg = launchArguments.first(where: { $0.hasPrefix("--channel=") }).map { String($0.dropFirst("--channel=".count)) } ?? "stable"
-            let channel: UpdateChannel = channelArg == "beta" ? .beta : .stable
-            runSparkleFeedVerification(feedURL: feedURL, channel: channel)
-            return
-        }
+        ProcessInfo.processInfo.disableAutomaticTermination("Pulse menu bar status item")
+        ProcessInfo.processInfo.disableSuddenTermination()
+        NSApp.setActivationPolicy(.accessory)
 
-        let store: PulseSQLiteStore
-        do {
-            store = try PulseSQLiteStore(databaseURL: PulseSQLiteStore.defaultDatabaseURL())
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Pulse 无法初始化本地数据库"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
-            NSApp.terminate(nil)
-            return
-        }
-
-        let isProfileMode = launchArguments.contains("--profile-exercise")
-        let updater = PulseUpdateManager(startingUpdater: !isProfileMode)
-        let state = PulseAppState(store: store, updater: updater)
-        let coordinator = WindowCoordinator(appState: state)
+        let runtime = PulseRuntime.shared
         let bar = MenuBarController(
-            appState: state,
+            appState: runtime.appState,
             openDashboard: { page, provider in
-                coordinator.showDashboard(page: page, providerFilter: provider)
+                runtime.showDashboard(page: page, providerFilter: provider)
             },
-            openSettings: { coordinator.showSettings() },
-            quitApp: { NSApp.terminate(nil) }
+            openSettings: {
+                runtime.showSettings()
+            },
+            quitApp: {
+                NSApp.terminate(nil)
+            }
         )
-
-        self.appState = state
-        self.windows = coordinator
         self.menuBar = bar
 
-        installMainMenu()
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                runtime.handleWindowDidClose()
+            }
+        }
+
         bar.start()
 
+        let isProfileMode = CommandLine.arguments.contains("--profile-exercise")
         if isProfileMode {
-            runProfileExercise(state: state, menuBar: bar, windows: coordinator)
+            runProfileExercise(runtime: runtime, menuBar: bar)
         } else {
-            state.start()
+            runtime.appState.start()
             if let url = pendingWidgetURL {
                 pendingWidgetURL = nil
                 application(NSApp, open: [url])
@@ -227,183 +369,57 @@ final class PulseAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            PulseRuntime.shared.showDashboard()
+        }
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        appState?.stop()
+        if let windowCloseObserver {
+            NotificationCenter.default.removeObserver(windowCloseObserver)
+            self.windowCloseObserver = nil
+        }
+        PulseRuntime.shared.appState.stop()
         menuBar?.stop()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first, url.scheme?.lowercased() == "pulse" else { return }
-        guard windows != nil else { pendingWidgetURL = url; return }
+        guard menuBar != nil else { pendingWidgetURL = url; return }
+        let runtime = PulseRuntime.shared
         let route = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
         switch route {
         case "today":
-            windows?.showWidgetReport(.today, models: false)
+            runtime.showWidgetReport(.today, models: false)
         case "models", "models-today", "models-month":
             let period: TimeRangePreset = route == "models-today" ? .today : (route == "models-month" ? .days30 : .days7)
-            windows?.showWidgetReport(period, models: true)
+            runtime.showWidgetReport(period, models: true)
         case "quotas", "limits":
-            windows?.showDashboard(page: .quotas)
-            if let state = appState, !state.isRefreshing {
-                Task { await state.refreshAll(force: true) }
+            runtime.showDashboard(page: .quotas)
+            if !runtime.appState.isRefreshing {
+                Task { await runtime.appState.refreshAll(force: true) }
             }
         case "activity", "heatmap":
-            windows?.showDashboard(page: .activity, clearFilter: true)
+            runtime.showDashboard(page: .activity, clearFilter: true)
         case "sessions", "projects":
-            windows?.showDashboard(page: .sessions)
+            runtime.showDashboard(page: .sessions)
         case "costs", "subscriptions":
-            windows?.showDashboard(page: .costs)
+            runtime.showDashboard(page: .costs)
         case "insights", "diagnostics":
-            windows?.showDashboard(page: .insights)
+            runtime.showDashboard(page: .insights)
         default:
-            windows?.showDashboard(page: .overview)
+            runtime.showDashboard(page: .overview)
         }
     }
 
-    private func installMainMenu() {
-        let mainMenu = NSMenu()
-
-        // 1. App Menu (Pulse)
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu()
-        let aboutItem = NSMenuItem(title: "关于 Pulse", action: #selector(openAboutAction), keyEquivalent: "")
-        aboutItem.target = self
-        appMenu.addItem(aboutItem)
-        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
-        updateItem.target = self
-        appMenu.addItem(updateItem)
-        appMenu.addItem(.separator())
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettingsAction), keyEquivalent: ",")
-        settingsItem.target = self
-        appMenu.addItem(settingsItem)
-        let refreshItem = NSMenuItem(title: "刷新数据", action: #selector(refreshAction), keyEquivalent: "r")
-        refreshItem.target = self
-        appMenu.addItem(refreshItem)
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 Pulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
-        mainMenu.addItem(appItem)
-
-        // 2. Edit Menu (enables standard ⌘Z / ⌘X / ⌘C / ⌘V / ⌘A in all TextFields)
-        let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
-        redoItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(redoItem)
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        editItem.submenu = editMenu
-        mainMenu.addItem(editItem)
-
-        // 3. View Menu (⌘1–⌘6 jump directly to Dashboard sections)
-        let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "显示")
-        let pageItems: [(String, Selector, String)] = [
-            ("总览", #selector(showOverviewAction), "1"),
-            ("实时配额", #selector(showQuotasAction), "2"),
-            ("会话与项目", #selector(showSessionsAction), "3"),
-            ("时段与热力图", #selector(showActivityAction), "4"),
-            ("成本与订阅", #selector(showCostsAction), "5"),
-            ("洞察与诊断", #selector(showInsightsAction), "6")
-        ]
-        for (title, sel, key) in pageItems {
-            let item = NSMenuItem(title: title, action: sel, keyEquivalent: key)
-            item.target = self
-            viewMenu.addItem(item)
-        }
-        viewMenu.addItem(.separator())
-        let sidebarItem = NSMenuItem(title: "显示或隐藏侧边栏", action: #selector(toggleSidebarAction), keyEquivalent: "s")
-        sidebarItem.keyEquivalentModifierMask = [.control, .command]
-        sidebarItem.target = self
-        viewMenu.addItem(sidebarItem)
-        let refreshViewItem = NSMenuItem(title: "刷新数据", action: #selector(refreshAction), keyEquivalent: "r")
-        refreshViewItem.target = self
-        viewMenu.addItem(refreshViewItem)
-        viewItem.submenu = viewMenu
-        mainMenu.addItem(viewItem)
-
-        // 4. Window Menu
-        let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        let dashItem = NSMenuItem(title: "显示主窗口", action: #selector(showDashboardAction), keyEquivalent: "0")
-        dashItem.target = self
-        windowMenu.addItem(dashItem)
-        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        windowMenu.addItem(.separator())
-        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        windowItem.submenu = windowMenu
-        mainMenu.addItem(windowItem)
-
-        NSApp.mainMenu = mainMenu
-        NSApp.windowsMenu = windowMenu
-    }
-
-    @objc private func openAboutAction() {
-        windows?.showSettings(section: .about)
-    }
-
-    @objc private func checkForUpdatesAction() {
-        appState?.updater.checkForUpdates()
-    }
-
-    @objc private func openSettingsAction() {
-        windows?.showSettings()
-    }
-
-    @objc private func toggleSidebarAction() { windows?.toggleSidebar() }
-
-    @objc private func refreshAction() {
-        Task { await appState?.refreshAll(force: true) }
-    }
-
-    @objc private func showDashboardAction() {
-        windows?.showDashboard()
-    }
-
-    @objc private func showOverviewAction() { windows?.showDashboard(page: .overview) }
-    @objc private func showQuotasAction() { windows?.showDashboard(page: .quotas) }
-    @objc private func showSessionsAction() { windows?.showDashboard(page: .sessions) }
-    @objc private func showActivityAction() { windows?.showDashboard(page: .activity) }
-    @objc private func showCostsAction() { windows?.showDashboard(page: .costs) }
-    @objc private func showInsightsAction() { windows?.showDashboard(page: .insights) }
-
-    private func runSparkleFeedVerification(feedURL: String, channel: UpdateChannel) {
-        setenv("PULSE_UPDATE_FEED_URL", feedURL, 1)
-        let updater = PulseUpdateManager(startingUpdater: false)
-        updater.channel = channel
-        let timeoutTask = Task {
-            try? await Task.sleep(for: .seconds(15))
-            if !Task.isCancelled {
-                fputs("SPARKLE_PROBE:TIMEOUT\n", stderr)
-                exit(2)
-            }
-        }
-        updater.probeFeed(feedURL: feedURL, channel: channel) { found, version, build, error in
-            timeoutTask.cancel()
-            let payload: [String: Any] = [
-                "channel": channel.rawValue,
-                "feedURL": feedURL,
-                "currentVersion": updater.currentVersion,
-                "currentBuild": updater.currentBuild,
-                "foundUpdate": found,
-                "availableVersion": version as Any,
-                "availableBuild": build as Any,
-                "error": error as Any
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
-               let text = String(data: data, encoding: .utf8) {
-                print(text)
-            }
-            exit(error == nil ? 0 : 1)
-        }
-    }
-
-    private func runProfileExercise(state: PulseAppState, menuBar: MenuBarController, windows: WindowCoordinator) {
+    private func runProfileExercise(runtime: PulseRuntime, menuBar: MenuBarController) {
+        let state = runtime.appState
         func mark(_ tag: String) {
             fputs("PHASE:\(tag)\n", stderr)
             fflush(stderr)
@@ -430,23 +446,22 @@ final class PulseAppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(2))
             mark("POPOVER_CLOSED")
 
-            windows.showDashboard()
+            runtime.showDashboard()
             try? await Task.sleep(for: .seconds(4))
             mark("DASHBOARD_OPEN")
-            windows.closeDashboard()
+            runtime.closeDashboard()
             try? await Task.sleep(for: .seconds(3))
             mark("DASHBOARD_CLOSED")
 
-            windows.showDashboard()
+            runtime.showDashboard()
             try? await Task.sleep(for: .seconds(1))
-            windows.closeDashboard()
-            windows.showSettings()
+            runtime.closeDashboard()
+            runtime.showSettings()
             try? await Task.sleep(for: .seconds(1))
-            windows.closeSettings()
+            runtime.closeSettings()
             try? await Task.sleep(for: .seconds(3))
             mark("WINDOWS_CYCLED_DONE")
 
-            // Simulate wake refresh
             await state.coordinator.resetBackoff()
             await state.refreshAll(force: true)
             try? await Task.sleep(for: .seconds(2))

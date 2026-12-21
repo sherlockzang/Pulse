@@ -64,6 +64,16 @@ struct TimeEndpoint: View {
 
 extension DashboardUIState {
     func prepareRange(_ app: PulseAppState) {
+        if app.selectedRangePreset == .custom, app.customStartDate < app.customEndDate {
+            draftStart = app.customStartDate
+            draftEnd = app.customEndDate
+            return
+        }
+        if let saved = app.savedCustomInterval {
+            draftStart = saved.start
+            draftEnd = saved.end
+            return
+        }
         let range = app.reportRange
         let first = app.activeReport.days.first?.date ?? Calendar.current.startOfDay(for: Date())
         draftStart = app.selectedRangePreset == .all ? first : TrendScale.halfHour.interval(for: range.start).start
@@ -84,12 +94,22 @@ struct RangeEditor: View {
             Text("\(TimeZone.current.identifier) · 包含开始，不含结束 · 每 30 分钟一段")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                if !valid { Text(ui.draftStart > Date() ? "开始时间不能晚于现在" : "结束须晚于开始").foregroundStyle(.orange) }
+                if !valid {
+                    Text(ui.draftStart > Date() ? "开始时间不能晚于现在" : "结束须晚于开始").foregroundStyle(.orange)
+                } else if appState.savedCustomInterval != nil {
+                    Button("清除保留") {
+                        appState.clearSavedCustomInterval()
+                        close()
+                    }
+                    .buttonStyle(.link)
+                    .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("取消", action: close).keyboardShortcut(.cancelAction)
                 Button("应用") {
+                    let interval = DateInterval(start: ui.draftStart, end: ui.draftEnd)
                     close()
-                    appState.selectInterval(DateInterval(start: ui.draftStart, end: ui.draftEnd))
+                    appState.saveAndSelectCustomInterval(interval)
                 }.keyboardShortcut(.defaultAction).disabled(!valid)
             }
         }
@@ -268,7 +288,7 @@ struct DayInspector: View {
                             ui.showDay = false
                             ui.openSessions()
                             appState.selectInterval(range)
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.glassProminent)
                     }
                     UsageTrend(appState: appState, ui: ui, report: report, singleDay: true)
                     Divider()
@@ -282,7 +302,7 @@ struct DayInspector: View {
                 ContentUnavailableView("日期在当前范围外", systemImage: "calendar",
                     description: Text("切换至「完整周历」查看这一天，保留工具、公司和项目筛选。"))
             }
-        }.padding(24).frame(width: 778, height: 594)
+        }.padding().frame(width: 778, height: 594)
         .task(id: DayRequest(appState, ui.inspectDate)) {
             state.loading = true
             state.failed = false
@@ -318,7 +338,7 @@ struct TrendInspector: View {
                 } label: { Label("调整日期", systemImage: "calendar") }
                     .popover(isPresented: $state.editRange) {
                         RangeEditor(appState: appState, ui: ui) { state.editRange = false }
-                            .padding(16).frame(width: 410)
+                            .padding().frame(width: 410)
                     }
                     .help("修改全局范围，同步更新总览、项目与会话")
                 Picker("粒度", selection: $state.scale) {
@@ -329,24 +349,27 @@ struct TrendInspector: View {
             Text(intervalLabel(report.startDate, report.endDate) + " · \(TimeZone.current.identifier) · 不含结束")
                 .font(.caption).foregroundStyle(.secondary)
             if let series = state.series, !series.bins.isEmpty {
-                HStack(spacing: 18) {
-                    metric("总 Token", series.total.formatted())
-                    metric("API 估价", report.cost.estimateLabel(currency: appState.preferences.currency,
-                        rate: appState.exchangeRates[appState.preferences.currency], includeAPI: false))
-                    metric("会话", report.sessions.count.formatted())
-                    metric("有用量的时段", "\(series.activeCount) / \(series.bins.count)")
-                    if let peak = series.peak, let i = series.bins.firstIndex(where: { $0.id == peak.id }) {
-                        Button {
-                            state.page = i / size
-                            state.pinned = i % size
-                            state.hover = nil
-                        } label: {
-                            metric("峰值 ↗  " + label(peak), peak.sample.tokens.formatted())
-                        }.buttonStyle(.plain).help("定位到峰值时段")
+                GroupBox {
+                    HStack(spacing: 18) {
+                        metric("总 Token", series.total.formatted())
+                        metric("API 估价", report.cost.estimateLabel(currency: appState.preferences.currency,
+                            rate: appState.exchangeRates[appState.preferences.currency], includeAPI: false))
+                        metric("会话", report.sessions.count.formatted())
+                        metric("有用量的时段", "\(series.activeCount) / \(series.bins.count)")
+                        if let peak = series.peak, let i = series.bins.firstIndex(where: { $0.id == peak.id }) {
+                            Button {
+                                state.page = i / size
+                                state.pinned = i % size
+                                state.hover = nil
+                            } label: {
+                                metric("峰值 ↗  " + label(peak), peak.sample.tokens.formatted())
+                            }.buttonStyle(.plain).help("定位到峰值时段")
+                        }
+                        Spacer()
+                        metric("调用", report.eventCount.formatted())
                     }
-                    Spacer()
-                    metric("调用", report.eventCount.formatted())
-                }.bentoCard(padding: 12)
+                    .padding(4)
+                }
                 if let peak = series.peak, series.total > 0 {
                     let share = Double(peak.sample.tokens) / Double(series.total)
                     let average = series.total / Int64(max(1, series.activeCount))
@@ -359,7 +382,7 @@ struct TrendInspector: View {
             } else {
                 ContentUnavailableView("当前筛选无记录", systemImage: "chart.bar")
             }
-        }.padding(22).frame(width: 852, height: 624)
+        }.padding().frame(width: 852, height: 624)
         .onAppear { state.editRange = false; state.scale = report.isHourly ? .halfHour : .day }
         .task(id: TrendRequest(scale: state.scale, report: report)) {
             state.series = nil
@@ -430,7 +453,7 @@ struct TrendInspector: View {
                     ui.showTrend = false
                     ui.openSessions()
                     appState.selectInterval(bin.range)
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(.glassProminent)
             }
             ModelRows(models: sample.models, total: sample.tokens)
         }

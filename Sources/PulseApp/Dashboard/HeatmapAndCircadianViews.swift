@@ -13,7 +13,7 @@ struct HeatmapAndCircadianView: View {
         Group {
             if embedsScrollView {
                 ScrollView {
-                    content.padding(20)
+                    content.padding()
                 }
                 .navigationTitle("时段与热力图")
             } else {
@@ -36,176 +36,185 @@ struct HeatmapAndCircadianView: View {
 
         return LazyVStack(alignment: .leading, spacing: 14) {
             // 53-week GitHub-style Contribution Heatmap
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Label("53 周活跃热力图", systemImage: "square.grid.3x3.fill")
-                        .font(.headline)
-                    HeatmapScope(appState: appState)
-                    Spacer()
-                    HStack(spacing: 14) {
-                        Label("活跃 \(appState.visibleDays.count) 天", systemImage: "flame")
-                        Label("连续 \(streak.current) 天", systemImage: "bolt.fill")
-                        Label("最长 \(streak.longest) 天", systemImage: "trophy")
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
-
-                PulseCalendarGrid(
-                    cells: appState.visibleDays,
-                    selectedDay: $ui.selectedHeatmapDay,
-                    unitStyle: unit, weeks: 53, anchor: appState.heatmapAnchor
-                ) { pickedDate in
-                    ui.inspectDate = pickedDate
-                    ui.showDay = true
-                }
-
-                if let cell = ui.selectedHeatmapDay, cell.eventCount > 0 {
-                    PulseHairline()
-                    HStack(spacing: 12) {
-                        Text(cell.day)
-                            .font(.subheadline.monospaced().weight(.semibold))
-                        Text("\(PulseDateHelpers.formatCompactTokens(cell.totalTokens, unitStyle: unit)) Tokens")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                        Text("\(cell.eventCount) 条调用")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Label("53 周活跃热力图", systemImage: "square.grid.3x3.fill")
+                            .font(.headline)
+                        HeatmapScope(appState: appState)
                         Spacer()
-                        ForEach(cell.providerTotals.keys.sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { pid in
-                            HStack(spacing: 4) {
-                                ProviderIconView(provider: pid, size: 12, colored: true)
-                                Text(PulseDateHelpers.formatCompactTokens(cell.providerTotals[pid] ?? 0, unitStyle: unit))
-                                    .font(.caption.monospacedDigit())
+                        HStack(spacing: 14) {
+                            Label("活跃 \(appState.visibleDays.count) 天", systemImage: "flame")
+                            Label("连续 \(streak.current) 天", systemImage: "bolt.fill")
+                            Label("最长 \(streak.longest) 天", systemImage: "trophy")
+                        }
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+
+                    PulseCalendarGrid(
+                        cells: appState.visibleDays,
+                        selectedDay: $ui.selectedHeatmapDay,
+                        unitStyle: unit, weeks: 53, anchor: appState.heatmapAnchor
+                    ) { pickedDate in
+                        ui.inspectDate = pickedDate
+                        ui.showDay = true
+                    }
+
+                    if let cell = ui.selectedHeatmapDay, cell.eventCount > 0 {
+                        Divider()
+                        HStack(spacing: 12) {
+                            Text(cell.day)
+                                .font(.subheadline.monospaced().weight(.semibold))
+                            Text("\(PulseDateHelpers.formatCompactTokens(cell.totalTokens, unitStyle: unit)) Tokens")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                            Text("\(cell.eventCount) 条调用")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Spacer()
+                            ForEach(cell.providerTotals.keys.sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { pid in
+                                HStack(spacing: 4) {
+                                    ProviderIconView(provider: pid, size: 12, colored: true)
+                                    Text(PulseDateHelpers.formatCompactTokens(cell.providerTotals[pid] ?? 0, unitStyle: unit))
+                                        .font(.caption.monospacedDigit())
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(PulseTheme.insetSurface, in: Capsule())
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
                         }
                     }
                 }
+                .padding(6)
             }
-            .bentoCard()
 
             // Historical Single-Day 24h Hourly Inspector
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Label("24 小时用量回溯", systemImage: "calendar.day.timeline.left")
-                        .font(.headline)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Label("24 小时用量回溯", systemImage: "calendar.day.timeline.left")
+                            .font(.headline)
 
-                    if let r = ui.hourlyEventsReport, r.cost.totalTokens > 0 {
-                        Text("\(PulseDateHelpers.formatCompactTokens(r.cost.totalTokens, unitStyle: unit)) · \(r.cost.estimateLabel(currency: cur, rate: rate))")
-                            .font(.caption.monospacedDigit().weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3)
-                            .background(PulseTheme.insetSurface(for: colorScheme), in: Capsule())
+                        if let r = ui.hourlyEventsReport, r.cost.totalTokens > 0 {
+                            Text("\(PulseDateHelpers.formatCompactTokens(r.cost.totalTokens, unitStyle: unit)) · \(r.cost.estimateLabel(currency: cur, rate: rate))")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(PulseTheme.insetSurface, in: Capsule())
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 4) {
+                            Button {
+                                stepInspectDate(by: -1)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                            }
+                            .help("前一天")
+
+                            DatePicker("", selection: $ui.inspectDate, in: ...Date(), displayedComponents: .date)
+                                .labelsHidden()
+                                .datePickerStyle(.compact)
+
+                            Button("今天") {
+                                ui.inspectDate = Calendar.current.startOfDay(for: Date())
+                            }
+                            .disabled(isToday)
+
+                            Button {
+                                stepInspectDate(by: 1)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                            }
+                            .disabled(isToday)
+                            .help("后一天")
+                        }
+                        .controlSize(.small)
                     }
 
-                    Spacer()
-
-                    HStack(spacing: 4) {
-                        Button {
-                            stepInspectDate(by: -1)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                        }
-                        .help("前一天")
-
-                        DatePicker("", selection: $ui.inspectDate, in: ...Date(), displayedComponents: .date)
-                            .labelsHidden()
-                            .datePickerStyle(.compact)
-
-                        Button("今天") {
-                            ui.inspectDate = Calendar.current.startOfDay(for: Date())
-                        }
-                        .disabled(isToday)
-
-                        Button {
-                            stepInspectDate(by: 1)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                        }
-                        .disabled(isToday)
-                        .help("后一天")
+                    if let r = ui.hourlyEventsReport, !r.buckets.isEmpty {
+                        UsageTrend(appState: appState, ui: ui, report: r, singleDay: true)
+                    } else {
+                        ContentUnavailableView("当日暂无用量记录", systemImage: "clock", description: Text(appState.dayRange(ui.inspectDate) == nil ? "日期在筛选范围外，请选择完整周历或切换日期。" : "点击上方热力图或切换日期查看小时级分布。"))
+                            .frame(height: 140)
                     }
-                    .controlSize(.small)
                 }
-
-                if let r = ui.hourlyEventsReport, !r.buckets.isEmpty {
-                    UsageTrend(appState: appState, ui: ui, report: r, singleDay: true)
-                } else {
-                    ContentUnavailableView("当日暂无用量记录", systemImage: "clock", description: Text(appState.dayRange(ui.inspectDate) == nil ? "日期在筛选范围外，请选择完整周历或切换日期。" : "点击上方热力图或切换日期查看小时级分布。"))
-                        .frame(height: 140)
-                }
+                .padding(6)
             }
-            .bentoCard()
 
             // 4 Circadian Period Cards + 24h Clock Distribution
-            VStack(alignment: .leading, spacing: 14) {
-                Text("昼夜活跃节律（当前筛选范围）")
-                    .font(.headline)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("昼夜活跃节律（当前筛选范围）")
+                        .font(.headline)
 
-                HStack(spacing: 0) {
-                    ForEach(Array(appState.activeReport.circadianPeriods.enumerated()), id: \.element.id) { idx, p in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(p.label)
-                                    .font(.caption.weight(.semibold))
-                                Text(p.rangeText)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                    HStack(spacing: 0) {
+                        ForEach(Array(appState.activeReport.circadianPeriods.enumerated()), id: \.element.id) { idx, p in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(p.label)
+                                        .font(.caption.weight(.semibold))
+                                    Text(p.rangeText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Text(String(format: "%.1f%%", p.share * 100))
+                                    .font(.title2.weight(.bold).monospacedDigit())
+                                    .fontDesign(.rounded)
+                                Text(PulseDateHelpers.formatCompactTokens(p.tokens, unitStyle: unit))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
-                            Text(String(format: "%.1f%%", p.share * 100))
-                                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                            Text(PulseDateHelpers.formatCompactTokens(p.tokens, unitStyle: unit))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, idx == 0 ? 4 : 14)
-                        .padding(.vertical, 4)
-                        if idx < appState.activeReport.circadianPeriods.count - 1 {
-                            Divider().opacity(0.4).frame(height: 44)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, idx == 0 ? 4 : 14)
+                            .padding(.vertical, 4)
+                            if idx < appState.activeReport.circadianPeriods.count - 1 {
+                                Divider().frame(height: 44)
+                            }
                         }
                     }
-                }
 
-                PulseBars(labels: (0..<24).map { String(format: "%02d:00",$0) },
-                          values: appState.activeReport.hourly24.map { [$0] },
-                          palette: [PulseTheme.sapphire], unit: unit)
-                    .frame(height: 186)
+                    PulseBars(labels: (0..<24).map { String(format: "%02d:00",$0) },
+                              values: appState.activeReport.hourly24.map { [$0] },
+                              palette: [PulseTheme.sapphire], unit: unit)
+                        .frame(height: 186)
+                }
+                .padding(6)
             }
-            .bentoCard()
 
             // Weekday Distribution
-            VStack(alignment: .leading, spacing: 12) {
-                let labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-                HStack {
-                    Text("星期分布（周一至周日）")
-                        .font(.headline)
-                    Spacer()
-                    HStack(spacing: 12) {
-                        HStack(spacing: 4) {
-                            Circle().fill(PulseTheme.oceanTeal).frame(width: 6.5, height: 6.5)
-                            Text("工作日")
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    let labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+                    HStack {
+                        Text("星期分布（周一至周日）")
+                            .font(.headline)
+                        Spacer()
+                        HStack(spacing: 12) {
+                            HStack(spacing: 4) {
+                                Circle().fill(PulseTheme.oceanTeal).frame(width: 6.5, height: 6.5)
+                                Text("工作日")
+                            }
+                            HStack(spacing: 4) {
+                                Circle().fill(PulseTheme.warmAmber).frame(width: 6.5, height: 6.5)
+                                Text("周末")
+                            }
                         }
-                        HStack(spacing: 4) {
-                            Circle().fill(PulseTheme.warmAmber).frame(width: 6.5, height: 6.5)
-                            Text("周末")
-                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
 
-                PulseBars(labels: labels, values: appState.activeReport.weekday7.enumerated().map { i, value in
-                    i >= 5 ? [0,value] : [value,0]
-                }, palette: [PulseTheme.oceanTeal, PulseTheme.warmAmber], unit: unit)
-                    .frame(height: 164)
+                    PulseBars(labels: labels, values: appState.activeReport.weekday7.enumerated().map { i, value in
+                        i >= 5 ? [0,value] : [value,0]
+                    }, palette: [PulseTheme.oceanTeal, PulseTheme.warmAmber], unit: unit)
+                        .frame(height: 164)
+                }
+                .padding(6)
             }
-            .bentoCard()
         }
     }
 
@@ -575,7 +584,7 @@ private final class CalendarDaysView: NSView {
         let today = cal.startOfDay(for: anchor)
         if colors.isEmpty || self.dark != dark {
             self.dark = dark
-            colors = (0..<5).map { NSColor(PulseTheme.emeraldHeatmap(level: $0, scheme: dark ? .dark : .light)) }
+            colors = (0..<5).map { NSColor(PulseTheme.emeraldHeatmap(level: $0)) }
             needsDisplay = true
         }
         if self.weeks != weeks || today != dayStart || source != cells {
