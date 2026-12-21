@@ -1,6 +1,8 @@
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
+using Pulse.Core.Abstractions;
 using Pulse.Core.Domain;
 using Pulse.Windows.App.FloatingWidgets;
 using Pulse.Windows.App.State;
@@ -26,7 +28,31 @@ public partial class App : Application
     {
         _args = args;
         _singleInstance = singleInstance;
+        UnhandledException += (_, e) =>
+        {
+            WriteCrashLog("WinUI UnhandledException", e.Exception);
+            e.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            WriteCrashLog("UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
         InitializeComponent();
+    }
+
+    private static void WriteCrashLog(string source, Exception? ex)
+    {
+        if (ex is null) return;
+        try
+        {
+            var dir = PulseDataPaths.DefaultDataDirectory();
+            Directory.CreateDirectory(dir);
+            var logPath = Path.Combine(dir, "crash.log");
+            var line = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}] {source}: {ex}\n\n";
+            File.AppendAllText(logPath, line);
+        }
+        catch { }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -167,6 +193,8 @@ public partial class App : Application
             _mainWindow.Closed += (_, _) => _mainWindow = null;
         }
         _mainWindow.Navigate(pageKey, providerFilter);
+        if (_mainWindow.AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
+            op.Restore();
         _mainWindow.Activate();
     }
 
@@ -175,6 +203,8 @@ public partial class App : Application
         if (_settingsWindow is not null)
         {
             _settingsWindow.NavigateTo(section);
+            if (_settingsWindow.AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
+                op.Restore();
             _settingsWindow.Activate();
             return;
         }

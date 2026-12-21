@@ -26,6 +26,9 @@ namespace Pulse.Windows.App.Tray;
 /// </summary>
 public sealed class QuickPanelWindow : Window
 {
+    private const int GwlExStyle = -20;
+    private const int WsExToolWindow = 0x00000080;
+
     private readonly PulseAppState _state;
     private readonly Action<string, ProviderId?> _openDashboard;
     private readonly Action _openSettings;
@@ -45,6 +48,7 @@ public sealed class QuickPanelWindow : Window
     private readonly Action _onStateChanged;
     private DateTimeOffset _lastDeactivatedUtc = DateTimeOffset.MinValue;
     private ProviderId? _expandedProvider;
+    private bool _dirty = true;
 
     public QuickPanelWindow(PulseAppState state, Action<string, ProviderId?> openDashboard, Action openSettings, Func<bool> isShuttingDown)
     {
@@ -52,10 +56,23 @@ public sealed class QuickPanelWindow : Window
         _openDashboard = openDashboard;
         _openSettings = openSettings;
         _isShuttingDown = isShuttingDown;
-        _onStateChanged = () => DispatcherQueue.TryEnqueue(Render);
+        _onStateChanged = () =>
+        {
+            if (!AppWindow.IsVisible)
+            {
+                _dirty = true;
+                return;
+            }
+            DispatcherQueue.TryEnqueue(Render);
+        };
 
         Title = "Pulse Quick Panel";
         SystemBackdrop = new DesktopAcrylicBackdrop();
+
+        // Hide from Alt+Tab / Win+Tab using WS_EX_TOOLWINDOW
+        var hwnd = WindowNative.GetWindowHandle(this);
+        var exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
+        SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(exStyle | WsExToolWindow));
 
         if (AppWindow.Presenter is OverlappedPresenter p)
         {
@@ -201,7 +218,14 @@ public sealed class QuickPanelWindow : Window
         Grid.SetRow(footer, 3);
         root.Children.Add(footer);
 
-        Content = root;
+        var frame = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            BorderBrush = ResolveBrush("SurfaceStrokeColorFlyoutBrush", Color.FromArgb(64, 128, 128, 128)),
+            Child = root
+        };
+        Content = frame;
 
         Activated += (_, e) =>
         {
@@ -253,14 +277,20 @@ public sealed class QuickPanelWindow : Window
             return;
 
         ApplyTheme();
-        Render();
+        if (_dirty || !AppWindow.IsVisible)
+        {
+            Render();
+            _dirty = false;
+        }
 
         GetCursorPos(out var pt);
         var display = DisplayArea.GetFromPoint(new PointInt32(pt.X, pt.Y), DisplayAreaFallback.Primary);
         var work = display.WorkArea;
         var scale = GetMonitorScaleAtPoint(pt);
+        var maxCards = Math.Clamp(Math.Max(_state.TrackedQuotaProviders.Count, _state.TrackedUsageProviders.Count), 1, 4);
+        var logicalHeight = Math.Clamp(165 + maxCards * 124, 360, 620);
         var widthPx = Math.Min((int)(400 * scale), Math.Max(200, work.Width - 16));
-        var heightPx = Math.Min((int)(620 * scale), Math.Max(240, work.Height - 24));
+        var heightPx = Math.Min((int)(logicalHeight * scale), Math.Max(240, work.Height - 24));
 
         var maxX = Math.Max(work.X + 8, work.X + work.Width - widthPx - 8);
         var maxY = Math.Max(work.Y + 8, work.Y + work.Height - heightPx - 8);
@@ -378,8 +408,8 @@ public sealed class QuickPanelWindow : Window
         {
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(12),
-            Background = new SolidColorBrush(isDark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(220, 255, 255, 255)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(expanded ? (byte)110 : (byte)45, 128, 128, 128)),
+            Background = ResolveBrush("LayerFillColorDefaultBrush", isDark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(220, 255, 255, 255)),
+            BorderBrush = expanded ? new SolidColorBrush(Color.FromArgb(110, 76, 141, 246)) : ResolveBrush("CardStrokeColorDefaultBrush", Color.FromArgb(45, 128, 128, 128)),
             BorderThickness = new Thickness(1)
         };
         var body = new StackPanel { Spacing = 8 };
@@ -703,9 +733,16 @@ public sealed class QuickPanelWindow : Window
     private static void HighlightSeg(Button b, bool active) =>
         b.Background = active ? new SolidColorBrush(Color.FromArgb(64, 76, 141, 246)) : new SolidColorBrush(Colors.Transparent);
 
+    private static Brush ResolveBrush(string key, Color fallback) =>
+        Application.Current.Resources.TryGetValue(key, out var obj) && obj is Brush b
+            ? b
+            : new SolidColorBrush(fallback);
+
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 }

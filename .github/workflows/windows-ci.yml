@@ -47,6 +47,15 @@ jobs:
       - name: Build, publish WinUI 3 + Widgets, and pack Velopack Setup.exe
         shell: pwsh
         run: ./Windows/scripts/build-windows.ps1 -Runtime win-x64 -Configuration Release
+      - name: Smoke-test published Pulse.exe (--self-check)
+        shell: pwsh
+        run: |
+          $logFile = Join-Path $env:RUNNER_TEMP "pulse-self-check.json"
+          $proc = Start-Process -FilePath "./Windows/dist/win-x64/publish-app/Pulse.exe" `
+            -ArgumentList "--self-check", "--self-check-out=$logFile" `
+            -Wait -PassThru
+          if (Test-Path $logFile) { Get-Content $logFile }
+          if ($proc.ExitCode -ne 0) { throw "Pulse.exe --self-check failed with exit code $($proc.ExitCode)" }
       - name: Verify cross-version Velopack update & ECDSA tamper rejection
         shell: pwsh
         run: ./Windows/scripts/verify-velopack-update.ps1 -AppPublishDir ./Windows/dist/win-x64/publish-app

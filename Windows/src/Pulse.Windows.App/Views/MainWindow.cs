@@ -45,19 +45,41 @@ public sealed class MainWindow : Window
     private readonly TextBlock _filterBannerText = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _currencyBtn = new();
     private readonly Button _refreshBtn = new();
+    private readonly FontIcon _refreshIcon = new() { Glyph = "\uE72C", FontSize = 14 };
+    private readonly ProgressRing _refreshSpinner = new() { Width = 14, Height = 14, IsActive = true };
     private readonly Action _onStateChanged;
+    private readonly DispatcherTimer _renderDebounce = new() { Interval = TimeSpan.FromMilliseconds(60) };
     private string _activePage = "overview";
+    private string _lastRenderedPage = "";
     private DispatcherTimer? _suspendTimer;
+    private bool _clampingSize;
     private bool _isClosed;
 
     public MainWindow(PulseAppState state, Action<string?> openSettings)
     {
         _state = state;
         _openSettings = openSettings;
-        _onStateChanged = () => { if (!_isClosed) DispatcherQueue.TryEnqueue(RenderCurrentPage); };
+        _renderDebounce.Tick += (_, _) =>
+        {
+            _renderDebounce.Stop();
+            if (!_isClosed) RenderCurrentPage();
+        };
+        _onStateChanged = () =>
+        {
+            if (_isClosed) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_isClosed) return;
+                _renderDebounce.Stop();
+                _renderDebounce.Start();
+            });
+        };
 
         Title = "Pulse";
         SystemBackdrop = new MicaBackdrop();
+        ExtendsContentIntoTitleBar = true;
+        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
         AppWindow.Resize(new SizeInt32(1240, 780));
 
         _nav = new NavigationView
@@ -165,13 +187,36 @@ public sealed class MainWindow : Window
             else if (e.Key == VirtualKey.Number6) { Navigate("insights", null); e.Handled = true; }
         };
 
-        Content = _nav;
+        var titleBar = new Grid
+        {
+            Height = 32,
+            Background = new SolidColorBrush(Colors.Transparent),
+            Padding = new Thickness(14, 0, 140, 0)
+        };
+        titleBar.Children.Add(new TextBlock
+        {
+            Text = "Pulse",
+            FontSize = 12,
+            Opacity = 0.78,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var windowRoot = new Grid();
+        windowRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+        windowRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        windowRoot.Children.Add(titleBar);
+        Grid.SetRow(_nav, 1);
+        windowRoot.Children.Add(_nav);
+
+        Content = windowRoot;
+        SetTitleBar(titleBar);
         ApplyTheme();
 
         _state.StateChanged += _onStateChanged;
         Closed += (_, _) =>
         {
             _isClosed = true;
+            _renderDebounce.Stop();
             _suspendTimer?.Stop();
             _state.StateChanged -= _onStateChanged;
             _pageHost.Content = null;
@@ -184,7 +229,7 @@ public sealed class MainWindow : Window
                 if (op.State == OverlappedPresenterState.Minimized) ScheduleSuspend();
                 else CancelSuspendAndResume();
             }
-            if (e.DidSizeChange && AppWindow.Presenter is OverlappedPresenter opSize && opSize.State == OverlappedPresenterState.Restored)
+            if (!_clampingSize && e.DidSizeChange && AppWindow.Presenter is OverlappedPresenter opSize && opSize.State == OverlappedPresenterState.Restored)
             {
                 var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
                 var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
@@ -192,7 +237,11 @@ public sealed class MainWindow : Window
                 var minH = Math.Min(work.Height, (int)Math.Round(660 * scale));
                 var cur = AppWindow.Size;
                 if (cur.Width < minW || cur.Height < minH)
-                    AppWindow.Resize(new SizeInt32(Math.Max(cur.Width, minW), Math.Max(cur.Height, minH)));
+                {
+                    _clampingSize = true;
+                    try { AppWindow.Resize(new SizeInt32(Math.Max(cur.Width, minW), Math.Max(cur.Height, minH))); }
+                    finally { _clampingSize = false; }
+                }
             }
         };
 
@@ -432,7 +481,7 @@ public sealed class MainWindow : Window
             _state.SavePreferences();
         };
 
-        _refreshBtn.Content = new FontIcon { Glyph = "\uE72C", FontSize = 14 };
+        _refreshBtn.Content = _refreshIcon;
         ToolTipService.SetToolTip(_refreshBtn, "刷新数据 (Ctrl+R)");
         _refreshBtn.Click += (_, _) => _ = _state.RefreshAllAsync(true);
 
@@ -513,12 +562,15 @@ public sealed class MainWindow : Window
     private void RenderCurrentPage()
     {
         if (_isClosed) return;
-        // Skip rebuilding CostsPage while user is actively typing in a subscription TextBox
-        if (_activePage == "costs" && Content?.XamlRoot is not null
-            && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox)
+        // Skip rebuilding any page while user is actively typing in a TextBox or PasswordBox
+        if (Content?.XamlRoot is not null
+            && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox or PasswordBox)
         {
             return;
         }
+
+        _refreshBtn.Content = _state.IsRefreshing ? _refreshSpinner : _refreshIcon;
+        _refreshBtn.IsEnabled = !_state.IsRefreshing;
 
         // Compact sidebar quota summary (Codex + Antigravity Gemini/Claude-GPT)
         var lines = new List<string>();
@@ -615,10 +667,20 @@ public sealed class MainWindow : Window
             _filterBanner.Visibility = Visibility.Collapsed;
         }
 
-        _pageHost.Content = DashboardPageBuilder.BuildPage(
+        var prevScroll = _lastRenderedPage == _activePage && _pageHost.Content is ScrollViewer existingSv
+            ? existingSv.VerticalOffset
+            : 0;
+        var nextContent = DashboardPageBuilder.BuildPage(
             _activePage, _state, Navigate,
             () => _openSettings(null),
             modelId => _openSettings($"pricing:{modelId}"));
+        if (prevScroll > 0 && nextContent is ScrollViewer nextSv)
+        {
+            var targetOffset = prevScroll;
+            nextSv.Loaded += (_, _) => nextSv.ChangeView(null, targetOffset, null, disableAnimation: true);
+        }
+        _lastRenderedPage = _activePage;
+        _pageHost.Content = nextContent;
     }
 
     private static NavigationViewItem MakeNavItem(string tag, string title, string glyph) => new()

@@ -26,7 +26,6 @@ public static class DashboardPageBuilder
     private static int _insightsTabIndex;
     private static bool _overviewByCompany;
     private static int _dailyPage;
-    private static int _projectsPage;
     private static string? _selectedSessionId;
     private static int _sessionSortIndex;
     private static DateTime _activityDay = DateTime.Today;
@@ -286,12 +285,13 @@ public static class DashboardPageBuilder
         row3.Children.Add(hmCard);
         root.Children.Add(row3);
 
-        // Row 4: Bottom Detail Tables (Daily / Models / Projects) — preserves active sub-tab across refreshes!
+        // Row 4: Bottom Detail Tables (Daily / Models / Projects / Comparison) — preserves active sub-tab across refreshes!
         var tabView = new TabView { IsAddTabButtonVisible = false, MinHeight = 280 };
         tabView.TabItems.Add(new TabViewItem { Header = "每日细目", IsClosable = false, Content = BuildDailyTable(r.Buckets, unit, state, navigate) });
         tabView.TabItems.Add(new TabViewItem { Header = "模型明细", IsClosable = false, Content = BuildModelsTable(r.Models, unit, cur, state.ExchangeRates, openPricingDraft) });
         tabView.TabItems.Add(new TabViewItem { Header = "项目用量", IsClosable = false, Content = BuildProjectsTable(r.Projects, unit, cur, state.ExchangeRates, state, navigate) });
-        tabView.SelectedIndex = Math.Clamp(_overviewTabIndex, 0, 2);
+        tabView.TabItems.Add(new TabViewItem { Header = "对比分析", IsClosable = false, Content = BuildComparisonTable(r, unit, cur, state.ExchangeRates) });
+        tabView.SelectedIndex = Math.Clamp(_overviewTabIndex, 0, 3);
         tabView.SelectionChanged += (_, _) => _overviewTabIndex = tabView.SelectedIndex;
         root.Children.Add(Card(tabView, state, 8));
 
@@ -319,18 +319,30 @@ public static class DashboardPageBuilder
         var totalPages = Math.Max(1, (int)Math.Ceiling(ordered.Count / (double)pageSize));
         _dailyPage = Math.Clamp(_dailyPage, 0, totalPages - 1);
 
-        var list = new StackPanel { Spacing = 4, Padding = new Thickness(4) };
+        var list = new StackPanel { Spacing = 2, Padding = new Thickness(4) };
+        var header = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 6) };
+        for (var i = 0; i < 6; i++) header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(i == 0 ? 1.3 : 1, GridUnitType.Star) });
+        header.Children.Add(Subtle("日期", 11));
+        AddHeaderCell(header, 1, "总计");
+        AddHeaderCell(header, 2, "输入");
+        AddHeaderCell(header, 3, "缓存");
+        AddHeaderCell(header, 4, "输出");
+        AddHeaderCell(header, 5, "调用");
+        list.Children.Add(header);
+        list.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(30, 128, 128, 128)) });
+
         foreach (var b in ordered.Skip(_dailyPage * pageSize).Take(pageSize))
         {
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 5, 6, 5), Background = new SolidColorBrush(Colors.Transparent) };
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 6, 6, 6), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Colors.Transparent) };
             for (var i = 0; i < 6; i++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(i == 0 ? 1.3 : 1, GridUnitType.Star) });
             row.Children.Add(new TextBlock { Text = b.Id, FontSize = 12 });
             AddCell(row, 1, PulseDateHelpers.FormatCompactTokens(b.TotalTokens, unit), true);
-            AddCell(row, 2, $"入 {PulseDateHelpers.FormatCompactTokens(b.FreshInputTokens, unit)}");
-            AddCell(row, 3, $"缓 {PulseDateHelpers.FormatCompactTokens(b.CachedInputTokens, unit)}");
-            AddCell(row, 4, $"出 {PulseDateHelpers.FormatCompactTokens(b.OutputTokens, unit)}");
+            AddCell(row, 2, PulseDateHelpers.FormatCompactTokens(b.FreshInputTokens, unit));
+            AddCell(row, 3, PulseDateHelpers.FormatCompactTokens(b.CachedInputTokens, unit));
+            AddCell(row, 4, PulseDateHelpers.FormatCompactTokens(b.OutputTokens, unit));
             AddCell(row, 5, $"{b.EventCount} 次");
             var bId = b.Id;
+            AttachHoverRow(row);
             row.Tapped += (_, _) => { state.SelectedBucketId = bId; nav("activity", state.SelectedProviderFilter); };
             list.Children.Add(row);
         }
@@ -351,10 +363,26 @@ public static class DashboardPageBuilder
 
     private static UIElement BuildModelsTable(IReadOnlyList<ModelSummary> models, TokenUnitStyle unit, CurrencyCode cur, IReadOnlyDictionary<CurrencyCode, double> fx, Action<string> openPricingDraft)
     {
-        var list = new StackPanel { Spacing = 4, Padding = new Thickness(4) };
+        var list = new StackPanel { Spacing = 2, Padding = new Thickness(4) };
+        if (models.Count > 0)
+        {
+            var header = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 6) };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.0, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.7, GridUnitType.Star) });
+            header.Children.Add(Subtle("模型", 11));
+            AddHeaderCell(header, 1, "总计");
+            AddHeaderCell(header, 2, "缓存命中");
+            AddHeaderCell(header, 3, "API 估算");
+            AddHeaderCell(header, 4, "调用");
+            list.Children.Add(header);
+            list.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(30, 128, 128, 128)) });
+        }
         foreach (var m in models.Take(10))
         {
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 5, 6, 5) };
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 6, 6, 6), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Colors.Transparent) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.0, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
@@ -366,7 +394,7 @@ public static class DashboardPageBuilder
             nameStack.Children.Add(new TextBlock { Text = m.ModelId, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
             row.Children.Add(nameStack);
             AddCell(row, 1, PulseDateHelpers.FormatCompactTokens(m.TotalTokens, unit), true);
-            AddCell(row, 2, $"命中 {(m.CacheHitRate * 100):F1}%");
+            AddCell(row, 2, $"{(m.CacheHitRate * 100):F1}%");
             if (m.IsPriced)
                 AddCell(row, 3, PulseDateHelpers.FormatCurrency(m.EstimatedUsd, cur, fx));
             else
@@ -378,9 +406,10 @@ public static class DashboardPageBuilder
                 row.Children.Add(btn);
             }
             AddCell(row, 4, $"{m.EventCount} 次");
+            AttachHoverRow(row);
             list.Children.Add(row);
         }
-        return list.Children.Count > 0 ? list : Subtle("当前时间范围无模型数据");
+        return models.Count > 0 ? list : Subtle("当前时间范围无模型数据");
     }
 
     private static UIElement BuildProjectsTable(IReadOnlyList<ProjectSummary> projects, TokenUnitStyle unit, CurrencyCode cur, IReadOnlyDictionary<CurrencyCode, double> fx, PulseAppState state, Action<string, ProviderId?> nav)
@@ -414,15 +443,32 @@ public static class DashboardPageBuilder
             SelectedIndex = topIdx >= 0 ? topIdx : 2,
             FontSize = 11
         };
-        topBox.SelectionChanged += (_, _) => { _projectTopN = topValues[Math.Clamp(topBox.SelectedIndex, 0, topValues.Length - 1)]; _projectsPage = 0; state.NotifyChanged(); };
+        topBox.SelectionChanged += (_, _) => { _projectTopN = topValues[Math.Clamp(topBox.SelectedIndex, 0, topValues.Length - 1)]; state.NotifyChanged(); };
         ctrlBar.Children.Add(sortBox);
         ctrlBar.Children.Add(topBox);
         ctrlBar.Children.Add(Subtle($"共 {projects.Count} 项", 11));
         list.Children.Add(ctrlBar);
 
+        if (capped.Count > 0)
+        {
+            var header = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 6) };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.Children.Add(Subtle("项目", 11));
+            AddHeaderCell(header, 1, "总计");
+            AddHeaderCell(header, 2, "API 估算");
+            AddHeaderCell(header, 3, "活跃天");
+            AddHeaderCell(header, 4, "会话");
+            list.Children.Add(header);
+            list.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(30, 128, 128, 128)) });
+        }
+
         foreach (var p in capped)
         {
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 5, 6, 5), Background = new SolidColorBrush(Colors.Transparent) };
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 6, 6, 6), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Colors.Transparent) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
@@ -437,9 +483,121 @@ public static class DashboardPageBuilder
             sessBtn.Click += (_, _) => { state.SelectedProjectId = pid; nav("sessions", state.SelectedProviderFilter); };
             Grid.SetColumn(sessBtn, 4);
             row.Children.Add(sessBtn);
+            AttachHoverRow(row);
             list.Children.Add(row);
         }
         return projects.Count > 0 ? list : Subtle("当前时间范围无项目数据");
+    }
+
+    private static UIElement BuildComparisonTable(AnalyticsReport r, TokenUnitStyle unit, CurrencyCode cur, IReadOnlyDictionary<CurrencyCode, double> fx)
+    {
+        var list = new StackPanel { Spacing = 6, Padding = new Thickness(4) };
+        var topBar = new Grid();
+        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topBar.Children.Add(Subtle("按工具与按模型公司对比当前时间范围", 11));
+        var copyBtn = new Button { Content = "复制 CSV", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+        copyBtn.Click += (_, _) =>
+        {
+            try
+            {
+                var lines = new List<string> { "维度,名称,Token,占比%,API估算(USD),调用数,模型数" };
+                foreach (var p in r.ProviderShares.OrderByDescending(x => x.TotalTokens))
+                    lines.Add($"工具,{p.Provider.DisplayName()},{p.TotalTokens},{(p.Share * 100):F2},{p.EstimatedUsd:F4},{p.EventCount},{p.ModelCount}");
+                foreach (var c in r.CompanyShares.OrderByDescending(x => x.TotalTokens))
+                    lines.Add($"公司,{c.Company.DisplayName()},{c.TotalTokens},{(c.Share * 100):F2},{c.EstimatedUsd:F4},{c.EventCount},{c.ModelCount}");
+                var dp = new DataPackage();
+                dp.SetText(string.Join("\n", lines));
+                Clipboard.SetContent(dp);
+                copyBtn.Content = "已复制";
+            }
+            catch { }
+        };
+        Grid.SetColumn(copyBtn, 1);
+        topBar.Children.Add(copyBtn);
+        list.Children.Add(topBar);
+
+        if (r.ProviderShares.Count == 0 && r.CompanyShares.Count == 0)
+        {
+            list.Children.Add(Subtle("当前时间范围暂无对比数据"));
+            return list;
+        }
+
+        if (r.ProviderShares.Count > 0)
+        {
+            list.Children.Add(Heading("按工具对比", 12));
+            var hdr = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 3, 6, 4) };
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
+            for (var i = 0; i < 4; i++) hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hdr.Children.Add(Subtle("工具", 11));
+            AddHeaderCell(hdr, 1, "Token");
+            AddHeaderCell(hdr, 2, "占比");
+            AddHeaderCell(hdr, 3, "API 估算");
+            AddHeaderCell(hdr, 4, "调用 / 模型");
+            list.Children.Add(hdr);
+            foreach (var p in r.ProviderShares.OrderByDescending(x => x.TotalTokens))
+            {
+                var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 5, 6, 5), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Colors.Transparent) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
+                for (var i = 0; i < 4; i++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                nameRow.Children.Add(ProviderIconFactory.Create(p.Provider, 14, true));
+                nameRow.Children.Add(new TextBlock { Text = p.Provider.DisplayName(), FontSize = 12 });
+                row.Children.Add(nameRow);
+                AddCell(row, 1, PulseDateHelpers.FormatCompactTokens(p.TotalTokens, unit), true);
+                AddCell(row, 2, $"{(p.Share * 100):F1}%");
+                AddCell(row, 3, (p.HasUnpriced ? "≥ " : "") + PulseDateHelpers.FormatCurrency(p.EstimatedUsd, cur, fx));
+                AddCell(row, 4, $"{p.EventCount} / {p.ModelCount}");
+                AttachHoverRow(row);
+                list.Children.Add(row);
+            }
+        }
+
+        if (r.CompanyShares.Count > 0)
+        {
+            list.Children.Add(Heading("按模型公司对比", 12));
+            var hdr = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 3, 6, 4) };
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
+            for (var i = 0; i < 4; i++) hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hdr.Children.Add(Subtle("公司", 11));
+            AddHeaderCell(hdr, 1, "Token");
+            AddHeaderCell(hdr, 2, "占比");
+            AddHeaderCell(hdr, 3, "缓存命中");
+            AddHeaderCell(hdr, 4, "API 估算");
+            list.Children.Add(hdr);
+            foreach (var c in r.CompanyShares.OrderByDescending(x => x.TotalTokens))
+            {
+                var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(6, 5, 6, 5), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Colors.Transparent) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
+                for (var i = 0; i < 4; i++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var dotRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                dotRow.Children.Add(new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = PulseColors.Brush(PulseColors.ForCompany(c.Company)) });
+                dotRow.Children.Add(new TextBlock { Text = c.Company.DisplayName(), FontSize = 12 });
+                row.Children.Add(dotRow);
+                AddCell(row, 1, PulseDateHelpers.FormatCompactTokens(c.TotalTokens, unit), true);
+                AddCell(row, 2, $"{(c.Share * 100):F1}%");
+                AddCell(row, 3, $"{(c.CacheHitRate * 100):F1}%");
+                AddCell(row, 4, (c.HasUnpriced ? "≥ " : "") + PulseDateHelpers.FormatCurrency(c.EstimatedUsd, cur, fx));
+                AttachHoverRow(row);
+                list.Children.Add(row);
+            }
+        }
+        return list;
+    }
+
+    private static void AddHeaderCell(Grid g, int col, string text)
+    {
+        var tb = Subtle(text, 11);
+        Grid.SetColumn(tb, col);
+        g.Children.Add(tb);
+    }
+
+    private static void AttachHoverRow(Grid row)
+    {
+        var hoverBrush = ResolveBrush("SubtleFillColorSecondaryBrush", Color.FromArgb(20, 128, 128, 128));
+        var idleBrush = new SolidColorBrush(Colors.Transparent);
+        row.PointerEntered += (_, _) => row.Background = hoverBrush;
+        row.PointerExited += (_, _) => row.Background = idleBrush;
     }
 
     private static UIElement BuildZoomableTrendPanel(AnalyticsReport r, PulseAppState state, TokenUnitStyle unit, CurrencyCode cur, Action<string, ProviderId?> navigate)

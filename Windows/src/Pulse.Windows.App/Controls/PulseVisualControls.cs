@@ -65,7 +65,18 @@ public static class PulseColors
         _ => Emerald
     };
 
-    public static SolidColorBrush Brush(Color c) => new(c);
+    private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
+
+    public static SolidColorBrush Brush(Color c)
+    {
+        var key = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+        if (!BrushCache.TryGetValue(key, out var brush))
+        {
+            brush = new SolidColorBrush(c);
+            BrushCache[key] = brush;
+        }
+        return brush;
+    }
 }
 
 public static class ProviderIconFactory
@@ -218,12 +229,12 @@ public sealed class PulseBarChartControl : Grid
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
             ToolTipService.SetToolTip(colHost, b.Tooltip);
+            colHost.PointerEntered += (_, _) => rect.Opacity = 0.78;
+            colHost.PointerExited += (_, _) => rect.Opacity = 1.0;
             if (onClick is not null)
             {
                 var id = b.Id;
                 colHost.Tapped += (_, _) => onClick(id);
-                colHost.PointerEntered += (_, _) => rect.Opacity = 0.8;
-                colHost.PointerExited += (_, _) => rect.Opacity = 1.0;
             }
             colHost.SizeChanged += (_, e) =>
             {
@@ -291,6 +302,8 @@ public sealed class PulseHeatmapGridControl : Grid
                 if (onCellClick is not null)
                 {
                     var cc = c; var rr = r;
+                    cell.PointerEntered += (_, _) => cell.Opacity = 0.78;
+                    cell.PointerExited += (_, _) => cell.Opacity = 1.0;
                     cell.Tapped += (_, _) => onCellClick(cc, rr);
                 }
                 Grid.SetColumn(cell, c);

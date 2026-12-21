@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -29,8 +30,10 @@ public sealed class SettingsWindow : Window
     private readonly NavigationView _nav;
     private readonly ContentPresenter _host = new();
     private readonly Action<PulseUpdateStatus> _onUpdateStatusChanged;
+    private readonly DispatcherTimer _opacitySaveTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private string _section = "general";
     private string? _pricingDraft;
+    private bool _isBinding;
     private bool _isClosed;
 
     public SettingsWindow(PulseAppState state, FloatingWidgetManager floating, string? initialSection = null, Action? onThemeChanged = null)
@@ -38,6 +41,11 @@ public sealed class SettingsWindow : Window
         _state = state;
         _floating = floating;
         _onThemeChanged = onThemeChanged ?? ApplyTheme;
+        _opacitySaveTimer.Tick += (_, _) =>
+        {
+            _opacitySaveTimer.Stop();
+            _state.Preferences.Save();
+        };
         _onUpdateStatusChanged = _ =>
         {
             if (!_isClosed && _section == "updates")
@@ -47,7 +55,10 @@ public sealed class SettingsWindow : Window
 
         Title = "Pulse 设置";
         SystemBackdrop = new MicaBackdrop();
-        AppWindow.Resize(new SizeInt32(860, 620));
+        ExtendsContentIntoTitleBar = true;
+        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        AppWindow.Resize(new SizeInt32(880, 640));
 
         _nav = new NavigationView
         {
@@ -72,13 +83,36 @@ public sealed class SettingsWindow : Window
             if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) { _section = t; Render(); }
         };
 
-        Content = _nav;
+        var titleBar = new Grid
+        {
+            Height = 32,
+            Background = new SolidColorBrush(Colors.Transparent),
+            Padding = new Thickness(14, 0, 140, 0)
+        };
+        titleBar.Children.Add(new TextBlock
+        {
+            Text = "Pulse 设置",
+            FontSize = 12,
+            Opacity = 0.78,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var windowRoot = new Grid();
+        windowRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+        windowRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        windowRoot.Children.Add(titleBar);
+        Grid.SetRow(_nav, 1);
+        windowRoot.Children.Add(_nav);
+
+        Content = windowRoot;
+        SetTitleBar(titleBar);
         ApplyTheme();
         SelectNavItem(_section);
         _state.Updater.StatusChanged += _onUpdateStatusChanged;
         Closed += (_, _) =>
         {
             _isClosed = true;
+            _opacitySaveTimer.Stop();
             _state.Updater.StatusChanged -= _onUpdateStatusChanged;
         };
         Render();
@@ -124,17 +158,26 @@ public sealed class SettingsWindow : Window
 
     private void Render()
     {
-        _host.Content = _section switch
+        if (_isBinding) return;
+        _isBinding = true;
+        try
         {
-            "tray" => BuildTraySection(),
-            "widgets" => BuildWidgetsSection(),
-            "sources" => BuildSourcesSection(),
-            "pricing" => BuildPricingSection(),
-            "alerts" => BuildAlertsSection(),
-            "updates" => BuildUpdatesSection(),
-            "about" => BuildAboutSection(),
-            _ => BuildGeneralSection()
-        };
+            _host.Content = _section switch
+            {
+                "tray" => BuildTraySection(),
+                "widgets" => BuildWidgetsSection(),
+                "sources" => BuildSourcesSection(),
+                "pricing" => BuildPricingSection(),
+                "alerts" => BuildAlertsSection(),
+                "updates" => BuildUpdatesSection(),
+                "about" => BuildAboutSection(),
+                _ => BuildGeneralSection()
+            };
+        }
+        finally
+        {
+            _isBinding = false;
+        }
     }
 
     private UIElement BuildGeneralSection()
@@ -194,11 +237,73 @@ public sealed class SettingsWindow : Window
     {
         var p = new StackPanel { Spacing = 14 };
         p.Children.Add(TitleBlock("托盘与快速面板"));
-        var modeBox = new ComboBox { Header = "百分比口径", ItemsSource = new[] { "剩余比例", "已用比例" }, SelectedIndex = _state.Preferences.ShowRemainingMode ? 0 : 1 };
-        modeBox.SelectionChanged += (_, _) => { _state.Preferences.ShowRemainingMode = modeBox.SelectedIndex == 0; _state.SavePreferences(); Render(); };
-        p.Children.Add(modeBox);
+
+        string ComputePreviewText()
+        {
+            var densityNow = _state.Preferences.TrayDensityEnum;
+            var now = DateTimeOffset.Now;
+            var previewEntries = new List<TrayTooltipEntry>();
+            foreach (var raw in _state.Preferences.ProviderOrder)
+            {
+                if (!_state.Preferences.TrayVisibleProviders.Contains(raw)) continue;
+                var pid = ProviderIdExtensions.Parse(raw);
+                if (!pid.HasValue || !_state.QuotaStates.TryGetValue(pid.Value, out var st)) continue;
+                var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session") ?? st.DisplayWindows.FirstOrDefault();
+                if (w5 is null) continue;
+                string? acctLabel = null;
+                if (pid.Value == ProviderId.Codex && _state.SelectedCodexAccountId is { } selId)
+                {
+                    var acct = _state.CodexAccounts.Accounts.FirstOrDefault(a => string.Equals(a.Id, selId, StringComparison.OrdinalIgnoreCase));
+                    acctLabel = acct?.DisplayName(_state.Preferences.CodexAccountNotes);
+                }
+                var isStale = st.Health.Status == ProviderHealthStatus.Stale;
+                previewEntries.Add(new TrayTooltipEntry(pid.Value.Abbreviation(), acctLabel, w5.EffectiveRemainingPercent, w5.ResetsAt, !isStale ? w5.ProjectedExhaustion() : null, !isStale && w5.IsAtRisk(now), isStale));
+            }
+            if (previewEntries.Count == 0)
+            {
+                previewEntries.Add(new TrayTooltipEntry("Codex", "个人", 74, now.AddHours(4).AddMinutes(12), now.AddHours(2), true, false));
+                previewEntries.Add(new TrayTooltipEntry("AG", null, 85, now.AddHours(3), null, false, false));
+            }
+            return TrayTooltipFormatter.FormatMultiline(
+                PulseDateHelpers.FormatCompactTokens(_state.TodaySummary.TotalTokens > 0 ? _state.TodaySummary.TotalTokens : 561_900_000, _state.Preferences.TokenUnitEnum),
+                previewEntries,
+                densityNow,
+                _state.Preferences.ShowRemainingMode,
+                _state.Preferences.ShowCodexAccountLabel(densityNow),
+                now);
+        }
 
         var density = _state.Preferences.TrayDensityEnum;
+        var previewTextBlock = new TextBlock { Text = ComputePreviewText(), FontSize = 12, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap };
+        var acctToggle = new ToggleSwitch
+        {
+            Header = $"显示 Codex 账号名称（当前「{density.Label()}」档位独立记忆）",
+            IsOn = _state.Preferences.ShowCodexAccountLabel(density)
+        };
+
+        void RefreshPreviewInPlace()
+        {
+            var curDensity = _state.Preferences.TrayDensityEnum;
+            _isBinding = true;
+            try
+            {
+                acctToggle.Header = $"显示 Codex 账号名称（当前「{curDensity.Label()}」档位独立记忆）";
+                acctToggle.IsOn = _state.Preferences.ShowCodexAccountLabel(curDensity);
+            }
+            finally { _isBinding = false; }
+            previewTextBlock.Text = ComputePreviewText();
+        }
+
+        var modeBox = new ComboBox { Header = "百分比口径", ItemsSource = new[] { "剩余比例", "已用比例" }, SelectedIndex = _state.Preferences.ShowRemainingMode ? 0 : 1 };
+        modeBox.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            _state.Preferences.ShowRemainingMode = modeBox.SelectedIndex == 0;
+            _state.SavePreferences();
+            RefreshPreviewInPlace();
+        };
+        p.Children.Add(modeBox);
+
         var densityBox = new ComboBox
         {
             Header = "显示密度",
@@ -207,58 +312,24 @@ public sealed class SettingsWindow : Window
         };
         densityBox.SelectionChanged += (_, _) =>
         {
+            if (_isBinding) return;
             var next = densityBox.SelectedIndex switch { 1 => TrayDisplayDensity.Compact, 2 => TrayDisplayDensity.Minimal, _ => TrayDisplayDensity.Standard };
             _state.Preferences.TrayDensity = next.ToIdString();
             _state.Preferences.CompactTray = next != TrayDisplayDensity.Standard;
             _state.SavePreferences();
-            Render();
+            RefreshPreviewInPlace();
         };
         p.Children.Add(densityBox);
 
-        var acctToggle = new ToggleSwitch
-        {
-            Header = $"显示 Codex 账号名称（当前「{density.Label()}」档位独立记忆）",
-            IsOn = _state.Preferences.ShowCodexAccountLabel(density)
-        };
         acctToggle.Toggled += (_, _) =>
         {
-            _state.Preferences.SetShowCodexAccountLabel(density, acctToggle.IsOn);
+            if (_isBinding) return;
+            _state.Preferences.SetShowCodexAccountLabel(_state.Preferences.TrayDensityEnum, acctToggle.IsOn);
             _state.SavePreferences();
-            Render();
+            RefreshPreviewInPlace();
         };
         p.Children.Add(acctToggle);
 
-        // Live tray tooltip preview card
-        var now = DateTimeOffset.Now;
-        var previewEntries = new List<TrayTooltipEntry>();
-        foreach (var raw in _state.Preferences.ProviderOrder)
-        {
-            if (!_state.Preferences.TrayVisibleProviders.Contains(raw)) continue;
-            var pid = ProviderIdExtensions.Parse(raw);
-            if (!pid.HasValue || !_state.QuotaStates.TryGetValue(pid.Value, out var st)) continue;
-            var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session") ?? st.DisplayWindows.FirstOrDefault();
-            if (w5 is null) continue;
-            string? acctLabel = null;
-            if (pid.Value == ProviderId.Codex && _state.SelectedCodexAccountId is { } selId)
-            {
-                var acct = _state.CodexAccounts.Accounts.FirstOrDefault(a => string.Equals(a.Id, selId, StringComparison.OrdinalIgnoreCase));
-                acctLabel = acct?.DisplayName(_state.Preferences.CodexAccountNotes);
-            }
-            var isStale = st.Health.Status == ProviderHealthStatus.Stale;
-            previewEntries.Add(new TrayTooltipEntry(pid.Value.Abbreviation(), acctLabel, w5.EffectiveRemainingPercent, w5.ResetsAt, !isStale ? w5.ProjectedExhaustion() : null, !isStale && w5.IsAtRisk(now), isStale));
-        }
-        if (previewEntries.Count == 0)
-        {
-            previewEntries.Add(new TrayTooltipEntry("Codex", "个人", 74, now.AddHours(4).AddMinutes(12), now.AddHours(2), true, false));
-            previewEntries.Add(new TrayTooltipEntry("AG", null, 85, now.AddHours(3), null, false, false));
-        }
-        var previewText = TrayTooltipFormatter.FormatMultiline(
-            PulseDateHelpers.FormatCompactTokens(_state.TodaySummary.TotalTokens > 0 ? _state.TodaySummary.TotalTokens : 561_900_000, _state.Preferences.TokenUnitEnum),
-            previewEntries,
-            density,
-            _state.Preferences.ShowRemainingMode,
-            _state.Preferences.ShowCodexAccountLabel(density),
-            now);
         var previewCard = new Border
         {
             CornerRadius = new CornerRadius(8),
@@ -272,7 +343,7 @@ public sealed class SettingsWindow : Window
                 Children =
                 {
                     new TextBlock { Text = "实时托盘悬停预览（多行 · 含重置与预计用尽）", FontSize = 11, Opacity = 0.68 },
-                    new TextBlock { Text = previewText, FontSize = 12, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap }
+                    previewTextBlock
                 }
             }
         };
@@ -289,7 +360,7 @@ public sealed class SettingsWindow : Window
                 if (tr.IsChecked == true && !_state.Preferences.TrackedProviders.Contains(idStr)) _state.Preferences.TrackedProviders.Add(idStr);
                 else if (tr.IsChecked == false) _state.Preferences.TrackedProviders.Remove(idStr);
                 _state.SavePreferences();
-                Render();
+                RefreshPreviewInPlace();
             };
             var pin = new CheckBox { Content = "快速面板常显", IsChecked = _state.Preferences.TrayVisibleProviders.Contains(idStr) };
             pin.Click += (_, _) =>
@@ -297,7 +368,7 @@ public sealed class SettingsWindow : Window
                 if (pin.IsChecked == true && !_state.Preferences.TrayVisibleProviders.Contains(idStr)) _state.Preferences.TrayVisibleProviders.Add(idStr);
                 else if (pin.IsChecked == false) _state.Preferences.TrayVisibleProviders.Remove(idStr);
                 _state.SavePreferences();
-                Render();
+                RefreshPreviewInPlace();
             };
             row.Children.Add(tr); row.Children.Add(pin);
             p.Children.Add(row);
@@ -368,7 +439,14 @@ public sealed class SettingsWindow : Window
             };
 
             var op = new Slider { Minimum = 0.45, Maximum = 1.0, StepFrequency = 0.05, Value = cfg.Opacity, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
-            op.ValueChanged += (_, _) => { cfg.Opacity = op.Value; _state.Preferences.Save(); _floating.SyncWithPreferences(); };
+            op.ValueChanged += (_, _) =>
+            {
+                if (_isBinding) return;
+                cfg.Opacity = op.Value;
+                _floating.SyncWithPreferences();
+                _opacitySaveTimer.Stop();
+                _opacitySaveTimer.Start();
+            };
 
             var lk = new CheckBox { Content = "锁定位置", IsChecked = cfg.Locked, IsEnabled = _state.Preferences.FloatingWidgetsEnabled };
             lk.Click += (_, _) => { cfg.Locked = lk.IsChecked == true; _state.SavePreferences(); _floating.SyncWithPreferences(); };
