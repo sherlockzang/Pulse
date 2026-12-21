@@ -59,11 +59,6 @@ public sealed class MainWindow : Window
         Title = "Pulse";
         SystemBackdrop = new MicaBackdrop();
         AppWindow.Resize(new SizeInt32(1240, 780));
-        if (AppWindow.Presenter is OverlappedPresenter opMin)
-        {
-            opMin.PreferredMinimumWidth = 1120;
-            opMin.PreferredMinimumHeight = 660;
-        }
 
         _nav = new NavigationView
         {
@@ -188,6 +183,16 @@ public sealed class MainWindow : Window
             {
                 if (op.State == OverlappedPresenterState.Minimized) ScheduleSuspend();
                 else CancelSuspendAndResume();
+            }
+            if (e.DidSizeChange && AppWindow.Presenter is OverlappedPresenter opSize && opSize.State == OverlappedPresenterState.Restored)
+            {
+                var scale = Content?.XamlRoot?.RasterizationScale ?? 1.0;
+                var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+                var minW = Math.Min(work.Width, (int)Math.Round(1120 * scale));
+                var minH = Math.Min(work.Height, (int)Math.Round(660 * scale));
+                var cur = AppWindow.Size;
+                if (cur.Width < minW || cur.Height < minH)
+                    AppWindow.Resize(new SizeInt32(Math.Max(cur.Width, minW), Math.Max(cur.Height, minH)));
             }
         };
 
