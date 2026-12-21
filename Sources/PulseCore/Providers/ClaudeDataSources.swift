@@ -218,7 +218,7 @@ public enum ClaudeQuotaOutcome: Sendable, Equatable {
     public var message: String {
         switch self {
         case .disabled:
-            "在线额度未开启（设置 › 数据源 › 自动复用本机凭据）"
+            "仅使用本地额度，等待 Claude 更新"
         case .noCredential:
             "未找到 Claude Code CLI 登录。桌面版会话日志不含订阅额度，可在设置中启用额度缓存或登录 CLI。"
         case .throttled(let until):
@@ -349,5 +349,44 @@ public enum ClaudeStatusLine {
         }
         return [map(snapshot.fiveHour, id: "session", label: "5 小时窗口", minutes: 300),
                 map(snapshot.sevenDay, id: "weekly", label: "周窗口", minutes: 10080)].compactMap { $0 }
+    }
+}
+
+/// Desktop v2 records percentages but no reset times. Never infer a reset from sample time.
+enum ClaudeDesktopUsage {
+    private struct Profile: Decodable {
+        struct Account: Decodable { let organizationUuid: String }
+        let oauthAccount: Account
+    }
+    private struct History: Decodable {
+        struct Sample: Decodable {
+            struct Usage: Decodable { let fh: Double?; let sd: Double? }
+            let t: Double
+            let org: String
+            let u: Usage
+        }
+        let version: Int
+        let samples: [Sample]
+    }
+
+    static func windows(home: URL, profile: Data, now: Date) -> [QuotaWindowSnapshot] {
+        let url = home.appendingPathComponent("Library/Application Support/Claude/plan-usage-history.json")
+        let decoder = JSONDecoder()
+        guard let org = try? decoder.decode(Profile.self, from: profile).oauthAccount.organizationUuid,
+              !org.isEmpty, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              data.count <= 4_194_304, let history = try? decoder.decode(History.self, from: data),
+              history.version == 2,
+              let sample = history.samples.filter({ $0.org == org && $0.t <= now.timeIntervalSince1970 * 1000 })
+                .max(by: { $0.t < $1.t }) else { return [] }
+        let captured = Date(timeIntervalSince1970: sample.t / 1000)
+        guard (0...ClaudeStatusResolver.cacheFreshness).contains(now.timeIntervalSince(captured)) else { return [] }
+        func window(_ used: Double?, _ id: String, _ label: String, _ minutes: Int) -> QuotaWindowSnapshot? {
+            guard let used, (0...100).contains(used) else { return nil }
+            return QuotaWindowSnapshot(provider: .claude, accountHash: "desktop", poolId: "claude",
+                poolName: "Claude", windowId: id, windowLabel: label, windowMinutes: minutes,
+                usedPercent: used, sourceKind: "claude_desktop_history", capturedAt: captured)
+        }
+        return [window(sample.u.fh, "session", "5 小时窗口", 300),
+                window(sample.u.sd, "weekly", "周窗口", 10080)].compactMap { $0 }
     }
 }

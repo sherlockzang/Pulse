@@ -413,11 +413,15 @@ struct SettingsView: View {
                 Text("Claude Code 状态栏命令（优先使用最近 30 分钟的额度）").font(.caption)
                 Text("/Applications/Pulse.app/Contents/MacOS/Pulse --claude-statusline")
                     .font(.caption.monospaced()).textSelection(.enabled)
-                Toggle("优先读取 Claude Code 本机额度缓存", isOn: $appState.preferences.claudeReadUsageCache)
+                Toggle("读取 Claude Code 和 Desktop 本地额度缓存", isOn: $appState.preferences.claudeReadUsageCache)
                     .onChange(of: appState.preferences.claudeReadUsageCache) { _, _ in
                         Task { await appState.refreshProvider(.claude) }
                     }
-                Text("只使用 ~/.claude.json 中账号匹配、30 分钟内且尚未重置的额度。无有效缓存时按上方授权设置查询。")
+                Text("只读取最近 30 分钟内账号匹配的 CLI 缓存或组织匹配的桌面版额度记录。桌面版记录不含重置时间。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("允许 Claude 在线额度查询", isOn: $appState.preferences.claudeOnlineOptIn)
+                    .disabled(!appState.preferences.autoAuthEnabled)
+                Text("默认关闭。关闭时仅读取本地数据，不读取 Claude 登录凭据，不发送额度请求。开启后需同时允许上方的凭据复用。")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("检测 Claude Desktop 内置 Claude Code", isOn: $appState.preferences.claudeDetectDesktop)
                     .onChange(of: appState.preferences.claudeDetectDesktop) { _, _ in

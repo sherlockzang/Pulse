@@ -212,8 +212,8 @@ public enum NetworkDisclosures {
         ),
         NetworkEndpointDisclosure(
             provider: .claude,
-            endpoint: "本地 ~/.claude.json（cachedUsageUtilization）",
-            purpose: "校验账号匹配并读取近期订阅额度",
+            endpoint: "本地 ~/.claude.json 和 ~/Library/Application Support/Claude/plan-usage-history.json",
+            purpose: "校验 CLI 账号或桌面版组织后读取近期订阅额度",
             nature: "仅本地（需在设置中开启）",
             requiresOptIn: true
         ),

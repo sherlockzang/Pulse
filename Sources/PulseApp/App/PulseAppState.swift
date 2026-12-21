@@ -129,6 +129,9 @@ public final class PulsePreferences {
     public var autoAuthEnabled: Bool {
         didSet { defaults.set(autoAuthEnabled, forKey: "auth.autoReadLocal.v2") }
     }
+    public var claudeOnlineOptIn: Bool {
+        didSet { defaults.set(claudeOnlineOptIn, forKey: "claude.onlineOptIn") }
+    }
     public var claudeReadUsageCache: Bool {
         didSet { defaults.set(claudeReadUsageCache, forKey: "claude.readUsageCache") }
     }
@@ -264,6 +267,7 @@ public final class PulsePreferences {
         self.watchedQuotaPath = defaults.string(forKey: "antigravity.watchFile") ?? ""
         self.codexOnlineOptIn = defaults.object(forKey: "codex.onlineOptIn") as? Bool ?? true
         self.autoAuthEnabled = defaults.object(forKey: "auth.autoReadLocal.v2") as? Bool ?? true
+        self.claudeOnlineOptIn = defaults.bool(forKey: "claude.onlineOptIn")
         self.claudeReadUsageCache = defaults.bool(forKey: "claude.readUsageCache")
         self.claudeDetectDesktop = defaults.bool(forKey: "claude.detectDesktop")
         self.claudeExtraLogRoots = defaults.stringArray(forKey: "claude.extraLogRoots") ?? []
@@ -514,7 +518,7 @@ public final class PulseAppState {
             store: store,
             http: http,
             commandRunner: cmd,
-            autoAuthEnabled: autoAuthReader,
+            autoAuthEnabled: { UserDefaults.standard.bool(forKey: "claude.onlineOptIn") && autoAuthReader() },
             sourceOptions: {
                 let d = UserDefaults.standard
                 return ClaudeSourceOptions(
@@ -831,7 +835,7 @@ public final class PulseAppState {
             now: now
         )
         try? await store.upsertHealth(health)
-        let localClaudeCache = ["claude_usage_cache", "claude_statusline"].contains(result.windows.first?.sourceKind ?? "")
+        let localClaudeCache = ["claude_usage_cache", "claude_statusline", "claude_desktop_history"].contains(result.windows.first?.sourceKind ?? "")
         if !localClaudeCache && !result.windows.isEmpty && result.windows != quotaStates[provider]?.windows {
             try? await store.insertQuotaSnapshots(result.windows)
         }

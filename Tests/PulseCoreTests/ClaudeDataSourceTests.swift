@@ -286,4 +286,22 @@ struct ClaudeDataSourceTests {
         _ = try ClaudeStatusLine.capture(Data("{}".utf8), home: fx.home, now: now)
         #expect(ClaudeStatusLine.windows(home: fx.home, now: now).isEmpty)
     }
+
+    @Test("Desktop history is local, organization scoped and expires without invented resets")
+    func desktopQuota() async throws {
+        let fx = try Fixture(); defer { fx.cleanUp() }
+        let now = Date(timeIntervalSince1970: 1700000000)
+        try fx.write("home/.claude.json", #"{"oauthAccount":{"organizationUuid":"org"}}"#)
+        try fx.write("home/Library/Application Support/Claude/plan-usage-history.json",
+            #"{"version":2,"samples":[{"t":1699999999000,"org":"org","u":{"fh":0,"sd":12}},{"t":1700000000000,"org":"other","u":{"fh":70}}]}"#)
+        let adapter = ClaudeProviderAdapter(store: try makeStore(fx), http: FixedHTTP(status: 401, body: Data()),
+            commandRunner: NoEnvRunner(keychainValue: #"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#),
+            sourceOptions: { .init(readUsageCache: true) }, home: fx.home)
+        let local = await adapter.fetchQuota(now: now)
+        #expect(local.windows.map(\.usedPercent) == [0, 12])
+        #expect(local.windows.allSatisfy { $0.resetsAt == nil && $0.sourceKind == "claude_desktop_history" })
+        let expired = await adapter.fetchQuota(now: now.addingTimeInterval(1801))
+        #expect(expired.windows.isEmpty)
+        #expect(expired.sourceLabel != "Claude OAuth")
+    }
 }

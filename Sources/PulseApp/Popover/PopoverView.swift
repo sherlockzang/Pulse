@@ -510,6 +510,9 @@ private struct ProviderCardView: View {
             Spacer(minLength: 8)
 
             if !todayMode, let last = state.windows.map(\.capturedAt).max() {
+                if state.provider == .claude && state.health.status == .stale {
+                    Text("历史快照").font(.caption2).foregroundStyle(.secondary)
+                }
                 Text(last, style: .relative).font(.caption2).foregroundStyle(.secondary)
                     .help("最近一次额度快照")
             }

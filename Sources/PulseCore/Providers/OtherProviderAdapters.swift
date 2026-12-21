@@ -20,7 +20,7 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
         store: PulseSQLiteStore,
         http: any HTTPClientProtocol,
         commandRunner: any CommandRunnerProtocol,
-        autoAuthEnabled: @escaping @Sendable () -> Bool = { true },
+        autoAuthEnabled: @escaping @Sendable () -> Bool = { false },
         sourceOptions: @escaping @Sendable () -> ClaudeSourceOptions = { ClaudeSourceOptions() },
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
@@ -72,20 +72,18 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
         let localNote = "\(probe.summary)，本次更新 \(parsed) 个（解析 \(ingested) 条）。本地统计仅用于用量与估算费用，不代表订阅额度。"
 
         // 2. Official read-only OAuth usage API (60s minimum interval, never rotates refresh token).
-        let statusWindows = ClaudeStatusLine.windows(home: home, now: now)
-        if let first = statusWindows.first {
-            return ProviderFetchResult(provider: .claude, status: .normal,
-                sourceLabel: "Claude StatusLine · " + PulseDateHelpers.formatLocalClock(first.capturedAt),
-                windows: statusWindows, diagnosticsDetail: localNote + " 额度来自最近一次 Claude Code 状态栏更新。")
-        }
+        var sources = [("Claude StatusLine", ClaudeStatusLine.windows(home: home, now: now))]
         if options.readUsageCache,
            let data = try? Data(contentsOf: home.appendingPathComponent(".claude.json")) {
-            let windows = ClaudeUsageCache.windows(data: data, now: now)
-            if let first = windows.first {
-                return ProviderFetchResult(provider: .claude, status: .normal,
-                    sourceLabel: "Claude Code 额度缓存 · " + PulseDateHelpers.formatLocalClock(first.capturedAt),
-                    windows: windows, diagnosticsDetail: localNote + " 已使用账号匹配的本机额度缓存。")
-            }
+            sources.append(("Claude Code 额度缓存", ClaudeUsageCache.windows(data: data, now: now)))
+            sources.append(("Claude Desktop 本地额度", ClaudeDesktopUsage.windows(home: home, profile: data, now: now)))
+        }
+        if let (label, windows) = sources.max(by: {
+            ($0.1.first?.capturedAt ?? .distantPast) < ($1.1.first?.capturedAt ?? .distantPast)
+        }), let first = windows.first {
+            return ProviderFetchResult(provider: .claude, status: .normal,
+                sourceLabel: label + " · " + PulseDateHelpers.formatLocalClock(first.capturedAt),
+                windows: windows, diagnosticsDetail: localNote + " 额度来源：" + label)
         }
         let quota = await fetchOnlineQuota(now: now)
         let note = localNote + " 在线额度：" + quota.outcome.message + "。"
@@ -103,9 +101,11 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
         }
 
         // 3. Previously fetched official quota: shown as such, and marked stale once it is old.
-        if let cached = try? await store.fetchLatestQuotaSnapshots(for: .claude), !cached.isEmpty {
+        if let cached = try? await store.fetchLatestQuotaSnapshots(for: .claude).filter({
+            $0.capturedAt <= now && ($0.resetsAt ?? .distantPast) > now
+        }), !cached.isEmpty {
             let newest = cached.map(\.capturedAt).max() ?? .distantPast
-            let fresh = now.timeIntervalSince(newest) <= ClaudeStatusResolver.cacheFreshness
+            let fresh = autoAuthEnabled() && now.timeIntervalSince(newest) <= ClaudeStatusResolver.cacheFreshness
             var retry: Date?
             if case .throttled(let until) = quota.outcome { retry = until }
             return ProviderFetchResult(
