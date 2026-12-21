@@ -64,6 +64,7 @@ public sealed class PulseAppState : IDisposable
     public DateTimeOffset CustomStartDate { get; set; } = DateTimeOffset.Now.AddDays(-29);
     public DateTimeOffset CustomEndDate { get; set; } = DateTimeOffset.Now;
     public bool CustomRangeExclusiveEnd { get; set; }
+    public (DateTimeOffset Start, DateTimeOffset End, bool ExclusiveEnd)? SavedCustomInterval { get; private set; }
     public bool FullCalendarHeatmapMode { get; set; }
     public ProviderId? SelectedProviderFilter { get; set; }
     public ModelCompany? SelectedCompanyFilter { get; set; }
@@ -88,6 +89,23 @@ public sealed class PulseAppState : IDisposable
     {
         _dispatcher = dispatcher;
         Preferences = PulsePreferences.Load();
+        if (Preferences.SavedCustomRangeStartUtc is { } sUtc && Preferences.SavedCustomRangeEndUtc is { } eUtc
+            && sUtc <= eUtc && sUtc <= DateTimeOffset.UtcNow.AddDays(1))
+        {
+            SavedCustomInterval = (sUtc, eUtc, Preferences.SavedCustomRangeExclusiveEnd);
+            CustomStartDate = sUtc;
+            CustomEndDate = eUtc;
+            CustomRangeExclusiveEnd = Preferences.SavedCustomRangeExclusiveEnd;
+        }
+        if (Enum.TryParse<TimeRangePreset>(Preferences.SelectedRangePreset, ignoreCase: true, out var savedPreset)
+            && (savedPreset != TimeRangePreset.Custom || SavedCustomInterval.HasValue))
+        {
+            SelectedRangePreset = savedPreset;
+        }
+        else
+        {
+            SelectedRangePreset = TimeRangePreset.Days30;
+        }
         Store = new PulseSqliteStore();
         Paths = new WindowsPathDiscovery(() => Preferences.WslMode, () => Preferences.CustomPaths);
         StatusClient = new ServiceStatusClient(Http);
@@ -159,14 +177,14 @@ public sealed class PulseAppState : IDisposable
                 using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
                 var r = doc.RootElement;
                 return (
-                    r.TryGetProperty("marketingVersion", out var v) ? v.GetString() ?? "2.6.2" : "2.6.2",
+                    r.TryGetProperty("marketingVersion", out var v) ? v.GetString() ?? "3.1.4-beta.1" : "3.1.4-beta.1",
                     r.TryGetProperty("githubRepo", out var g) ? g.GetString() ?? "sherlockzang/Pulse" : "sherlockzang/Pulse",
                     r.TryGetProperty("updateManifestPublicKeyPem", out var k) ? k.GetString() ?? "" : "",
                     r.TryGetProperty("channel", out var c) ? c.GetString() ?? "stable" : "stable");
             }
         }
         catch { }
-        return ("2.6.2", "sherlockzang/Pulse", "", "stable");
+        return ("3.1.4-beta.1", "sherlockzang/Pulse", "", "stable");
     }
 
     public void Start()
@@ -396,9 +414,77 @@ public sealed class PulseAppState : IDisposable
         NotifyChanged();
     }
 
+    public async Task SelectPresetAsync(TimeRangePreset preset)
+    {
+        SelectedRangePreset = preset;
+        Preferences.SelectedRangePreset = preset.ToString();
+        SelectedBucketId = null;
+        SelectedProjectId = null;
+        Preferences.Save();
+        await ReloadReportsAsync().ConfigureAwait(false);
+    }
+
+    public async Task SaveAndSelectCustomIntervalAsync(DateTimeOffset start, DateTimeOffset end, bool exclusiveEnd)
+    {
+        if (end < start) (start, end) = (end, start);
+        SavedCustomInterval = (start, end, exclusiveEnd);
+        Preferences.SavedCustomRangeStartUtc = start.ToUniversalTime();
+        Preferences.SavedCustomRangeEndUtc = end.ToUniversalTime();
+        Preferences.SavedCustomRangeExclusiveEnd = exclusiveEnd;
+        Preferences.SelectedRangePreset = TimeRangePreset.Custom.ToString();
+        CustomStartDate = start;
+        CustomEndDate = end;
+        CustomRangeExclusiveEnd = exclusiveEnd;
+        SelectedRangePreset = TimeRangePreset.Custom;
+        SelectedBucketId = null;
+        Preferences.Save();
+        await ReloadReportsAsync().ConfigureAwait(false);
+    }
+
+    public async Task SelectSavedCustomIntervalAsync()
+    {
+        if (SavedCustomInterval is not { } saved) return;
+        CustomStartDate = saved.Start;
+        CustomEndDate = saved.End;
+        CustomRangeExclusiveEnd = saved.ExclusiveEnd;
+        SelectedRangePreset = TimeRangePreset.Custom;
+        Preferences.SelectedRangePreset = TimeRangePreset.Custom.ToString();
+        SelectedBucketId = null;
+        Preferences.Save();
+        await ReloadReportsAsync().ConfigureAwait(false);
+    }
+
+    public async Task ClearSavedCustomIntervalAsync()
+    {
+        SavedCustomInterval = null;
+        Preferences.SavedCustomRangeStartUtc = null;
+        Preferences.SavedCustomRangeEndUtc = null;
+        Preferences.SavedCustomRangeExclusiveEnd = false;
+        if (SelectedRangePreset == TimeRangePreset.Custom)
+        {
+            SelectedRangePreset = TimeRangePreset.Days30;
+            Preferences.SelectedRangePreset = TimeRangePreset.Days30.ToString();
+            SelectedBucketId = null;
+        }
+        Preferences.Save();
+        await ReloadReportsAsync().ConfigureAwait(false);
+    }
+
+    public async Task SelectTemporaryIntervalAsync(DateTimeOffset start, DateTimeOffset end, bool exclusiveEnd)
+    {
+        if (end < start) (start, end) = (end, start);
+        SelectedRangePreset = TimeRangePreset.Custom;
+        CustomStartDate = start;
+        CustomEndDate = end;
+        CustomRangeExclusiveEnd = exclusiveEnd;
+        SelectedBucketId = null;
+        await ReloadReportsAsync().ConfigureAwait(false);
+    }
+
     public async Task ClearAllFiltersAsync()
     {
         SelectedRangePreset = TimeRangePreset.Days30;
+        Preferences.SelectedRangePreset = TimeRangePreset.Days30.ToString();
         CustomRangeExclusiveEnd = false;
         SelectedProviderFilter = null;
         SelectedCompanyFilter = null;
@@ -406,6 +492,7 @@ public sealed class PulseAppState : IDisposable
         SelectedBucketId = null;
         SelectedProjectId = null;
         ProjectSearchQuery = "";
+        Preferences.Save();
         await ReloadReportsAsync().ConfigureAwait(false);
     }
 

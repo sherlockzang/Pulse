@@ -28,8 +28,19 @@ public sealed class MainWindow : Window
     private readonly ContentPresenter _pageHost = new();
     private readonly TextBlock _footerStatus = new() { FontSize = 11, Opacity = 0.72 };
     private readonly TextBlock _quotaCardText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
-    private readonly StackPanel _rangeBar = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+    private readonly StackPanel _rangeBar = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+    private readonly StackPanel _quotasModeBar = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly List<Button> _presetButtons = [];
+    private readonly Button _customRangeBtn = new();
+    private readonly Flyout _customRangeFlyout = new();
+    private readonly DatePicker _customStartPicker = new() { Header = "开始日期" };
+    private readonly DatePicker _customEndPicker = new() { Header = "结束日期" };
+    private readonly Button _clearCustomRangeBtn = new() { Content = "清除保留", FontSize = 12 };
+    private readonly MenuFlyoutItem _ctxClearCustomItem = new() { Text = "清除已保留时段" };
+    private readonly Button _quotaRemBtn = new();
+    private readonly Button _quotaUsedBtn = new();
+    private readonly Button _exportBtn = new();
+    private readonly Button _inspectorToggleBtn = new();
     private readonly Border _filterBanner = new();
     private readonly TextBlock _filterBannerText = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _currencyBtn = new();
@@ -47,7 +58,12 @@ public sealed class MainWindow : Window
 
         Title = "Pulse";
         SystemBackdrop = new MicaBackdrop();
-        AppWindow.Resize(new SizeInt32(1220, 780));
+        AppWindow.Resize(new SizeInt32(1240, 780));
+        if (AppWindow.Presenter is OverlappedPresenter opMin)
+        {
+            opMin.PreferredMinimumWidth = 1120;
+            opMin.PreferredMinimumHeight = 660;
+        }
 
         _nav = new NavigationView
         {
@@ -122,13 +138,27 @@ public sealed class MainWindow : Window
         rightRoot.Children.Add(_pageHost);
         _nav.Content = rightRoot;
 
-        // Keyboard shortcuts: Ctrl+R refresh, Ctrl+, settings, Ctrl+Shift+S sidebar, Ctrl+0 overview, Ctrl+1..6 pages
+        // Keyboard shortcuts: Ctrl+R refresh, Ctrl+, settings, Ctrl+Shift+S sidebar, Ctrl+Shift+C currency, Ctrl+Alt+I inspector, Ctrl+0 overview, Ctrl+1..6 pages
         _nav.KeyDown += (_, e) =>
         {
             var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
             var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+            var alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
             if (!ctrl) return;
-            if (e.Key == VirtualKey.R) { _ = _state.RefreshAllAsync(true); e.Handled = true; }
+            if (alt && e.Key == VirtualKey.I)
+            {
+                _state.Preferences.ShowInspector = !_state.Preferences.ShowInspector;
+                _state.SavePreferences();
+                e.Handled = true;
+            }
+            else if (shift && e.Key == VirtualKey.C)
+            {
+                _state.Preferences.Currency = _state.Preferences.Currency == "CNY" ? "USD" : "CNY";
+                _currencyBtn.Content = _state.Preferences.Currency == "CNY" ? "¥ CNY" : "$ USD";
+                _state.SavePreferences();
+                e.Handled = true;
+            }
+            else if (e.Key == VirtualKey.R) { _ = _state.RefreshAllAsync(true); e.Handled = true; }
             else if (e.Key == (VirtualKey)188 /* VK_OEM_COMMA */) { _openSettings(null); e.Handled = true; }
             else if (shift && e.Key == VirtualKey.S) { _nav.IsPaneOpen = !_nav.IsPaneOpen; e.Handled = true; }
             else if (e.Key == VirtualKey.Number0) { Navigate("overview", null); e.Handled = true; }
@@ -222,53 +252,174 @@ public sealed class MainWindow : Window
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        // Prev / Next period step buttons
-        var prevBtn = new Button { Content = "‹", FontSize = 13, Padding = new Thickness(8, 3, 8, 3) };
-        ToolTipService.SetToolTip(prevBtn, "上一时段");
-        prevBtn.Click += (_, _) => StepPeriod(-1);
-        _rangeBar.Children.Add(prevBtn);
-
+        // Compact 5-segment preset picker (今天 / 7天 / 30天 / 90天 / 全部)
+        var segGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var presets = new (string Label, TimeRangePreset Preset)[]
         {
             ("今天", TimeRangePreset.Today),
-            ("7 天", TimeRangePreset.Days7),
-            ("30 天", TimeRangePreset.Days30),
-            ("90 天", TimeRangePreset.Days90),
+            ("7天", TimeRangePreset.Days7),
+            ("30天", TimeRangePreset.Days30),
+            ("90天", TimeRangePreset.Days90),
             ("全部", TimeRangePreset.All)
         };
         foreach (var (lbl, preset) in presets)
         {
-            var b = new Button { Content = lbl, FontSize = 12, Padding = new Thickness(10, 4, 10, 4), Tag = preset };
-            b.Click += (_, _) => { _state.SelectedRangePreset = preset; _state.SelectedBucketId = null; _state.SelectedProjectId = null; _ = _state.ReloadReportsAsync(); };
+            var b = new Button
+            {
+                Content = lbl,
+                FontSize = 12,
+                Padding = new Thickness(9, 4, 9, 4),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(5),
+                Tag = preset
+            };
+            b.Click += (_, _) => _ = _state.SelectPresetAsync(preset);
             _presetButtons.Add(b);
-            _rangeBar.Children.Add(b);
+            segGroup.Children.Add(b);
         }
+        var segHost = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(2),
+            Background = ResolveThemeBrush("ControlFillColorDefaultBrush", global::Windows.UI.Color.FromArgb(26, 128, 128, 128)),
+            BorderBrush = ResolveThemeBrush("ControlStrokeColorDefaultBrush", global::Windows.UI.Color.FromArgb(32, 128, 128, 128)),
+            BorderThickness = new Thickness(1),
+            Child = segGroup
+        };
+        _rangeBar.Children.Add(segHost);
 
-        var nextBtn = new Button { Content = "›", FontSize = 13, Padding = new Thickness(8, 3, 8, 3) };
-        ToolTipService.SetToolTip(nextBtn, "下一时段");
-        nextBtn.Click += (_, _) => StepPeriod(1);
-        _rangeBar.Children.Add(nextBtn);
+        // Merged custom range button (calendar icon + compact date e.g. 12/11-12/20)
+        var flyoutBody = new StackPanel { Spacing = 10, Padding = new Thickness(4), MinWidth = 280 };
+        flyoutBody.Children.Add(_customStartPicker);
+        flyoutBody.Children.Add(_customEndPicker);
 
-        // Custom date range Flyout
-        var customBtn = new Button { Content = "自定义", FontSize = 12, Padding = new Thickness(10, 4, 10, 4) };
-        var startPick = new DatePicker { Header = "开始日期", Date = _state.CustomStartDate };
-        var endPick = new DatePicker { Header = "结束日期", Date = _state.CustomEndDate };
-        var applyBtn = new Button { Content = "应用", HorizontalAlignment = HorizontalAlignment.Right };
+        var applyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        _clearCustomRangeBtn.Click += (_, _) =>
+        {
+            _customRangeFlyout.Hide();
+            _ = _state.ClearSavedCustomIntervalAsync();
+        };
+        var applyBtn = new Button { Content = "应用", Style = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accStyle) ? accStyle as Style : null };
         applyBtn.Click += (_, _) =>
         {
-            _state.CustomStartDate = startPick.Date;
-            _state.CustomEndDate = endPick.Date;
-            _state.SelectedRangePreset = TimeRangePreset.Custom;
-            customBtn.Flyout?.Hide();
-            _ = _state.ReloadReportsAsync();
+            _customRangeFlyout.Hide();
+            _ = _state.SaveAndSelectCustomIntervalAsync(_customStartPicker.Date, _customEndPicker.Date, exclusiveEnd: false);
         };
-        customBtn.Flyout = new Flyout { Content = new StackPanel { Spacing = 10, Padding = new Thickness(8), Children = { startPick, endPick, applyBtn } } };
-        _rangeBar.Children.Add(customBtn);
+        applyRow.Children.Add(_clearCustomRangeBtn);
+        applyRow.Children.Add(applyBtn);
+        flyoutBody.Children.Add(applyRow);
 
-        bar.Children.Add(_rangeBar);
+        flyoutBody.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(40, 128, 128, 128)), Margin = new Thickness(0, 2, 0, 2) });
+        flyoutBody.Children.Add(new TextBlock { Text = "快捷区间", FontSize = 11, Opacity = 0.65 });
 
-        var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var chipsPanel = new StackPanel { Spacing = 6 };
+        var chipRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var chipRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+
+        Button MakeQuickChip(string title, Action onClick)
+        {
+            var cb = new Button { Content = title, FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            cb.Click += (_, _) => { _customRangeFlyout.Hide(); onClick(); };
+            return cb;
+        }
+
+        chipRow1.Children.Add(MakeQuickChip("24h", () => _ = _state.SelectPresetAsync(TimeRangePreset.Hours24)));
+        chipRow1.Children.Add(MakeQuickChip("本周", () =>
+        {
+            var today = DateTimeOffset.Now.Date;
+            var offset = ((int)today.DayOfWeek + 6) % 7;
+            _ = _state.SaveAndSelectCustomIntervalAsync(new DateTimeOffset(today.AddDays(-offset)), new DateTimeOffset(today), exclusiveEnd: false);
+        }));
+        chipRow1.Children.Add(MakeQuickChip("本月", () =>
+        {
+            var today = DateTimeOffset.Now.Date;
+            _ = _state.SaveAndSelectCustomIntervalAsync(new DateTimeOffset(new DateTime(today.Year, today.Month, 1)), new DateTimeOffset(today), exclusiveEnd: false);
+        }));
+        chipRow1.Children.Add(MakeQuickChip("上月", () =>
+        {
+            var today = DateTimeOffset.Now.Date;
+            var thisStart = new DateTime(today.Year, today.Month, 1);
+            var prevStart = thisStart.AddMonths(-1);
+            var prevEnd = thisStart.AddDays(-1);
+            _ = _state.SaveAndSelectCustomIntervalAsync(new DateTimeOffset(prevStart), new DateTimeOffset(prevEnd), exclusiveEnd: false);
+        }));
+        chipRow2.Children.Add(MakeQuickChip("近 14 天", () =>
+        {
+            var today = DateTimeOffset.Now.Date;
+            _ = _state.SaveAndSelectCustomIntervalAsync(new DateTimeOffset(today.AddDays(-13)), new DateTimeOffset(today), exclusiveEnd: false);
+        }));
+        chipRow2.Children.Add(MakeQuickChip("近 90 天", () => _ = _state.SelectPresetAsync(TimeRangePreset.Days90)));
+        chipRow2.Children.Add(MakeQuickChip("今年", () =>
+        {
+            var today = DateTimeOffset.Now.Date;
+            _ = _state.SaveAndSelectCustomIntervalAsync(new DateTimeOffset(new DateTime(today.Year, 1, 1)), new DateTimeOffset(today), exclusiveEnd: false);
+        }));
+        chipsPanel.Children.Add(chipRow1);
+        chipsPanel.Children.Add(chipRow2);
+        flyoutBody.Children.Add(chipsPanel);
+
+        _customRangeFlyout.Content = flyoutBody;
+
+        _customRangeBtn.Padding = new Thickness(9, 5, 9, 5);
+        _customRangeBtn.CornerRadius = new CornerRadius(7);
+        _customRangeBtn.Click += (_, _) =>
+        {
+            if (_state.SelectedRangePreset != TimeRangePreset.Custom && _state.SavedCustomInterval.HasValue)
+            {
+                _ = _state.SelectSavedCustomIntervalAsync();
+            }
+            else
+            {
+                PrepareCustomRangePickers();
+                _customRangeFlyout.ShowAt(_customRangeBtn);
+            }
+        };
+
+        var customCtx = new MenuFlyout();
+        var editCtx = new MenuFlyoutItem { Text = "编辑自定义时段…" };
+        editCtx.Click += (_, _) =>
+        {
+            PrepareCustomRangePickers();
+            _customRangeFlyout.ShowAt(_customRangeBtn);
+        };
+        _ctxClearCustomItem.Click += (_, _) => _ = _state.ClearSavedCustomIntervalAsync();
+        customCtx.Items.Add(editCtx);
+        customCtx.Items.Add(_ctxClearCustomItem);
+        _customRangeBtn.ContextFlyout = customCtx;
+        _rangeBar.Children.Add(_customRangeBtn);
+
+        // Quotas page mode toggle (剩余 / 已用)
+        _quotaRemBtn.Content = "剩余";
+        _quotaRemBtn.FontSize = 12;
+        _quotaRemBtn.Padding = new Thickness(10, 4, 10, 4);
+        _quotaRemBtn.BorderThickness = new Thickness(0);
+        _quotaRemBtn.CornerRadius = new CornerRadius(5);
+        _quotaRemBtn.Click += (_, _) => { _state.Preferences.ShowRemainingMode = true; _state.SavePreferences(); };
+
+        _quotaUsedBtn.Content = "已用";
+        _quotaUsedBtn.FontSize = 12;
+        _quotaUsedBtn.Padding = new Thickness(10, 4, 10, 4);
+        _quotaUsedBtn.BorderThickness = new Thickness(0);
+        _quotaUsedBtn.CornerRadius = new CornerRadius(5);
+        _quotaUsedBtn.Click += (_, _) => { _state.Preferences.ShowRemainingMode = false; _state.SavePreferences(); };
+
+        var qSegHost = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(2),
+            Background = ResolveThemeBrush("ControlFillColorDefaultBrush", global::Windows.UI.Color.FromArgb(26, 128, 128, 128)),
+            BorderBrush = ResolveThemeBrush("ControlStrokeColorDefaultBrush", global::Windows.UI.Color.FromArgb(32, 128, 128, 128)),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _quotaRemBtn, _quotaUsedBtn } }
+        };
+        _quotasModeBar.Children.Add(qSegHost);
+
+        var leftHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _rangeBar, _quotasModeBar } };
+        bar.Children.Add(leftHost);
+
+        var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         _currencyBtn.Content = _state.Preferences.Currency == "CNY" ? "¥ CNY" : "$ USD";
+        ToolTipService.SetToolTip(_currencyBtn, "切换币种 (Ctrl+Shift+C)");
         _currencyBtn.Click += (_, _) =>
         {
             _state.Preferences.Currency = _state.Preferences.Currency == "CNY" ? "USD" : "CNY";
@@ -280,46 +431,52 @@ public sealed class MainWindow : Window
         ToolTipService.SetToolTip(_refreshBtn, "刷新数据 (Ctrl+R)");
         _refreshBtn.Click += (_, _) => _ = _state.RefreshAllAsync(true);
 
-        var exportBtn = new Button { Content = new FontIcon { Glyph = "\uEDE1", FontSize = 14 } };
+        _exportBtn.Content = new FontIcon { Glyph = "\uEDE1", FontSize = 14 };
         var expMenu = new MenuFlyout();
         var ej = new MenuFlyoutItem { Text = "导出 JSON…" };
         ej.Click += async (_, _) => await SafeExportAsync("json");
         var ec = new MenuFlyoutItem { Text = "导出 CSV…" };
         ec.Click += async (_, _) => await SafeExportAsync("csv");
         expMenu.Items.Add(ej); expMenu.Items.Add(ec);
-        exportBtn.Flyout = expMenu;
-        ToolTipService.SetToolTip(exportBtn, "导出当前筛选数据");
+        _exportBtn.Flyout = expMenu;
+        ToolTipService.SetToolTip(_exportBtn, "导出当前筛选数据");
 
         var setBtn = new Button { Content = new FontIcon { Glyph = "\uE713", FontSize = 14 } };
         ToolTipService.SetToolTip(setBtn, "设置 (Ctrl+,)");
         setBtn.Click += (_, _) => _openSettings(null);
 
+        _inspectorToggleBtn.Content = new FontIcon { Glyph = "\uE8A0", FontSize = 14 };
+        ToolTipService.SetToolTip(_inspectorToggleBtn, "显示或隐藏会话检查器 (Ctrl+Alt+I)");
+        _inspectorToggleBtn.Click += (_, _) =>
+        {
+            _state.Preferences.ShowInspector = !_state.Preferences.ShowInspector;
+            _state.SavePreferences();
+        };
+
         right.Children.Add(_currencyBtn);
         right.Children.Add(_refreshBtn);
-        right.Children.Add(exportBtn);
+        right.Children.Add(_exportBtn);
         right.Children.Add(setBtn);
+        right.Children.Add(_inspectorToggleBtn);
         Grid.SetColumn(right, 1);
         bar.Children.Add(right);
         return bar;
     }
 
-    private void StepPeriod(int direction)
+    private void PrepareCustomRangePickers()
     {
-        var cur = PulseDateHelpers.DateRange(_state.SelectedRangePreset, customStart: _state.CustomStartDate, customEnd: _state.CustomEndDate);
-        var spanDays = Math.Max(1, (int)Math.Round((cur.End - cur.Start).TotalDays));
-        var newStart = cur.Start.AddDays(direction * spanDays);
-        var newEnd = cur.End.AddDays(direction * spanDays - 1);
-        if (newEnd > DateTimeOffset.Now)
-        {
-            newEnd = DateTimeOffset.Now;
-            newStart = newEnd.AddDays(-(spanDays - 1));
-        }
-        _state.CustomStartDate = newStart;
-        _state.CustomEndDate = newEnd;
-        _state.SelectedRangePreset = TimeRangePreset.Custom;
-        _state.SelectedBucketId = null;
-        _ = _state.ReloadReportsAsync();
+        var src = _state.SelectedRangePreset == TimeRangePreset.Custom && _state.CustomStartDate <= _state.CustomEndDate
+            ? (_state.CustomStartDate, _state.CustomEndDate, _state.CustomRangeExclusiveEnd)
+            : (_state.SavedCustomInterval ?? (DateTimeOffset.Now.AddDays(-29), DateTimeOffset.Now, false));
+        _customStartPicker.Date = src.Item1;
+        _customEndPicker.Date = src.Item3 ? src.Item2.AddSeconds(-1) : src.Item2;
+        _clearCustomRangeBtn.Visibility = _state.SavedCustomInterval.HasValue ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private static Brush ResolveThemeBrush(string key, global::Windows.UI.Color fallback) =>
+        Application.Current.Resources.TryGetValue(key, out var obj) && obj is Brush b
+            ? b
+            : new SolidColorBrush(fallback);
 
     private async Task SafeExportAsync(string fmt)
     {
@@ -340,7 +497,7 @@ public sealed class MainWindow : Window
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var file = await picker.PickSaveFileAsync();
         if (file is null) return;
-        var range = PulseDateHelpers.DateRange(_state.SelectedRangePreset, customStart: _state.CustomStartDate, customEnd: _state.CustomEndDate);
+        var range = PulseDateHelpers.DateRange(_state.SelectedRangePreset, customStart: _state.CustomStartDate, customEnd: _state.CustomEndDate, exclusiveEnd: _state.CustomRangeExclusiveEnd);
         var sel = new UsageSelection(_state.SelectedProviderFilter, _state.SelectedBucketId, _state.SelectedProjectId, _state.ProjectSearchQuery);
         var data = fmt == "json"
             ? await _state.Store.ExportJsonAsync(range.Start, range.End, sel, _state.ProjectGroups)
@@ -376,12 +533,65 @@ public sealed class MainWindow : Window
         _quotaCardText.Text = lines.Count > 0 ? string.Join("\n", lines) : "点击查看实时配额";
         _footerStatus.Text = $"{(_state.IsRefreshing ? "正在同步…" : $"更新于 {(_state.LastUpdatedAt?.ToLocalTime().ToString("HH:mm") ?? "—")}")} · v{_state.Updater.CurrentVersion}";
 
-        // Highlight active date preset
+        // Highlight active date preset (5 compact segments)
         foreach (var b in _presetButtons)
         {
             var isActive = b.Tag is TimeRangePreset tp && tp == _state.SelectedRangePreset;
-            b.Background = isActive ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(64, 76, 141, 246)) : null;
+            b.Background = isActive ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(64, 76, 141, 246)) : new SolidColorBrush(Colors.Transparent);
+            b.FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal;
         }
+
+        // Merged custom range button (calendar icon + compact date e.g. 12/11-12/20)
+        (DateTimeOffset Start, DateTimeOffset End, bool ExclusiveEnd)? customInterval =
+            _state.SelectedRangePreset == TimeRangePreset.Custom && _state.CustomStartDate <= _state.CustomEndDate
+                ? (_state.CustomStartDate, _state.CustomEndDate, _state.CustomRangeExclusiveEnd)
+                : _state.SavedCustomInterval;
+        var isCustomActive = _state.SelectedRangePreset == TimeRangePreset.Custom;
+        if (customInterval is { } ci)
+        {
+            var labelText = CustomRangeFormatter.FormatCompact(ci.Start, ci.End, ci.ExclusiveEnd);
+            var fullText = CustomRangeFormatter.FormatFullInterval(ci.Start, ci.End, ci.ExclusiveEnd);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            row.Children.Add(new FontIcon { Glyph = "\uE787", FontSize = 12, Foreground = isCustomActive ? PulseColors.Brush(PulseColors.Sapphire) : null });
+            row.Children.Add(new TextBlock
+            {
+                Text = labelText,
+                FontSize = 12,
+                FontWeight = isCustomActive ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = isCustomActive ? PulseColors.Brush(PulseColors.Sapphire) : null
+            });
+            _customRangeBtn.Content = row;
+            _customRangeBtn.Background = isCustomActive ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(52, 76, 141, 246)) : null;
+            ToolTipService.SetToolTip(_customRangeBtn, isCustomActive
+                ? $"当前自定义时段：{fullText} · 点击编辑（右键可清除）"
+                : $"已保留自定义时段：{fullText} · 点击切回（右键编辑或清除）");
+        }
+        else
+        {
+            _customRangeBtn.Content = new FontIcon { Glyph = "\uE787", FontSize = 13 };
+            _customRangeBtn.Background = null;
+            ToolTipService.SetToolTip(_customRangeBtn, "选择自定义日期与快捷区间");
+        }
+        _ctxClearCustomItem.Visibility = _state.SavedCustomInterval.HasValue ? Visibility.Visible : Visibility.Collapsed;
+
+        // Quotas mode segmented toggle
+        var showRem = _state.Preferences.ShowRemainingMode;
+        _quotaRemBtn.Background = showRem ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(64, 76, 141, 246)) : new SolidColorBrush(Colors.Transparent);
+        _quotaRemBtn.FontWeight = showRem ? FontWeights.SemiBold : FontWeights.Normal;
+        _quotaUsedBtn.Background = !showRem ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(64, 76, 141, 246)) : new SolidColorBrush(Colors.Transparent);
+        _quotaUsedBtn.FontWeight = !showRem ? FontWeights.SemiBold : FontWeights.Normal;
+
+        // Toolbar visibility per page
+        var onQuotas = _activePage == "quotas";
+        var onSessions = _activePage == "sessions";
+        _rangeBar.Visibility = onQuotas ? Visibility.Collapsed : Visibility.Visible;
+        _quotasModeBar.Visibility = onQuotas ? Visibility.Visible : Visibility.Collapsed;
+        _exportBtn.Visibility = onQuotas ? Visibility.Collapsed : Visibility.Visible;
+        _inspectorToggleBtn.Visibility = onSessions ? Visibility.Visible : Visibility.Collapsed;
+        _inspectorToggleBtn.Background = onSessions && _state.Preferences.ShowInspector
+            ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(52, 76, 141, 246))
+            : null;
+        _currencyBtn.Content = _state.Preferences.Currency == "CNY" ? "¥ CNY" : "$ USD";
 
         // Active filter / drilldown clear banner
         var filters = new List<string>();
@@ -390,7 +600,7 @@ public sealed class MainWindow : Window
         if (!string.IsNullOrEmpty(_state.SelectedModelFilter)) filters.Add($"模型：{_state.SelectedModelFilter}");
         if (!string.IsNullOrEmpty(_state.SelectedBucketId)) filters.Add($"时段：{_state.SelectedBucketId}");
         if (!string.IsNullOrEmpty(_state.SelectedProjectId)) filters.Add($"项目：{_state.SelectedProjectId}");
-        if (filters.Count > 0 && _activePage != "quotas")
+        if (filters.Count > 0 && !onQuotas)
         {
             _filterBannerText.Text = "当前筛选 · " + string.Join(" · ", filters);
             _filterBanner.Visibility = Visibility.Visible;
@@ -400,7 +610,6 @@ public sealed class MainWindow : Window
             _filterBanner.Visibility = Visibility.Collapsed;
         }
 
-        _rangeBar.Visibility = _activePage == "quotas" ? Visibility.Collapsed : Visibility.Visible;
         _pageHost.Content = DashboardPageBuilder.BuildPage(
             _activePage, _state, Navigate,
             () => _openSettings(null),

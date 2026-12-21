@@ -43,7 +43,7 @@ public partial class App : Application
             onLeftClick: () => dispatcher.TryEnqueue(ToggleQuickPanel),
             onAltLeftClick: () => dispatcher.TryEnqueue(() => _ = _state.RefreshAllAsync(true)),
             onMenuAction: action => dispatcher.TryEnqueue(() => HandleTrayAction(action)),
-            menuState: () => (_state.Preferences.ShowRemainingMode, _state.Preferences.FloatingWidgetsEnabled, _state.Updater.Status.AvailableVersion));
+            menuState: BuildTrayMenuState);
 
         _state.StateChanged += () => dispatcher.TryEnqueue(UpdateTrayTooltipAndTheme);
         _state.AlertsTriggered += alerts =>
@@ -80,19 +80,68 @@ public partial class App : Application
             ShowDashboard("overview", null);
     }
 
+    private NativeTrayIcon.TrayMenuState BuildTrayMenuState()
+    {
+        if (_state is null)
+            return new NativeTrayIcon.TrayMenuState(true, false, null, [], true);
+        List<(string Id, string Label, bool IsPinned)> accounts = _state.Preferences.TrackedProviders.Contains("codex")
+            ? _state.CodexAccounts.Accounts.Select(a =>
+            {
+                var isPinned = string.Equals(_state.Preferences.CodexPinnedAccountId, a.Id, StringComparison.OrdinalIgnoreCase);
+                var label = a.DisplayName(_state.Preferences.CodexAccountNotes);
+                if (string.Equals(a.Id, _state.SelectedCodexAccountId, StringComparison.OrdinalIgnoreCase))
+                    label += " · 当前";
+                return (a.Id, label, isPinned);
+            }).ToList()
+            : [];
+        return new NativeTrayIcon.TrayMenuState(
+            _state.Preferences.ShowRemainingMode,
+            _state.Preferences.FloatingWidgetsEnabled,
+            _state.Updater.Status.AvailableVersion,
+            accounts,
+            string.IsNullOrEmpty(_state.Preferences.CodexPinnedAccountId));
+    }
+
     private void UpdateTrayTooltipAndTheme()
     {
         if (_state is null || _tray is null) return;
+        var now = DateTimeOffset.Now;
         var todayTok = PulseDateHelpers.FormatCompactTokens(_state.TodaySummary.TotalTokens, _state.Preferences.TokenUnitEnum);
-        var parts = new List<string> { $"Pulse · 今日 {todayTok}" };
-        foreach (var pid in new[] { ProviderId.Codex, ProviderId.Antigravity })
+        var entries = new List<TrayTooltipEntry>();
+        foreach (var raw in _state.Preferences.ProviderOrder)
         {
-            if (!_state.QuotaStates.TryGetValue(pid, out var st)) continue;
-            var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session");
-            if (w5?.EffectiveRemainingPercent is double rem)
-                parts.Add($"{pid.Abbreviation()} {(_state.Preferences.ShowRemainingMode ? $"余{rem:F0}%" : $"用{100 - rem:F0}%")}");
+            if (!_state.Preferences.TrayVisibleProviders.Contains(raw)) continue;
+            var pid = ProviderIdExtensions.Parse(raw);
+            if (!pid.HasValue || !_state.QuotaStates.TryGetValue(pid.Value, out var st)) continue;
+            var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session") ?? st.DisplayWindows.FirstOrDefault();
+            if (w5 is null) continue;
+            string? acctLabel = null;
+            if (pid.Value == ProviderId.Codex && _state.SelectedCodexAccountId is { } selId)
+            {
+                var acct = _state.CodexAccounts.Accounts.FirstOrDefault(a => string.Equals(a.Id, selId, StringComparison.OrdinalIgnoreCase));
+                acctLabel = acct?.DisplayName(_state.Preferences.CodexAccountNotes);
+            }
+            var isStale = st.Health.Status == ProviderHealthStatus.Stale;
+            DateTimeOffset? exAt = !isStale && _state.QuotaPaces.TryGetValue(w5.Id, out var pace) && pace.IsFresh(now)
+                ? pace.Exhaustion(now)
+                : (!isStale ? w5.ProjectedExhaustion() : null);
+            entries.Add(new TrayTooltipEntry(
+                pid.Value.Abbreviation(),
+                acctLabel,
+                w5.EffectiveRemainingPercent,
+                w5.ResetsAt,
+                exAt,
+                !isStale && w5.IsAtRisk(now),
+                isStale));
         }
-        _tray.UpdateTooltip(string.Join(" | ", parts));
+        var tip = TrayTooltipFormatter.FormatMultiline(
+            todayTok,
+            entries,
+            _state.Preferences.TrayDensityEnum,
+            _state.Preferences.ShowRemainingMode,
+            _state.Preferences.ShowCodexAccountLabel(),
+            now);
+        _tray.UpdateTooltip(tip);
     }
 
     public void ApplyThemeAllWindows()
@@ -155,6 +204,10 @@ public partial class App : Application
             case "updates": ShowSettings("updates"); break;
             case "settings": ShowSettings(null); break;
             case "quit": Shutdown(); break;
+            default:
+                if (action.StartsWith("codex_pin:", StringComparison.Ordinal))
+                    _state.SelectCodexAccountPin(action["codex_pin:".Length..]);
+                break;
         }
     }
 

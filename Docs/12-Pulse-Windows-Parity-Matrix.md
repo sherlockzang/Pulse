@@ -1,7 +1,7 @@
-# Pulse for Windows — macOS v3.0.0 (Build 20) 功能对照清单
+# Pulse for Windows — macOS v3.1.4 (Build 27) 功能对照清单
 
-> 基准版本：**Pulse macOS v3.0.0（Build 20，含 v2.7.0）**  
-> 目标产品：**Pulse for Windows v3.0.0-beta.1（Build 20）**  
+> 基准版本：**Pulse macOS v3.1.4（Build 27，含 v3.0.1–v3.1.4）**  
+> 目标产品：**Pulse for Windows v3.1.4-beta.1（Build 27）**  
 > 技术栈：**C# 12 + .NET 8 + WinUI 3（Windows App SDK 1.6）+ Fluent Design（Mica / Acrylic）+ SQLite + Velopack 1.2 + 原生 Win11 Widgets Board + 可选轻量原生悬浮小组件**  
 > 红线约束：零 Electron、零 Chromium、零 WebView2 主界面、零 Node.js 常驻服务、不修改现有 macOS 代码及 `appcast.xml` 更新通道。
 
@@ -81,7 +81,17 @@
 | 全局范围与会话/项目筛选升级 | `company` 全局作用域、`ProjectChoice`、`unpricedEvents`、`SessionSummary.matches` | `AnalyticsEngine.cs` + `MainWindow.cs` / `DashboardPages.cs`（可点击公司/项目/模型全局筛选条 + 「清除全部筛选」；项目页多维度排序 / Top-N / 未计价标识 / 会话跳转；会话页统一 `SessionSummary.Matches`） | xUnit + CI 构建 |
 | 热力图检视与半开区间日期修正 | 15w/53w 检视器、完整周历开关、`exclusiveEnd`、`provider:sessionId` | `PulseDateHelpers.DateRange(..., exclusiveEnd)` + 动态 `TimeZoneInfo` 活跃天数 + `COUNT(DISTINCT provider_id \|\| ':' \|\| session_id)` | xUnit (`PulseDateHelpers_ExclusiveEnd_UsesHalfOpenInterval`) |
 
-## 六、验证状态边界
+## 六、macOS v3.0.1 – v3.1.4 新增对齐项（`win-v3.1.4-beta.1`）
+
+| 模块 / 功能 | macOS v3.0.1–v3.1.4 基准 | Pulse for Windows v3.1.4-beta.1 实现 | 验证方式 |
+| --- | --- | --- | --- |
+| 快速面板稳定切换与默认获焦 | v3.0.1 切换归零、v3.1.4 弹窗即刻获焦 | `QuickPanelWindow.SwitchTab`（收起详情并复位滚动条）+ `SetForegroundWindow` + `Activate()` | Windows CI |
+| 托盘显示密度与多行悬停预览 | v3.0.2 三档密度、按密度记忆 Codex 账号名、多行 tooltip | `TrayDisplayDensity` + `TrayTooltipFormatter`（127 字符安全截断、极简省略 `%`、重置与预计用尽）+ 设置页实时预览 + 托盘右键 Codex 账号子菜单 | xUnit + Windows CI |
+| 持久自定义时段与快捷区间 | v3.1.1 跨预设/页面/重启保留、临时下钻不覆盖 | `PulsePreferences.SavedCustomRange*` + `SelectPresetAsync` / `SaveAndSelectCustomIntervalAsync` / `SelectSavedCustomIntervalAsync` / `ClearSavedCustomIntervalAsync` / `SelectTemporaryIntervalAsync` + 7 快捷区间标签 | xUnit + Windows CI |
+| 紧凑原生工具栏与合并日期按钮 | v3.1.2–v3.1.3 移除 `<`/`>`、5 项紧凑分段、合并日历按钮、检查器开关 | `MainWindow` 移除翻页箭头，收紧为 `今天/7天/30天/90天/全部`，合并 `📅 12/11-12/20`（单击切回、激活再点编辑、右键编辑/清除），新增 `剩余/已用` 切换、`Ctrl+Shift+C`、`Ctrl+Alt+I`、会话列表右键菜单 | Windows CI |
+| 语义化 Fluent 卡片材质 | v3.1.0 原生语义色与容器 | `Card()` 优先解析 `CardBackgroundFillColorDefaultBrush` / `CardStrokeColorDefaultBrush`，默认窗口 `1240×780`、最小 `1120×660` | Windows CI |
+
+## 七、验证状态边界
 
 - **Mac 开发机限制**：本机为 `macOS arm64` 且仅安装 `.NET 8 Runtime`（无 .NET SDK / Windows 桌面）。
 - **真实 Windows x64 验证（v3.0.0-beta.1 已通过）**：GitHub Actions `windows-latest` CI Run `50582900280`（`19/19` xUnit 测试通过）及 Release Run `50583208893` 已产出并发布已签名的 `win-v3.0.0-beta.1` Pre-release（含 `2.6.2-beta.1 → 3.0.0-beta.1` **0.69 MB** 增量包，沿用 ECDSA 公钥指纹 `55E7AD4C7A98526A`，未影响 macOS `v3.0.0` Latest）。

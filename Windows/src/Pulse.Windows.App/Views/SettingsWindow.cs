@@ -195,8 +195,88 @@ public sealed class SettingsWindow : Window
         var p = new StackPanel { Spacing = 14 };
         p.Children.Add(TitleBlock("托盘与快速面板"));
         var modeBox = new ComboBox { Header = "百分比口径", ItemsSource = new[] { "剩余比例", "已用比例" }, SelectedIndex = _state.Preferences.ShowRemainingMode ? 0 : 1 };
-        modeBox.SelectionChanged += (_, _) => { _state.Preferences.ShowRemainingMode = modeBox.SelectedIndex == 0; _state.SavePreferences(); };
+        modeBox.SelectionChanged += (_, _) => { _state.Preferences.ShowRemainingMode = modeBox.SelectedIndex == 0; _state.SavePreferences(); Render(); };
         p.Children.Add(modeBox);
+
+        var density = _state.Preferences.TrayDensityEnum;
+        var densityBox = new ComboBox
+        {
+            Header = "显示密度",
+            ItemsSource = new[] { "标准", "精简", "极简（省略百分号与沙漏）" },
+            SelectedIndex = density switch { TrayDisplayDensity.Compact => 1, TrayDisplayDensity.Minimal => 2, _ => 0 }
+        };
+        densityBox.SelectionChanged += (_, _) =>
+        {
+            var next = densityBox.SelectedIndex switch { 1 => TrayDisplayDensity.Compact, 2 => TrayDisplayDensity.Minimal, _ => TrayDisplayDensity.Standard };
+            _state.Preferences.TrayDensity = next.ToIdString();
+            _state.Preferences.CompactTray = next != TrayDisplayDensity.Standard;
+            _state.SavePreferences();
+            Render();
+        };
+        p.Children.Add(densityBox);
+
+        var acctToggle = new ToggleSwitch
+        {
+            Header = $"显示 Codex 账号名称（当前「{density.Label()}」档位独立记忆）",
+            IsOn = _state.Preferences.ShowCodexAccountLabel(density)
+        };
+        acctToggle.Toggled += (_, _) =>
+        {
+            _state.Preferences.SetShowCodexAccountLabel(density, acctToggle.IsOn);
+            _state.SavePreferences();
+            Render();
+        };
+        p.Children.Add(acctToggle);
+
+        // Live tray tooltip preview card
+        var now = DateTimeOffset.Now;
+        var previewEntries = new List<TrayTooltipEntry>();
+        foreach (var raw in _state.Preferences.ProviderOrder)
+        {
+            if (!_state.Preferences.TrayVisibleProviders.Contains(raw)) continue;
+            var pid = ProviderIdExtensions.Parse(raw);
+            if (!pid.HasValue || !_state.QuotaStates.TryGetValue(pid.Value, out var st)) continue;
+            var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session") ?? st.DisplayWindows.FirstOrDefault();
+            if (w5 is null) continue;
+            string? acctLabel = null;
+            if (pid.Value == ProviderId.Codex && _state.SelectedCodexAccountId is { } selId)
+            {
+                var acct = _state.CodexAccounts.Accounts.FirstOrDefault(a => string.Equals(a.Id, selId, StringComparison.OrdinalIgnoreCase));
+                acctLabel = acct?.DisplayName(_state.Preferences.CodexAccountNotes);
+            }
+            var isStale = st.Health.Status == ProviderHealthStatus.Stale;
+            previewEntries.Add(new TrayTooltipEntry(pid.Value.Abbreviation(), acctLabel, w5.EffectiveRemainingPercent, w5.ResetsAt, !isStale ? w5.ProjectedExhaustion() : null, !isStale && w5.IsAtRisk(now), isStale));
+        }
+        if (previewEntries.Count == 0)
+        {
+            previewEntries.Add(new TrayTooltipEntry("Codex", "个人", 74, now.AddHours(4).AddMinutes(12), now.AddHours(2), true, false));
+            previewEntries.Add(new TrayTooltipEntry("AG", null, 85, now.AddHours(3), null, false, false));
+        }
+        var previewText = TrayTooltipFormatter.FormatMultiline(
+            PulseDateHelpers.FormatCompactTokens(_state.TodaySummary.TotalTokens > 0 ? _state.TodaySummary.TotalTokens : 561_900_000, _state.Preferences.TokenUnitEnum),
+            previewEntries,
+            density,
+            _state.Preferences.ShowRemainingMode,
+            _state.Preferences.ShowCodexAccountLabel(density),
+            now);
+        var previewCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12),
+            Background = Application.Current.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var cb) && cb is Brush b ? b : new SolidColorBrush(global::Windows.UI.Color.FromArgb(22, 128, 128, 128)),
+            BorderBrush = Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var sb) && sb is Brush br ? br : new SolidColorBrush(global::Windows.UI.Color.FromArgb(40, 128, 128, 128)),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 4,
+                Children =
+                {
+                    new TextBlock { Text = "实时托盘悬停预览（多行 · 含重置与预计用尽）", FontSize = 11, Opacity = 0.68 },
+                    new TextBlock { Text = previewText, FontSize = 12, FontFamily = new FontFamily("Consolas"), TextWrapping = TextWrapping.Wrap }
+                }
+            }
+        };
+        p.Children.Add(previewCard);
 
         p.Children.Add(new TextBlock { Text = "追踪与常显平台", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
         foreach (var pid in ProviderIdExtensions.All.Where(x => x != ProviderId.Doubao))
@@ -209,6 +289,7 @@ public sealed class SettingsWindow : Window
                 if (tr.IsChecked == true && !_state.Preferences.TrackedProviders.Contains(idStr)) _state.Preferences.TrackedProviders.Add(idStr);
                 else if (tr.IsChecked == false) _state.Preferences.TrackedProviders.Remove(idStr);
                 _state.SavePreferences();
+                Render();
             };
             var pin = new CheckBox { Content = "快速面板常显", IsChecked = _state.Preferences.TrayVisibleProviders.Contains(idStr) };
             pin.Click += (_, _) =>
@@ -216,6 +297,7 @@ public sealed class SettingsWindow : Window
                 if (pin.IsChecked == true && !_state.Preferences.TrayVisibleProviders.Contains(idStr)) _state.Preferences.TrayVisibleProviders.Add(idStr);
                 else if (pin.IsChecked == false) _state.Preferences.TrayVisibleProviders.Remove(idStr);
                 _state.SavePreferences();
+                Render();
             };
             row.Children.Add(tr); row.Children.Add(pin);
             p.Children.Add(row);

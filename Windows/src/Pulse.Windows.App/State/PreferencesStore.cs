@@ -31,9 +31,16 @@ public sealed class PulsePreferences
     public bool WakeRefreshEnabled { get; set; } = true;
     public string Currency { get; set; } = "USD";
     public bool CompactTray { get; set; }
+    public string TrayDensity { get; set; } = "standard"; // standard | compact | minimal
+    public Dictionary<string, bool> TrayAccountLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SidebarHidden { get; set; }
+    public bool ShowInspector { get; set; } = true;
     public bool QuickPanelTodayMode { get; set; }
     public bool QuickPanelPinnedOnly { get; set; }
+    public string SelectedRangePreset { get; set; } = "days30";
+    public DateTimeOffset? SavedCustomRangeStartUtc { get; set; }
+    public DateTimeOffset? SavedCustomRangeEndUtc { get; set; }
+    public bool SavedCustomRangeExclusiveEnd { get; set; }
 
     public List<string> TrackedProviders { get; set; } = ["codex", "antigravity", "deepseek", "claude", "gemini", "opencode"];
     public List<string> TrayVisibleProviders { get; set; } = ["codex", "antigravity"];
@@ -121,6 +128,9 @@ public sealed class PulsePreferences
             ds.RemoveAll(m => m == "balance");
             if (ds.Count == 0) ds.Add("todayTokens");
         }
+        TrayAccountLabels ??= new(StringComparer.OrdinalIgnoreCase);
+        if (CompactTray && string.Equals(TrayDensity, "standard", StringComparison.OrdinalIgnoreCase))
+            TrayDensity = "compact";
         foreach (var id in ProviderIdExtensions.All.Select(p => p.ToIdString()))
         {
             if (!ProviderOrder.Contains(id)) ProviderOrder.Add(id);
@@ -129,6 +139,17 @@ public sealed class PulsePreferences
 
     public CurrencyCode CurrencyEnum => CurrencyCodeExtensions.Parse(Currency);
     public TokenUnitStyle TokenUnitEnum => TokenUnitStyleExtensions.Parse(TokenUnitStyle);
+    public TrayDisplayDensity TrayDensityEnum => TrayDisplayDensityExtensions.Parse(TrayDensity);
+    public bool ShowCodexAccountLabel(TrayDisplayDensity? density = null)
+    {
+        var d = density ?? TrayDensityEnum;
+        return TrayAccountLabels.TryGetValue(d.ToIdString(), out var show) ? show : d.DefaultShowCodexAccountLabel();
+    }
+    public void SetShowCodexAccountLabel(TrayDisplayDensity density, bool show)
+    {
+        TrayAccountLabels ??= new(StringComparer.OrdinalIgnoreCase);
+        TrayAccountLabels[density.ToIdString()] = show;
+    }
     public UpdateChannel UpdateChannelEnum => string.Equals(UpdateChannel, "beta", StringComparison.OrdinalIgnoreCase) ? Services.Updates.UpdateChannel.Beta : Services.Updates.UpdateChannel.Stable;
     public AppAppearanceMode AppearanceEnum => AppearanceMode switch
     {

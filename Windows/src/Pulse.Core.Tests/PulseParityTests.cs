@@ -645,4 +645,76 @@ public sealed class PulseParityTests(ITestOutputHelper output)
         Assert.Equal(end, e);
         Assert.True(isHourly);
     }
+
+    [Fact]
+    public void CustomRangeFormatter_FormatsSameDayCrossDayCrossYearAndSubDay()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeZoneInfo.Local.BaseUtcOffset);
+        var d11 = new DateTimeOffset(2026, 12, 11, 0, 0, 0, TimeZoneInfo.Local.BaseUtcOffset);
+        var d20 = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeZoneInfo.Local.BaseUtcOffset);
+        var d21 = new DateTimeOffset(2026, 12, 21, 0, 0, 0, TimeZoneInfo.Local.BaseUtcOffset);
+        var d2025 = new DateTimeOffset(2025, 12, 28, 0, 0, 0, TimeZoneInfo.Local.BaseUtcOffset);
+        var sSub = new DateTimeOffset(2026, 12, 20, 9, 0, 0, TimeZoneInfo.Local.BaseUtcOffset);
+        var eSub = new DateTimeOffset(2026, 12, 20, 18, 30, 0, TimeZoneInfo.Local.BaseUtcOffset);
+
+        Assert.Equal("12/11-12/20", CustomRangeFormatter.FormatCompact(d11, d21, exclusiveEnd: true, now));
+        Assert.Equal("12/11-12/20", CustomRangeFormatter.FormatCompact(d11, d20, exclusiveEnd: false, now));
+        Assert.Equal("12/20", CustomRangeFormatter.FormatCompact(d20, d21, exclusiveEnd: true, now));
+        Assert.Equal("25/12/28-26/12/20", CustomRangeFormatter.FormatCompact(d2025, d21, exclusiveEnd: true, now));
+        Assert.Equal("12/20 09:00-18:30", CustomRangeFormatter.FormatCompact(sSub, eSub, exclusiveEnd: true, now));
+        Assert.Equal("2026-12-11 — 2026-12-20", CustomRangeFormatter.FormatFullInterval(d11, d21, exclusiveEnd: true));
+    }
+
+    [Fact]
+    public void TrayDisplayDensity_DefaultsAndParsing()
+    {
+        Assert.Equal(TrayDisplayDensity.Standard, TrayDisplayDensityExtensions.Parse(null));
+        Assert.Equal(TrayDisplayDensity.Standard, TrayDisplayDensityExtensions.Parse("standard"));
+        Assert.Equal(TrayDisplayDensity.Compact, TrayDisplayDensityExtensions.Parse("compact"));
+        Assert.Equal(TrayDisplayDensity.Minimal, TrayDisplayDensityExtensions.Parse("MINIMAL"));
+        Assert.True(TrayDisplayDensity.Standard.DefaultShowCodexAccountLabel());
+        Assert.False(TrayDisplayDensity.Compact.DefaultShowCodexAccountLabel());
+        Assert.False(TrayDisplayDensity.Minimal.DefaultShowCodexAccountLabel());
+    }
+
+    [Fact]
+    public void TrayTooltipFormatter_MultilineRespectsDensityAccountLabelAnd127CharLimit()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var entries = new[]
+        {
+            new TrayTooltipEntry("Codex", "个人", 74, now.AddHours(4).AddMinutes(12), now.AddHours(2), IsAtRisk: true, IsStale: false),
+            new TrayTooltipEntry("AG", null, 85, now.AddHours(3), null, IsAtRisk: false, IsStale: false)
+        };
+
+        var std = TrayTooltipFormatter.FormatMultiline("561.9M", entries, TrayDisplayDensity.Standard, showRemaining: true, showCodexAccountLabel: true, now);
+        Assert.Contains("Pulse · 今日 561.9M\n", std);
+        Assert.Contains("Codex(个人) 余74% · 重置 4h 12m ⏳预计2h用完", std);
+        Assert.Contains("AG 余85% · 重置 3h", std);
+
+        var min = TrayTooltipFormatter.FormatMultiline("561.9M", entries, TrayDisplayDensity.Minimal, showRemaining: false, showCodexAccountLabel: false, now);
+        Assert.Contains("Codex 用26 · 重置 4h 12m •", min);
+        Assert.DoesNotContain("%", min);
+        Assert.DoesNotContain("个人", min);
+
+        var many = Enumerable.Range(0, 10)
+            .Select(i => new TrayTooltipEntry($"Provider{i}", $"AccountLongName{i}", 50, now.AddHours(5), now.AddHours(1), true, false))
+            .ToList();
+        var clamped = TrayTooltipFormatter.FormatMultiline("999.9M", many, TrayDisplayDensity.Standard, true, true, now);
+        Assert.True(clamped.Length <= TrayTooltipFormatter.MaxWin32TooltipLength);
+        Assert.EndsWith("…", clamped);
+    }
+
+    [Fact]
+    public void PulseDateHelpers_QuickRangeIntervals_MatchExpectedBoundaries()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 15, 0, 0, TimeSpan.FromHours(8));
+        var (h24s, h24e, h24Hourly) = PulseDateHelpers.DateRange(TimeRangePreset.Hours24, now);
+        Assert.True(h24Hourly);
+        Assert.Equal(24.0, (h24e - h24s).TotalHours, precision: 2);
+
+        var (d90s, d90e, d90Hourly) = PulseDateHelpers.DateRange(TimeRangePreset.Days90, now);
+        Assert.False(d90Hourly);
+        Assert.Equal(90, (int)Math.Round((d90e - d90s).TotalDays));
+    }
 }

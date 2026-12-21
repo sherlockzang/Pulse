@@ -1297,3 +1297,154 @@ public static class PulseDateHelpers
         return $"{(int)diff.TotalDays} 天前";
     }
 }
+
+public enum TrayDisplayDensity
+{
+    Standard,
+    Compact,
+    Minimal
+}
+
+public static class TrayDisplayDensityExtensions
+{
+    public static TrayDisplayDensity Parse(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    {
+        "compact" => TrayDisplayDensity.Compact,
+        "minimal" => TrayDisplayDensity.Minimal,
+        _ => TrayDisplayDensity.Standard
+    };
+
+    public static string ToIdString(this TrayDisplayDensity d) => d switch
+    {
+        TrayDisplayDensity.Compact => "compact",
+        TrayDisplayDensity.Minimal => "minimal",
+        _ => "standard"
+    };
+
+    public static string Label(this TrayDisplayDensity d) => d switch
+    {
+        TrayDisplayDensity.Compact => "精简",
+        TrayDisplayDensity.Minimal => "极简",
+        _ => "标准"
+    };
+
+    public static bool DefaultShowCodexAccountLabel(this TrayDisplayDensity d) => d == TrayDisplayDensity.Standard;
+}
+
+public static class CustomRangeFormatter
+{
+    public static string FormatCompact(DateTimeOffset start, DateTimeOffset end, bool exclusiveEnd, DateTimeOffset? now = null)
+    {
+        var zone = TimeZoneInfo.Local;
+        var s = TimeZoneInfo.ConvertTime(start, zone);
+        var eRaw = TimeZoneInfo.ConvertTime(end, zone);
+        var eInc = exclusiveEnd ? eRaw.AddSeconds(-1) : eRaw;
+        if (eInc < s) eInc = s;
+
+        var fullDayStart = s.TimeOfDay == TimeSpan.Zero;
+        var fullDayEnd = !exclusiveEnd || eRaw.TimeOfDay == TimeSpan.Zero;
+        var sameDay = s.Date == eInc.Date;
+        var currentYear = TimeZoneInfo.ConvertTime(now ?? DateTimeOffset.UtcNow, zone).Year;
+        var sameYearAsNow = s.Year == currentYear && eInc.Year == currentYear;
+        var dateFmt = sameYearAsNow ? "M/d" : "yy/M/d";
+
+        if (fullDayStart && fullDayEnd)
+        {
+            return sameDay
+                ? s.ToString(dateFmt, CultureInfo.InvariantCulture)
+                : $"{s.ToString(dateFmt, CultureInfo.InvariantCulture)}-{eInc.ToString(dateFmt, CultureInfo.InvariantCulture)}";
+        }
+        if (sameDay)
+        {
+            var endClock = fullDayEnd && exclusiveEnd ? "24:00" : eRaw.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return $"{s.ToString(dateFmt, CultureInfo.InvariantCulture)} {s.ToString("HH:mm", CultureInfo.InvariantCulture)}-{endClock}";
+        }
+        return $"{s.ToString(dateFmt, CultureInfo.InvariantCulture)}-{eInc.ToString(dateFmt, CultureInfo.InvariantCulture)}";
+    }
+
+    public static string FormatFullInterval(DateTimeOffset start, DateTimeOffset end, bool exclusiveEnd)
+    {
+        var zone = TimeZoneInfo.Local;
+        var s = TimeZoneInfo.ConvertTime(start, zone);
+        var eRaw = TimeZoneInfo.ConvertTime(end, zone);
+        var eInc = exclusiveEnd ? eRaw.AddSeconds(-1) : eRaw;
+        if (eInc < s) eInc = s;
+        if (s.Date == eInc.Date)
+        {
+            if (s.TimeOfDay == TimeSpan.Zero && (!exclusiveEnd || eRaw.TimeOfDay == TimeSpan.Zero))
+                return s.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var endClock = exclusiveEnd && eRaw.TimeOfDay == TimeSpan.Zero ? "24:00" : eRaw.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return $"{s.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} — {endClock}";
+        }
+        return $"{s.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} — {eInc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+    }
+}
+
+public sealed record TrayTooltipEntry(
+    string ProviderLabel,
+    string? AccountLabel,
+    double? RemainingPercent,
+    DateTimeOffset? ResetsAt,
+    DateTimeOffset? ExhaustionAt,
+    bool IsAtRisk,
+    bool IsStale);
+
+public static class TrayTooltipFormatter
+{
+    public const int MaxWin32TooltipLength = 127;
+
+    public static string FormatMultiline(
+        string todayTokensLabel,
+        IReadOnlyList<TrayTooltipEntry> entries,
+        TrayDisplayDensity density,
+        bool showRemaining,
+        bool showCodexAccountLabel,
+        DateTimeOffset now)
+    {
+        var lines = new List<string> { $"Pulse · 今日 {todayTokensLabel}" };
+        foreach (var e in entries)
+        {
+            if (!e.RemainingPercent.HasValue) continue;
+            var rem = Math.Clamp(e.RemainingPercent.Value, 0, 100);
+            var pct = showRemaining ? rem : 100.0 - rem;
+            var mode = showRemaining ? "余" : "用";
+            var name = showCodexAccountLabel && !string.IsNullOrWhiteSpace(e.AccountLabel)
+                ? $"{e.ProviderLabel}({e.AccountLabel})"
+                : e.ProviderLabel;
+            var valText = density == TrayDisplayDensity.Minimal
+                ? $"{mode}{pct:F0}"
+                : $"{mode}{pct:F0}%";
+
+            var line = $"{name} {valText}";
+            if (e.IsStale)
+            {
+                line += " (待同步)";
+            }
+            else
+            {
+                var resetCd = PulseDateHelpers.CompactCountdown(e.ResetsAt, now);
+                if (resetCd is not null)
+                    line += $" · 重置 {resetCd}";
+                if (e.IsAtRisk)
+                {
+                    if (density == TrayDisplayDensity.Standard)
+                    {
+                        var exCd = PulseDateHelpers.CompactCountdown(e.ExhaustionAt, now);
+                        line += exCd is not null ? $" ⏳预计{exCd}用完" : " ⏳";
+                    }
+                    else
+                    {
+                        line += " •";
+                    }
+                }
+            }
+            lines.Add(line);
+        }
+
+        var full = string.Join("\n", lines);
+        if (full.Length <= MaxWin32TooltipLength) return full;
+        var cut = MaxWin32TooltipLength - 1;
+        if (cut > 0 && char.IsHighSurrogate(full[cut - 1])) cut--;
+        return full[..cut] + "…";
+    }
+}

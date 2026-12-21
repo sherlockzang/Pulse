@@ -40,6 +40,12 @@ public sealed class NativeTrayIcon : IDisposable
     private const int CmdCheckUpdates = 1007;
     private const int CmdSettings = 1008;
     private const int CmdQuit = 1009;
+    private const int CmdCodexAutoFollow = 1100;
+    private const int CmdCodexAccountBase = 1101;
+    private const int MaxCodexMenuAccounts = 20;
+    private const uint MfPopup = 0x0010;
+    private const uint MfChecked = 0x0008;
+    private const uint MfSeparator = 0x0800;
 
     private readonly WndProcDelegate _wndProc;
     private readonly uint _taskbarCreatedMsg;
@@ -50,13 +56,21 @@ public sealed class NativeTrayIcon : IDisposable
     private readonly Action _onLeftClick;
     private readonly Action _onAltLeftClick;
     private readonly Action<string> _onMenuAction;
-    private readonly Func<(bool ShowRemaining, bool FloatingEnabled, string? AvailableUpdate)> _menuState;
+    private readonly Func<TrayMenuState> _menuState;
+    private List<string> _menuCodexAccountIds = [];
+
+    public sealed record TrayMenuState(
+        bool ShowRemaining,
+        bool FloatingEnabled,
+        string? AvailableUpdate,
+        IReadOnlyList<(string Id, string Label, bool IsPinned)> CodexAccounts,
+        bool CodexAutoFollow);
 
     public NativeTrayIcon(
         Action onLeftClick,
         Action onAltLeftClick,
         Action<string> onMenuAction,
-        Func<(bool ShowRemaining, bool FloatingEnabled, string? AvailableUpdate)> menuState)
+        Func<TrayMenuState> menuState)
     {
         _onLeftClick = onLeftClick;
         _onAltLeftClick = onAltLeftClick;
@@ -184,6 +198,11 @@ public sealed class NativeTrayIcon : IDisposable
                 case CmdCheckUpdates: _onMenuAction("updates"); break;
                 case CmdSettings: _onMenuAction("settings"); break;
                 case CmdQuit: _onMenuAction("quit"); break;
+                case CmdCodexAutoFollow: _onMenuAction("codex_pin:"); break;
+                default:
+                    if (id >= CmdCodexAccountBase && id < CmdCodexAccountBase + _menuCodexAccountIds.Count)
+                        _onMenuAction($"codex_pin:{_menuCodexAccountIds[id - CmdCodexAccountBase]}");
+                    break;
             }
             return IntPtr.Zero;
         }
@@ -196,18 +215,34 @@ public sealed class NativeTrayIcon : IDisposable
 
     private void ShowNativeContextMenu()
     {
-        var (showRem, floating, avail) = _menuState();
+        var st = _menuState();
+        _menuCodexAccountIds = st.CodexAccounts.Take(MaxCodexMenuAccounts).Select(a => a.Id).ToList();
+
         var menu = CreatePopupMenu();
         AppendMenuW(menu, 0, (UIntPtr)CmdOverview, "打开总览\tCtrl+0");
         AppendMenuW(menu, 0, (UIntPtr)CmdQuotas, "实时配额");
         AppendMenuW(menu, 0, (UIntPtr)CmdSessions, "会话与项目");
-        AppendMenuW(menu, 0x0800 /* MF_SEPARATOR */, UIntPtr.Zero, null);
-        AppendMenuW(menu, 0, (UIntPtr)CmdToggleMode, $"切换口径（当前：{(showRem ? "剩余" : "已用")}）");
+
+        if (st.CodexAccounts.Count > 0)
+        {
+            var sub = CreatePopupMenu();
+            AppendMenuW(sub, st.CodexAutoFollow ? MfChecked : 0u, (UIntPtr)CmdCodexAutoFollow, "自动跟随");
+            AppendMenuW(sub, MfSeparator, UIntPtr.Zero, null);
+            for (var i = 0; i < _menuCodexAccountIds.Count; i++)
+            {
+                var acct = st.CodexAccounts[i];
+                AppendMenuW(sub, acct.IsPinned ? MfChecked : 0u, (UIntPtr)(CmdCodexAccountBase + i), acct.Label);
+            }
+            AppendMenuW(menu, MfPopup, new UIntPtr(unchecked((ulong)sub.ToInt64())), "托盘 Codex 账号");
+        }
+
+        AppendMenuW(menu, MfSeparator, UIntPtr.Zero, null);
+        AppendMenuW(menu, 0, (UIntPtr)CmdToggleMode, $"切换口径（当前：{(st.ShowRemaining ? "剩余" : "已用")}）");
         AppendMenuW(menu, 0, (UIntPtr)CmdRefresh, "立即刷新\tAlt+点击");
-        AppendMenuW(menu, floating ? 0x0008u /* MF_CHECKED */ : 0u, (UIntPtr)CmdToggleFloating, "桌面悬浮小组件");
-        AppendMenuW(menu, 0, (UIntPtr)CmdCheckUpdates, avail is not null ? $"发现新版本 v{avail}…" : "检查更新…");
+        AppendMenuW(menu, st.FloatingEnabled ? MfChecked : 0u, (UIntPtr)CmdToggleFloating, "桌面悬浮小组件");
+        AppendMenuW(menu, 0, (UIntPtr)CmdCheckUpdates, st.AvailableUpdate is not null ? $"发现新版本 v{st.AvailableUpdate}…" : "检查更新…");
         AppendMenuW(menu, 0, (UIntPtr)CmdSettings, "设置…\tCtrl+,");
-        AppendMenuW(menu, 0x0800, UIntPtr.Zero, null);
+        AppendMenuW(menu, MfSeparator, UIntPtr.Zero, null);
         AppendMenuW(menu, 0, (UIntPtr)CmdQuit, "退出 Pulse");
 
         GetCursorPos(out var pt);

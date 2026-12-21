@@ -1,6 +1,6 @@
 {
-  "marketingVersion": "3.0.0-beta.1",
-  "buildNumber": 20,
+  "marketingVersion": "3.1.4-beta.1",
+  "buildNumber": 27,
   "packId": "Pulse",
   "appId": "com.pulse.windows",
   "githubRepo": "sherlockzang/Pulse",

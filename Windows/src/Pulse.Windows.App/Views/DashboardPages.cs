@@ -62,6 +62,11 @@ public static class DashboardPageBuilder
         };
     }
 
+    private static Brush ResolveBrush(string key, Color fallback) =>
+        Application.Current.Resources.TryGetValue(key, out var obj) && obj is Brush b
+            ? b
+            : new SolidColorBrush(fallback);
+
     private static Border Card(UIElement child, PulseAppState state, double padding = 16)
     {
         var dark = IsDark(state);
@@ -69,8 +74,8 @@ public static class DashboardPageBuilder
         {
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(padding),
-            Background = new SolidColorBrush(dark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(190, 255, 255, 255)),
-            BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(38, 255, 255, 255) : Color.FromArgb(28, 0, 0, 0)),
+            Background = ResolveBrush("CardBackgroundFillColorDefaultBrush", dark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(190, 255, 255, 255)),
+            BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", dark ? Color.FromArgb(38, 255, 255, 255) : Color.FromArgb(28, 0, 0, 0)),
             BorderThickness = new Thickness(1),
             Child = child
         };
@@ -80,8 +85,8 @@ public static class DashboardPageBuilder
     {
         CornerRadius = new CornerRadius(10),
         Padding = new Thickness(padding),
-        Background = new SolidColorBrush(Color.FromArgb(18, 128, 128, 128)),
-        BorderBrush = new SolidColorBrush(Color.FromArgb(38, 128, 128, 128)),
+        Background = ResolveBrush("CardBackgroundFillColorDefaultBrush", Color.FromArgb(18, 128, 128, 128)),
+        BorderBrush = ResolveBrush("CardStrokeColorDefaultBrush", Color.FromArgb(38, 128, 128, 128)),
         BorderThickness = new Thickness(1),
         Child = child
     };
@@ -488,11 +493,7 @@ public static class DashboardPageBuilder
             var ps = pinned.Start; var pe = pinned.End;
             drill.Click += (_, _) =>
             {
-                state.SelectedRangePreset = TimeRangePreset.Custom;
-                state.CustomStartDate = ps;
-                state.CustomEndDate = pe;
-                state.CustomRangeExclusiveEnd = true;
-                state.SelectedBucketId = null;
+                _ = state.SelectTemporaryIntervalAsync(ps, pe, exclusiveEnd: true);
                 navigate("sessions", state.SelectedProviderFilter);
             };
             det.Children.Add(drill);
@@ -529,11 +530,7 @@ public static class DashboardPageBuilder
         {
             if (DateTime.TryParseExact(dayKey, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
             {
-                state.SelectedRangePreset = TimeRangePreset.Custom;
-                state.CustomStartDate = d;
-                state.CustomEndDate = d;
-                state.CustomRangeExclusiveEnd = false;
-                state.SelectedBucketId = null;
+                _ = state.SelectTemporaryIntervalAsync(new DateTimeOffset(d), new DateTimeOffset(d), exclusiveEnd: false);
                 navigate("sessions", state.SelectedProviderFilter);
             }
         };
@@ -861,21 +858,58 @@ public static class DashboardPageBuilder
         filterBar.Children.Add(clearBtn);
         outer.Children.Add(filterBar);
 
-        var split = new Grid { ColumnSpacing = 14 };
+        var showInspector = state.Preferences.ShowInspector;
+        var split = new Grid { ColumnSpacing = showInspector ? 14 : 0 };
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(360) });
+        if (showInspector)
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(360) });
 
         var inspector = new ContentPresenter();
         var list = new ListView
         {
             ItemsSource = sessions.Select(s => $"{s.Provider.DisplayName()} · {s.ProjectDisplayName}\n{PulseDateHelpers.FormatCompactTokens(s.TotalTokens, unit)} · {s.PrimaryModel} · {s.LastActive.ToLocalTime():MM-dd HH:mm}").ToList()
         };
+        var ctxMenu = new MenuFlyout();
+        var miCopyId = new MenuFlyoutItem { Text = "复制会话 ID" };
+        miCopyId.Click += (_, _) =>
+        {
+            if (list.SelectedIndex >= 0 && list.SelectedIndex < sessions.Count)
+            {
+                try { var dp = new DataPackage(); dp.SetText(sessions[list.SelectedIndex].SessionId); Clipboard.SetContent(dp); } catch { }
+            }
+        };
+        var miCopyPath = new MenuFlyoutItem { Text = "复制项目路径" };
+        miCopyPath.Click += (_, _) =>
+        {
+            if (list.SelectedIndex >= 0 && list.SelectedIndex < sessions.Count && !string.IsNullOrWhiteSpace(sessions[list.SelectedIndex].ProjectPath))
+            {
+                try { var dp = new DataPackage(); dp.SetText(sessions[list.SelectedIndex].ProjectPath!); Clipboard.SetContent(dp); } catch { }
+            }
+        };
+        var miOpenDir = new MenuFlyoutItem { Text = "在资源管理器中打开" };
+        miOpenDir.Click += (_, _) =>
+        {
+            if (list.SelectedIndex >= 0 && list.SelectedIndex < sessions.Count)
+            {
+                var path = sessions[list.SelectedIndex].ProjectPath;
+                if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+                {
+                    try { global::System.Diagnostics.Process.Start(new global::System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true }); } catch { }
+                }
+            }
+        };
+        ctxMenu.Items.Add(miCopyId);
+        ctxMenu.Items.Add(miCopyPath);
+        ctxMenu.Items.Add(miOpenDir);
+        list.ContextFlyout = ctxMenu;
+
         list.SelectionChanged += (_, _) =>
         {
             if (list.SelectedIndex >= 0 && list.SelectedIndex < sessions.Count)
             {
                 _selectedSessionId = sessions[list.SelectedIndex].SessionId;
-                inspector.Content = BuildSessionInspector(sessions[list.SelectedIndex], unit, cur, state.ExchangeRates);
+                if (showInspector)
+                    inspector.Content = BuildSessionInspector(sessions[list.SelectedIndex], unit, cur, state.ExchangeRates);
             }
         };
         if (sessions.Count > 0)
@@ -883,16 +917,23 @@ public static class DashboardPageBuilder
             var selIdx = !string.IsNullOrEmpty(_selectedSessionId) ? sessions.FindIndex(s => s.SessionId == _selectedSessionId) : 0;
             if (selIdx < 0) selIdx = 0;
             list.SelectedIndex = selIdx;
-            inspector.Content = BuildSessionInspector(sessions[selIdx], unit, cur, state.ExchangeRates);
+            if (showInspector)
+                inspector.Content = BuildSessionInspector(sessions[selIdx], unit, cur, state.ExchangeRates);
         }
-        else inspector.Content = Subtle("当前筛选范围内没有会话记录。");
+        else if (showInspector)
+        {
+            inspector.Content = Subtle("当前筛选范围内没有会话记录。");
+        }
 
         // Do NOT wrap ListView in ScrollViewer (breaks virtualization & height measurement)
         var leftCard = Card(list, state, 8);
         split.Children.Add(leftCard);
-        var rightCard = Card(new ScrollViewer { Content = inspector }, state, 16);
-        Grid.SetColumn(rightCard, 1);
-        split.Children.Add(rightCard);
+        if (showInspector)
+        {
+            var rightCard = Card(new ScrollViewer { Content = inspector }, state, 16);
+            Grid.SetColumn(rightCard, 1);
+            split.Children.Add(rightCard);
+        }
         Grid.SetRow(split, 1);
         outer.Children.Add(split);
         return outer;
@@ -977,21 +1018,17 @@ public static class DashboardPageBuilder
             {
                 _inspectedDayKey = labels53[idx][..10];
                 _activityDay = d;
-                state.SelectedRangePreset = TimeRangePreset.Custom;
-                state.CustomStartDate = d;
-                state.CustomEndDate = d;
-                state.CustomRangeExclusiveEnd = false;
-                _ = state.ReloadReportsAsync();
+                _ = state.SelectTemporaryIntervalAsync(new DateTimeOffset(d), new DateTimeOffset(d), exclusiveEnd: false);
             }
         }) { Height = 155 });
         if (!string.IsNullOrEmpty(_inspectedDayKey))
             hmStack.Children.Add(BuildHeatmapDayInspector(r, state, _inspectedDayKey, unit, state.Preferences.CurrencyEnum, nav));
         var dayPickerBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var prevDay = new Button { Content = "‹ 前一天", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
-        prevDay.Click += (_, _) => { _activityDay = _activityDay.AddDays(-1); state.SelectedRangePreset = TimeRangePreset.Custom; state.CustomStartDate = _activityDay; state.CustomEndDate = _activityDay; _ = state.ReloadReportsAsync(); };
+        prevDay.Click += (_, _) => { _activityDay = _activityDay.AddDays(-1); _ = state.SelectTemporaryIntervalAsync(new DateTimeOffset(_activityDay), new DateTimeOffset(_activityDay), exclusiveEnd: false); };
         var dayLbl = Subtle($"24h 回溯日期：{_activityDay:yyyy-MM-dd}", 12);
         var nextDay = new Button { Content = "后一天 ›", FontSize = 11, Padding = new Thickness(8, 3, 8, 3), IsEnabled = _activityDay.Date < DateTime.Today };
-        nextDay.Click += (_, _) => { _activityDay = _activityDay.AddDays(1); state.SelectedRangePreset = TimeRangePreset.Custom; state.CustomStartDate = _activityDay; state.CustomEndDate = _activityDay; _ = state.ReloadReportsAsync(); };
+        nextDay.Click += (_, _) => { _activityDay = _activityDay.AddDays(1); _ = state.SelectTemporaryIntervalAsync(new DateTimeOffset(_activityDay), new DateTimeOffset(_activityDay), exclusiveEnd: false); };
         dayPickerBar.Children.Add(prevDay); dayPickerBar.Children.Add(dayLbl); dayPickerBar.Children.Add(nextDay);
         hmStack.Children.Add(dayPickerBar);
         root.Children.Add(Card(hmStack, state));

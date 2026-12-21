@@ -31,6 +31,7 @@ public sealed class QuickPanelWindow : Window
     private readonly Action _openSettings;
     private readonly Func<bool> _isShuttingDown;
     private readonly StackPanel _cardsHost = new() { Spacing = 10 };
+    private readonly ScrollViewer _cardsScroll;
     private readonly Border _serviceAlertBadge = new();
     private readonly TextBlock _serviceAlertText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _statusText = new() { FontSize = 11, Opacity = 0.72 };
@@ -99,8 +100,8 @@ public sealed class QuickPanelWindow : Window
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var modeGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        _modeQuotaBtn = MakeSegmentButton("额度", () => { _state.Preferences.QuickPanelTodayMode = false; _expandedProvider = null; _state.SavePreferences(); Render(); });
-        _modeTodayBtn = MakeSegmentButton("今日用量", () => { _state.Preferences.QuickPanelTodayMode = true; _expandedProvider = null; _state.SavePreferences(); Render(); });
+        _modeQuotaBtn = MakeSegmentButton("额度", () => SwitchTab(false));
+        _modeTodayBtn = MakeSegmentButton("今日用量", () => SwitchTab(true));
         modeGroup.Children.Add(_modeQuotaBtn);
         modeGroup.Children.Add(_modeTodayBtn);
         header.Children.Add(new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(2), Background = new SolidColorBrush(Color.FromArgb(26, 128, 128, 128)), Child = modeGroup });
@@ -138,14 +139,14 @@ public sealed class QuickPanelWindow : Window
         root.Children.Add(_serviceAlertBadge);
 
         // Cards scroll area
-        var scroll = new ScrollViewer
+        _cardsScroll = new ScrollViewer
         {
             Content = _cardsHost,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             MaxHeight = 560
         };
-        Grid.SetRow(scroll, 2);
-        root.Children.Add(scroll);
+        Grid.SetRow(_cardsScroll, 2);
+        root.Children.Add(_cardsScroll);
 
         // Footer
         var footer = new Grid { ColumnSpacing = 8, Padding = new Thickness(2, 6, 2, 0) };
@@ -162,7 +163,7 @@ public sealed class QuickPanelWindow : Window
             Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0)
         };
-        todayBtn.Click += (_, _) => { _state.Preferences.QuickPanelTodayMode = !_state.Preferences.QuickPanelTodayMode; _state.SavePreferences(); Render(); };
+        todayBtn.Click += (_, _) => SwitchTab(!_state.Preferences.QuickPanelTodayMode);
         footLeft.Children.Add(todayBtn);
         footer.Children.Add(footLeft);
 
@@ -268,7 +269,18 @@ public sealed class QuickPanelWindow : Window
 
         AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
         AppWindow.Show();
+        SetForegroundWindow(WindowNative.GetWindowHandle(this));
         Activate();
+    }
+
+    private void SwitchTab(bool todayMode)
+    {
+        if (_state.Preferences.QuickPanelTodayMode == todayMode && _expandedProvider is null) return;
+        _state.Preferences.QuickPanelTodayMode = todayMode;
+        _expandedProvider = null;
+        _state.SavePreferences();
+        Render();
+        _cardsScroll.ChangeView(null, 0, null, disableAnimation: true);
     }
 
     private static double GetMonitorScaleAtPoint(POINT pt)
@@ -328,6 +340,12 @@ public sealed class QuickPanelWindow : Window
         }
         else _updatePill.Visibility = Visibility.Collapsed;
 
+        _cardsHost.Spacing = _state.Preferences.TrayDensityEnum switch
+        {
+            TrayDisplayDensity.Minimal => 6,
+            TrayDisplayDensity.Compact => 8,
+            _ => 10
+        };
         _cardsHost.Children.Clear();
         var list = todayMode ? _state.TrackedUsageProviders : _state.TrackedQuotaProviders;
         if (pinnedOnly)
@@ -439,7 +457,10 @@ public sealed class QuickPanelWindow : Window
                 var aHead = new Grid { ColumnSpacing = 6 };
                 aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 aHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                aHead.Children.Add(new TextBlock { Text = $"{acct.DisplayName(_state.Preferences.CodexAccountNotes)}{(isPinnedAcct ? " 📌" : isSelected ? " · 当前" : "")}", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                var acctDisplay = _state.Preferences.ShowCodexAccountLabel()
+                    ? acct.DisplayName(_state.Preferences.CodexAccountNotes)
+                    : acct.ShortId;
+                aHead.Children.Add(new TextBlock { Text = $"{acctDisplay}{(isPinnedAcct ? " 📌" : isSelected ? " · 当前" : "")}", FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
                 var pinToggle = new Button { Content = isPinnedAcct ? "取消固定" : "固定", FontSize = 10, Padding = new Thickness(6, 1, 6, 1) };
                 var acctId = acct.Id;
                 pinToggle.Click += (_, _) => { _state.SelectCodexAccountPin(isPinnedAcct ? null : acctId); Render(); };
@@ -684,6 +705,7 @@ public sealed class QuickPanelWindow : Window
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 }
