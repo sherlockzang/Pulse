@@ -382,6 +382,39 @@ struct SettingsView: View {
                     APIKeyRow(label: "Account ID（可选）", account: "codex.oauth.accountId", appState: appState, row: ui.apiKeyRow(for: "codex.oauth.accountId", saved: appState.keychain.readSecret(account: "codex.oauth.accountId") != nil))
                 }
             }
+            Section("Claude Code") {
+                LabeledContent("状态", value: appState.quotaStates[.claude]?.health.sourceLabel ?? "未连接")
+                if let message = appState.quotaStates[.claude]?.health.errorMessage, !message.isEmpty {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                LabeledContent("本地会话日志", value: "~/.claude/projects & CLAUDE_CONFIG_DIR（增量只读）")
+                Toggle("优先读取 Claude Code 本机额度缓存", isOn: $appState.preferences.claudeReadUsageCache)
+                    .onChange(of: appState.preferences.claudeReadUsageCache) { _, _ in
+                        Task { await appState.refreshProvider(.claude) }
+                    }
+                Text("只使用 ~/.claude.json 中账号匹配、30 分钟内且尚未重置的额度。无有效缓存时按上方授权设置查询。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("检测 Claude Desktop 内置 Claude Code", isOn: $appState.preferences.claudeDetectDesktop)
+                    .onChange(of: appState.preferences.claudeDetectDesktop) { _, _ in
+                        Task { await appState.refreshProvider(.claude) }
+                    }
+                Text("仅检查 Claude Desktop 是否安装及会话元数据中的 cliSessionId，用于定位日志，不读取登录凭据或对话内容。")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(appState.preferences.claudeExtraLogRoots, id: \.self) { root in
+                    HStack {
+                        Text(root).lineLimit(1).truncationMode(.middle).font(.caption.monospaced())
+                        Spacer()
+                        Button("移除") {
+                            appState.preferences.claudeExtraLogRoots.removeAll { $0 == root }
+                            Task { await appState.refreshProvider(.claude) }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                Button("添加日志目录…") { chooseClaudeLogRoot() }
+                Text("本地日志只用于 Token、模型、会话、缓存与估算费用统计；5 小时 / 周额度仅来自 Claude 官方额度接口，不会用本地数据推算。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Antigravity & DeepSeek (dsh)") {
                 HStack {
                     LabeledContent("Antigravity 额度", value: appState.quotaStates[.antigravity]?.health.sourceLabel ?? "未连接")
@@ -465,6 +498,18 @@ struct SettingsView: View {
     }
 
     // MARK: - 模型价格
+
+    private func chooseClaudeLogRoot() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "选择 Claude 配置目录（含 projects）或 projects 目录"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard !appState.preferences.claudeExtraLogRoots.contains(url.path) else { return }
+        appState.preferences.claudeExtraLogRoots.append(url.path)
+        Task { await appState.refreshProvider(.claude) }
+    }
 
     private func chooseQuotaFile(watch: Bool) {
         let panel = NSOpenPanel()

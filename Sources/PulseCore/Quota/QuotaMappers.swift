@@ -697,7 +697,7 @@ public enum AdditionalQuotaMappers {
     }
 
     /// Parses Claude OAuth usage API (`https://api.anthropic.com/api/oauth/usage`).
-    public static func fromClaudeOAuthUsage(_ data: Data, accountHash: String = "default", capturedAt: Date = Date()) -> [QuotaWindowSnapshot] {
+    public static func fromClaudeOAuthUsage(_ data: Data, accountHash: String = "default", capturedAt: Date = Date(), sourceKind: String = "claude_oauth_api") -> [QuotaWindowSnapshot] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
         let planName = (root["subscription_tier"] as? String) ?? (root["plan_name"] as? String)
         var out: [QuotaWindowSnapshot] = []
@@ -717,7 +717,7 @@ public enum AdditionalQuotaMappers {
                 usedPercent: util,
                 resetsAt: reset,
                 planName: planName,
-                sourceKind: "claude_oauth_api",
+                sourceKind: sourceKind,
                 capturedAt: capturedAt,
                 startsAt: reset.map { $0.addingTimeInterval(-Double(mins) * 60.0) }
             ))
@@ -745,7 +745,7 @@ public enum AdditionalQuotaMappers {
                         usedPercent: util,
                         resetsAt: reset,
                         planName: planName,
-                        sourceKind: "claude_oauth_api",
+                        sourceKind: sourceKind,
                         capturedAt: capturedAt,
                         startsAt: reset.map { $0.addingTimeInterval(-7 * 86_400) }
                     ))

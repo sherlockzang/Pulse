@@ -446,7 +446,7 @@ private struct ProviderCardView: View {
                     .padding(.bottom, 10)
             } else if (todaySummary?.totalTokens ?? 0) > 0 || (recent30d?.tokens ?? 0) > 0 {
                 HStack(spacing: 6) {
-                    Label(state.provider == .deepseek ? "本地统计" : "未接入额度", systemImage: "internaldrive")
+                    Label(state.provider == .claude ? "仅本地用量 · 无订阅额度" : state.provider == .deepseek ? "本地统计" : "未接入额度", systemImage: "internaldrive")
                     Spacer()
                     Text("本地今日 " + PulseDateHelpers.formatCompactTokens(todaySummary?.totalTokens ?? 0, unitStyle: unitStyle))
                         .monospacedDigit()

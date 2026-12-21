@@ -205,10 +205,24 @@ public enum NetworkDisclosures {
         ),
         NetworkEndpointDisclosure(
             provider: .claude,
-            endpoint: "本地 ~/.claude/projects/**/*.jsonl",
+            endpoint: "本地 ~/.claude/projects/**/*.jsonl（及 CLAUDE_CONFIG_DIR / 用户添加的目录）",
             purpose: "按消息 ID/requestId 去重统计用量（区分 5m/1h 缓存写入）",
             nature: "仅本地（默认）",
             requiresOptIn: false
+        ),
+        NetworkEndpointDisclosure(
+            provider: .claude,
+            endpoint: "本地 ~/.claude.json（cachedUsageUtilization）",
+            purpose: "校验账号匹配并读取近期订阅额度",
+            nature: "仅本地（需在设置中开启）",
+            requiresOptIn: true
+        ),
+        NetworkEndpointDisclosure(
+            provider: .claude,
+            endpoint: "本地 ~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json",
+            purpose: "仅读取 cliSessionId，判断 Claude Desktop 内置 Claude Code 的日志是否可用（不读凭据与正文）",
+            nature: "仅本地（需在设置中开启）",
+            requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .claude,

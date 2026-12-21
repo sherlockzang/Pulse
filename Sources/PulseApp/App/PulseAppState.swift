@@ -125,6 +125,15 @@ public final class PulsePreferences {
     public var autoAuthEnabled: Bool {
         didSet { defaults.set(autoAuthEnabled, forKey: "auth.autoReadLocal.v2") }
     }
+    public var claudeReadUsageCache: Bool {
+        didSet { defaults.set(claudeReadUsageCache, forKey: "claude.readUsageCache") }
+    }
+    public var claudeDetectDesktop: Bool {
+        didSet { defaults.set(claudeDetectDesktop, forKey: "claude.detectDesktop") }
+    }
+    public var claudeExtraLogRoots: [String] {
+        didSet { defaults.set(claudeExtraLogRoots, forKey: "claude.extraLogRoots") }
+    }
     public var sharingEnabled: Bool {
         didSet { defaults.set(sharingEnabled, forKey: "sharing.usageJSON.enabled") }
     }
@@ -250,6 +259,9 @@ public final class PulsePreferences {
         self.watchedQuotaPath = defaults.string(forKey: "antigravity.watchFile") ?? ""
         self.codexOnlineOptIn = defaults.object(forKey: "codex.onlineOptIn") as? Bool ?? true
         self.autoAuthEnabled = defaults.object(forKey: "auth.autoReadLocal.v2") as? Bool ?? true
+        self.claudeReadUsageCache = defaults.bool(forKey: "claude.readUsageCache")
+        self.claudeDetectDesktop = defaults.bool(forKey: "claude.detectDesktop")
+        self.claudeExtraLogRoots = defaults.stringArray(forKey: "claude.extraLogRoots") ?? []
         self.sharingEnabled = defaults.bool(forKey: "sharing.usageJSON.enabled")
         self.customGatewayURL = defaults.string(forKey: "customCredits.baseURL") ?? ""
         self.customGatewayName = defaults.string(forKey: "customCredits.displayName") ?? "自定义积分网关"
@@ -496,7 +508,15 @@ public final class PulseAppState {
             store: store,
             http: http,
             commandRunner: cmd,
-            autoAuthEnabled: autoAuthReader
+            autoAuthEnabled: autoAuthReader,
+            sourceOptions: {
+                let d = UserDefaults.standard
+                return ClaudeSourceOptions(
+                    detectDesktop: d.bool(forKey: "claude.detectDesktop"),
+                    readUsageCache: d.bool(forKey: "claude.readUsageCache"),
+                    extraRoots: d.stringArray(forKey: "claude.extraLogRoots") ?? []
+                )
+            }
         )
         map[.gemini] = GeminiCLIProviderAdapter(store: store)
         map[.opencode] = OpenCodeProviderAdapter(store: store)
@@ -794,7 +814,8 @@ public final class PulseAppState {
             now: now
         )
         try? await store.upsertHealth(health)
-        if !result.windows.isEmpty && result.windows != quotaStates[provider]?.windows {
+        let localClaudeCache = result.windows.first?.sourceKind == "claude_usage_cache"
+        if !localClaudeCache && !result.windows.isEmpty && result.windows != quotaStates[provider]?.windows {
             try? await store.insertQuotaSnapshots(result.windows)
         }
         if provider == .codex, let report = result.codexAccounts, let adapter = adapters[.codex] as? CodexProviderAdapter {
@@ -810,7 +831,7 @@ public final class PulseAppState {
                 codexDirectory = .init()
                 activeCodexID = nil
             }
-            let windowsToShow = provider == .customCredits || result.status == .normal || !result.windows.isEmpty
+            let windowsToShow = provider == .claude || provider == .customCredits || result.status == .normal || !result.windows.isEmpty
                 ? result.windows : (quotaStates[provider]?.windows ?? [])
             quotaStates[provider] = ProviderQuotaState(provider: provider, health: health, windows: windowsToShow)
         }
@@ -828,7 +849,7 @@ public final class PulseAppState {
         let current = quotaStates[provider]
         let actual = current?.displayWindows ?? []
         let isStale = current?.requiresConfirmation(at: now) != false || !preferences.trackedProviders.contains(provider)
-        if !result.windows.isEmpty && !isStale && isOnline &&
+        if !localClaudeCache && !result.windows.isEmpty && !isStale && isOnline &&
             (provider != .codex || result.windows.contains(where: { $0.accountHash == actual.first?.accountHash })) {
             var alerts = await alertEngine.evaluate(
                 snapshots: actual,
