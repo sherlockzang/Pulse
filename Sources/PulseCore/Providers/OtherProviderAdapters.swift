@@ -14,7 +14,7 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
 
     private var lastOAuthAttempt: Date?
     private var backoffUntil: Date?
-    private static let minOAuthInterval: TimeInterval = 15 * 60
+    private static let minOAuthInterval: TimeInterval = 60
 
     public init(
         store: PulseSQLiteStore,
@@ -71,7 +71,7 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
         }
         let localNote = "\(probe.summary)，本次更新 \(parsed) 个（解析 \(ingested) 条）。本地统计仅用于用量与估算费用，不代表订阅额度。"
 
-        // 2. Official read-only OAuth usage API (strict 15m floor, never rotates refresh token).
+        // 2. Official read-only OAuth usage API (60s minimum interval, never rotates refresh token).
         let statusWindows = ClaudeStatusLine.windows(home: home, now: now)
         if let first = statusWindows.first {
             return ProviderFetchResult(provider: .claude, status: .normal,

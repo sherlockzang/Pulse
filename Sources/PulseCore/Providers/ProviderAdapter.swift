@@ -227,7 +227,7 @@ public enum NetworkDisclosures {
         NetworkEndpointDisclosure(
             provider: .claude,
             endpoint: "GET https://api.anthropic.com/api/oauth/usage",
-            purpose: "只读读取 5h / 7d / Sonnet / Fable / 超额消费（最少 15 分钟间隔）",
+            purpose: "只读读取 5h / 7d / Sonnet / Fable / 超额消费（最少 1 分钟间隔）",
             nature: "官方 OAuth 接口（读本机凭据）",
             requiresOptIn: true
         ),

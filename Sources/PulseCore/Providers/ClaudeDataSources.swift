@@ -222,7 +222,7 @@ public enum ClaudeQuotaOutcome: Sendable, Equatable {
         case .noCredential:
             "未找到 Claude Code CLI 登录。桌面版会话日志不含订阅额度，可在设置中启用额度缓存或登录 CLI。"
         case .throttled(let until):
-            "在线额度 15 分钟内已查询过，下次 \(PulseDateHelpers.formatLocalClock(until))"
+            "在线额度 1 分钟内已查询过，下次 \(PulseDateHelpers.formatLocalClock(until))"
         case .rateLimited(let until):
             "额度接口限流（HTTP 429），\(PulseDateHelpers.formatLocalClock(until)) 后重试"
         case .unauthorized(let status):
