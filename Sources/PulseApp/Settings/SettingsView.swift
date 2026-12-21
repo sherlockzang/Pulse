@@ -225,6 +225,24 @@ struct SettingsView: View {
                     }
                 }
             }
+            let cards = appState.trackedQuotaProviders
+            if cards.count > 1 {
+                Section("额度卡片排序") {
+                    ForEach(cards) { pid in
+                        HStack {
+                            Text(pid.displayName)
+                            Spacer()
+                            Button { appState.moveQuotaProvider(pid, direction: -1) } label: {
+                                Label("上移", systemImage: "arrow.up")
+                            }.disabled(pid == cards.first)
+                            Button { appState.moveQuotaProvider(pid, direction: 1) } label: {
+                                Label("下移", systemImage: "arrow.down")
+                            }.disabled(pid == cards.last)
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                    Text("浮窗、实时配额与平台列表共用此顺序。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             let indexedOrder = Array(appState.preferences.providerOrder.enumerated()).filter { $0.element != .doubao }
             let detected = indexedOrder.filter { appState.hasValidData(for: $0.element) }
             let others = indexedOrder.filter { !appState.hasValidData(for: $0.element) }
@@ -422,6 +440,19 @@ struct SettingsView: View {
                 Text("本地日志只用于 Token、模型、会话、缓存与估算费用统计；5 小时 / 周额度仅来自 Claude 官方额度接口，不会用本地数据推算。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Antigravity 额度显示") {
+                ForEach(["gemini", "argon", "3p"], id: \.self) { pool in
+                    Toggle(pool == "3p" ? "Claude / GPT" : pool.capitalized, isOn: Binding(
+                        get: { !appState.preferences.hiddenAntigravityPools.contains(pool) },
+                        set: { visible in
+                            if visible { appState.preferences.hiddenAntigravityPools.remove(pool) }
+                            else { appState.preferences.hiddenAntigravityPools.insert(pool) }
+                        }
+                    ))
+                }
+                Text("仅影响额度浮窗和实时配额，保留后台同步和独立的 Claude Code 卡片。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Antigravity & DeepSeek (dsh)") {
                 HStack {
                     LabeledContent("Antigravity 额度", value: appState.quotaStates[.antigravity]?.health.sourceLabel ?? "未连接")
@@ -549,12 +580,14 @@ struct SettingsView: View {
 
         return Form {
             Section("添加或覆盖自定义模型价格（USD / 百万 Token）") {
-                HStack(spacing: 8) {
-                    TextField("模型名", text: $ui.newModel)
-                    TextField("输入", text: $ui.newInput).frame(width: 60)
-                    TextField("输出", text: $ui.newOutput).frame(width: 60)
-                    TextField("缓存读", text: $ui.newCacheRead).frame(width: 60)
-                    TextField("来源备注", text: $ui.newSource).frame(width: 100)
+                TextField("模型名", text: $ui.newModel)
+                HStack(spacing: 16) {
+                    TextField("输入", text: $ui.newInput)
+                    TextField("输出", text: $ui.newOutput)
+                    TextField("缓存读", text: $ui.newCacheRead)
+                }.lineLimit(1)
+                HStack(spacing: 12) {
+                    TextField("来源备注", text: $ui.newSource).lineLimit(1)
                     Button("保存") {
                         guard validPrice else { return }
                         let rule = CustomPricingRecord(

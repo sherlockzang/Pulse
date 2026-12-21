@@ -698,7 +698,7 @@ struct DashboardView: View {
         var count = 0
         for pid in appState.providersWithData {
             guard let state = appState.quotaStates[pid], !state.hasRefreshIssue else { continue }
-            for w in state.displayWindows {
+            for w in appState.visibleQuotaWindows(state) {
                 if let rem = w.remainingPercent, (w.resetsAt ?? .distantFuture) > now, rem <= 20 || appState.forecast(w, now: now) != nil {
                     count += 1
                 }
@@ -1800,7 +1800,7 @@ struct DashboardView: View {
                 }
             }
 
-            ForEach(appState.trackedQuotaProviders) { pid in
+            ForEach(appState.visibleQuotaProviders) { pid in
                 if pid == .codex && !appState.codexDirectory.accounts.isEmpty {
                     codexAccountsCard
                 } else if let state = appState.quotaStates[pid] {
@@ -1891,7 +1891,7 @@ struct DashboardView: View {
     }
 
     private func codexAccountQuota(_ account: CodexAccount, state: ProviderQuotaState) -> some View {
-        let windows = state.displayWindows
+        let windows = appState.visibleQuotaWindows(state)
         let expanded = ui.codexExpandedResets.contains(account.id)
         return VStack(alignment: .leading, spacing: 7) {
             if state.requiresConfirmation(at: Date()) || windows.isEmpty {
@@ -1919,7 +1919,7 @@ struct DashboardView: View {
 
     private func providerQuotaCard(_ state: ProviderQuotaState) -> some View {
         let pid = state.provider
-        let windows = state.displayWindows
+        let windows = appState.visibleQuotaWindows(state)
         let pending = state.requiresConfirmation(at: Date()) && !windows.isEmpty
         return GroupBox {
             VStack(alignment: .leading, spacing: 11) {

@@ -51,7 +51,7 @@ struct PopoverView: View {
     }
 
     private var displayedProviders: [ProviderID] {
-        let tracked = todayMode ? appState.trackedUsageProviders : appState.trackedQuotaProviders
+        let tracked = todayMode ? appState.trackedUsageProviders : appState.visibleQuotaProviders
         let visible = Set(appState.preferences.menuBarVisibleProviders)
         return pinnedOnly ? tracked.filter { visible.contains($0) } : tracked
     }
@@ -224,7 +224,7 @@ struct PopoverView: View {
                     if let recent { Text("\(recent.sessions) 个会话") }
                 }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
-            ForEach(state.displayWindows.filter { $0.resetsAt != nil }) { w in
+            ForEach(appState.visibleQuotaWindows(state).filter { $0.resetsAt != nil }) { w in
                 HStack {
                     Text(w.displayPoolName + " · " + (w.windowMinutes == 300 ? "5 小时" : w.windowLabel)).lineLimit(1)
                     if let remaining = w.remainingPercent {
@@ -242,7 +242,7 @@ struct PopoverView: View {
                     .disabled(appState.isRefreshing || appState.refreshingProviders.contains(pid))
                 Button("复制摘要") {
                     let amount = today?.totalTokens.formatted() ?? "—"
-                    let lines = state.displayWindows.compactMap { w -> String? in
+                    let lines = appState.visibleQuotaWindows(state).compactMap { w -> String? in
                         if w.provider == .customCredits {
                             let used = w.billingUsed?.formatted() ?? "未知"
                             let left = w.creditsRemaining?.formatted() ?? "未知"
@@ -420,8 +420,8 @@ private struct ProviderCardView: View {
                     Text("暂无本地用量记录").font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 14).padding(.bottom, 12)
                 }
-            } else if state.provider == .customCredits && !state.displayWindows.isEmpty {
-                GatewayRows(windows: state.displayWindows, compact: true)
+            } else if state.provider == .customCredits && !appState.visibleQuotaWindows(state).isEmpty {
+                GatewayRows(windows: appState.visibleQuotaWindows(state), compact: true)
                     .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !pctWindows.isEmpty {
                 QuotaGrid(windows: pctWindows, valueMode: valueMode, appState: appState)
@@ -539,7 +539,7 @@ private struct ProviderCardView: View {
     }
 
     private var activePercentageWindows: [QuotaWindowSnapshot] {
-        state.displayWindows.filter { $0.usedPercent != nil }
+        appState.visibleQuotaWindows(state).filter { $0.usedPercent != nil }
     }
 
     private var balanceWindow: QuotaWindowSnapshot? {

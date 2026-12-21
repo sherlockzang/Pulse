@@ -107,6 +107,10 @@ public final class PulsePreferences {
             defaults.set(raw, forKey: "providers.pinnedMetric")
         }
     }
+    public var hiddenAntigravityPools: Set<String> {
+        didSet { defaults.set(hiddenAntigravityPools.sorted(), forKey: "antigravity.hiddenQuotaPools") }
+    }
+
     public var antigravityPinnedPoolId: String {
         didSet { defaults.set(antigravityPinnedPoolId, forKey: "antigravity.pinnedPoolId") }
     }
@@ -255,6 +259,7 @@ public final class PulsePreferences {
             self.pinnedMetricByProvider = [.codex: "session", .antigravity: "session"]
         }
 
+        self.hiddenAntigravityPools = Set(defaults.stringArray(forKey: "antigravity.hiddenQuotaPools") ?? [])
         self.antigravityPinnedPoolId = defaults.string(forKey: "antigravity.pinnedPoolId") ?? "gemini"
         self.watchedQuotaPath = defaults.string(forKey: "antigravity.watchFile") ?? ""
         self.codexOnlineOptIn = defaults.object(forKey: "codex.onlineOptIn") as? Bool ?? true
@@ -1285,6 +1290,29 @@ public final class PulseAppState {
 
     public var trackedQuotaProviders: [ProviderID] {
         trackedUsageProviders.filter(\.showsQuota)
+    }
+
+    public func visibleQuotaWindows(_ state: ProviderQuotaState) -> [QuotaWindowSnapshot] {
+        state.displayWindows.filter {
+            state.provider != .antigravity || !preferences.hiddenAntigravityPools.contains($0.poolId)
+        }
+    }
+
+    public var visibleQuotaProviders: [ProviderID] {
+        trackedQuotaProviders.filter { id in
+            guard id == .antigravity, let state = quotaStates[id] else { return true }
+            return state.displayWindows.isEmpty || !visibleQuotaWindows(state).isEmpty
+        }
+    }
+
+    public func moveQuotaProvider(_ id: ProviderID, direction: Int) {
+        let cards = trackedQuotaProviders
+        var order = preferences.providerOrder
+        guard let index = cards.firstIndex(of: id), cards.indices.contains(index + direction),
+              let from = order.firstIndex(of: id),
+              let to = order.firstIndex(of: cards[index + direction]) else { return }
+        order.swapAt(from, to)
+        preferences.providerOrder = order
     }
 
     public var providersWithData: [ProviderID] {
