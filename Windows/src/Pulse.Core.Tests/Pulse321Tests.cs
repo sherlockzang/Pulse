@@ -265,14 +265,14 @@ public sealed class Pulse321Tests
             var part2 = """{"timestamp":"2026-12-20T02:01:00Z","type":"token_usage_record","payload":{"response_id":"r2","usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":50,"total_tokens":350}}}""" + "\n";
             File.AppendAllText(file, part2);
 
-            var r2 = CodexJsonlParser.ParseFile(file, r1.Cursor);
+            var r2 = CodexJsonlParser.ParseFile(file, r1.NewCursor);
             Assert.NotNull(r2);
             Assert.Single(r2!.Events);
             Assert.Equal("codex:resp:r2", r2.Events[0].EventId);
             Assert.Equal("gpt-6.3-astra", r2.Events[0].ModelId);
             Assert.Equal("high", r2.Events[0].ReasoningEffort);
             Assert.Equal(0, r2.Events[0].CompactionCount);
-            Assert.False(string.IsNullOrEmpty(r2.Cursor.ResumeState));
+            Assert.False(string.IsNullOrEmpty(r2.NewCursor.ResumeState));
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -477,8 +477,10 @@ public sealed class Pulse321Tests
     public void UnusualUsage_RespectsThresholds()
     {
         var hours = new Dictionary<int, long>();
-        for (var h = 1; h <= 24; h++) hours[h] = 1_000_000;
-        hours[0] = 6_000_000; // 6x typical, >= 5M, >= 20 prior hours
+        for (var d = 1; d <= 8; d++)
+            for (var k = 0; k < 3; k++)
+                hours[d * 24 + k] = 1_000_000;
+        hours[0] = 6_000_000; // 6x typical, >= 5M, >= 20 prior hours across 8 days
 
         Assert.NotNull(UnusualUsage.Evaluate(ProviderId.Codex, hours, UnusualUsageLevel.High));
         Assert.NotNull(UnusualUsage.Evaluate(ProviderId.Codex, hours, UnusualUsageLevel.Highest));
@@ -513,12 +515,14 @@ public sealed class Pulse321Tests
             for (var i = 0; i < 6; i++)
             {
                 events.Add(new UsageEvent($"p{i}", ProviderId.Codex, "h", "codex_tur", "ps1", null, "/proj/a", "gpt-6.3-astra", prev.AddMinutes(i), PulseDateHelpers.ToLocalDay(prev), PulseDateHelpers.ToLocalHour(prev), 200_000, 50_000, 0, 10_000, 0, 210_000));
-                events.Add(new UsageEvent($"c{i}", ProviderId.Codex, "h", "codex_tur", i < 3 ? "cs1" : "cs2", null, "/proj/a", "codex-auto-review", now.AddMinutes(-30 + i), PulseDateHelpers.ToLocalDay(now), PulseDateHelpers.ToLocalHour(now), 300_000, 30_000, 0, 15_000, 0, 315_000));
+                events.Add(new UsageEvent($"c{i}", ProviderId.Codex, "h", "codex_tur", "cs1", null, "/proj/a", "codex-auto-review", now.AddMinutes(-30 + i), PulseDateHelpers.ToLocalDay(now), PulseDateHelpers.ToLocalHour(now), 300_000, 30_000, 0, 15_000, 0, 315_000));
             }
+            events.Add(new UsageEvent("cs2-0", ProviderId.Codex, "h", "codex_tur", "cs2", null, "/proj/a", "gpt-6.3-astra", now.AddMinutes(-10), PulseDateHelpers.ToLocalDay(now), PulseDateHelpers.ToLocalHour(now), 100_000, 50_000, 0, 5_000, 0, 105_000));
             await store.UpsertUsageEventsAsync(events);
 
             var analytics = new AnalyticsEngine(PricingEngine.LoadDefault());
-            var today = await analytics.BuildTodaySummaryAsync(store, now);
+            var (todayStart, todayEnd, _) = PulseDateHelpers.DateRange(TimeRangePreset.Today, now);
+            var today = await analytics.BuildTodaySummaryAsync(store, todayStart, todayEnd);
             Assert.Equal(24, today.ResolvedHourly.Count);
             Assert.NotEmpty(today.ResolvedTopModels);
 
@@ -536,7 +540,8 @@ public sealed class Pulse321Tests
             Assert.NotEmpty(advice);
 
             var (ws, we) = RecapPeriod.Week.IntervalContaining(now);
-            var recap = await analytics.BuildRecapAsync(store, RecapPeriod.Week, ws, we, now.AddDays(-2), now);
+            var firstDay = PulseDateHelpers.ToLocalDay(now.AddDays(-2));
+            var recap = await analytics.BuildRecapAsync(store, RecapPeriod.Week, ws, we, firstDay, [], now);
             Assert.NotNull(recap);
             Assert.True(recap!.StartsLate);
             Assert.Equal(7, recap.Bars.Count);
@@ -565,7 +570,7 @@ public sealed class Pulse321Tests
 
         var layout = DashboardLayout.Standard
             .WithItem(DashboardModule.Heatmap, isVisible: false, isHalf: true)
-            .MoveOffset(DashboardModule.Recap, -1);
+            .MoveOffset(DashboardModule.Growth, -1);
         var roundTrip = DashboardLayout.Parse(layout.Saved());
         Assert.False(roundTrip.Get(DashboardModule.Heatmap).IsVisible);
         Assert.NotEmpty(roundTrip.Rows());
@@ -621,8 +626,8 @@ public sealed class Pulse321Tests
             Assert.True(PulseLocalization.IsEnglish);
             Assert.NotEqual("总览", PulseLocalization.L("总览"));
             Assert.Equal("2nd 1st", PulseLocalization.Fill("%2$@ %1$@", ["1st", "2nd"]));
-            Assert.Equal("1 day", PulseLocalization.Fill("{1|1 day|1 days}", ["1"]));
-            Assert.Equal("3 days", PulseLocalization.Fill("{3|3 day|3 days}", ["3"]));
+            Assert.Equal("1 day", PulseLocalization.Fill("%@ {1|day|days}", ["1"]));
+            Assert.Equal("3 days", PulseLocalization.Fill("%@ {1|day|days}", ["3"]));
 
             var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
             var snap = new PulseWidgetSnapshot(
