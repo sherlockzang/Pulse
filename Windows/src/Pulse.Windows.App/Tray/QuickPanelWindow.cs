@@ -265,6 +265,8 @@ public sealed class QuickPanelWindow : Window
                 _ => ElementTheme.Default
             };
         }
+        if (AppWindow.IsVisible) Render();
+        else _dirty = true;
     }
 
     public void ApplyLanguage()
@@ -273,9 +275,13 @@ public sealed class QuickPanelWindow : Window
         _modeTodayBtn.Content = PulseLocalization.L("今日用量");
         _valRemBtn.Content = PulseLocalization.L("剩余");
         _valUsedBtn.Content = PulseLocalization.L("已用");
+        ToolTipService.SetToolTip(_pinBtn, PulseLocalization.L("仅显示常显工具"));
         if (AppWindow.IsVisible) Render();
         else _dirty = true;
     }
+
+    public void RenderForTest() => Render();
+    public void SwitchTabForTest(bool todayMode) => SwitchTab(todayMode);
 
     public void ToggleNearCursor()
     {
@@ -402,7 +408,7 @@ public sealed class QuickPanelWindow : Window
         {
             _cardsHost.Children.Add(new TextBlock
             {
-                Text = pinnedOnly ? "没有常显工具，点击右上角图钉切换全部" : (todayMode ? "还没有追踪工具" : "暂无订阅额度（切换至「今日用量」查看按量工具）"),
+                Text = pinnedOnly ? PulseLocalization.L("没有常显工具，点击右上角图钉切换全部") : (todayMode ? PulseLocalization.L("还没有追踪工具") : PulseLocalization.L("暂无订阅额度（切换至「今日用量」查看按量工具）")),
                 FontSize = 12,
                 Opacity = 0.65,
                 Margin = new Thickness(8, 24, 8, 24),

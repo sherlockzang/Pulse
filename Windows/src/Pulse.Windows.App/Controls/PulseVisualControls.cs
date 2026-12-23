@@ -255,7 +255,7 @@ public sealed class PulseBarChartControl : Grid
             return;
         }
 
-        var maxVal = Math.Max(bars.Max(b => b.Value), 1);
+        var maxVal = Math.Max(bars.Max(b => double.IsFinite(b.Value) && b.Value > 0 ? b.Value : 0), 1);
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
@@ -267,12 +267,13 @@ public sealed class PulseBarChartControl : Grid
             labelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             var b = bars[i];
-            var ratio = Math.Clamp(b.Value / maxVal, 0, 1);
+            var safeVal = double.IsFinite(b.Value) && b.Value > 0 ? b.Value : 0;
+            var ratio = Math.Clamp(safeVal / maxVal, 0, 1);
             var colHost = new Grid { VerticalAlignment = VerticalAlignment.Stretch, Background = new SolidColorBrush(Colors.Transparent) };
             var rect = new Border
             {
                 CornerRadius = new CornerRadius(3, 3, 1, 1),
-                Background = PulseColors.Brush(b.Value > 0 ? b.Color : Color.FromArgb(20, 128, 128, 128)),
+                Background = PulseColors.Brush(safeVal > 0 ? b.Color : Color.FromArgb(20, 128, 128, 128)),
                 VerticalAlignment = VerticalAlignment.Bottom,
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
@@ -287,7 +288,8 @@ public sealed class PulseBarChartControl : Grid
             colHost.SizeChanged += (_, e) =>
             {
                 var h = e.NewSize.Height;
-                rect.Height = b.Value > 0 ? Math.Max(3, h * ratio) : 2;
+                if (!double.IsFinite(h) || h <= 0) return;
+                rect.Height = safeVal > 0 ? Math.Max(3, h * ratio) : 2;
             };
             colHost.Children.Add(rect);
             Grid.SetColumn(colHost, i);
@@ -382,7 +384,7 @@ public sealed class PulseStackedBarChartControl : Grid
             return;
         }
 
-        var maxVal = Math.Max(columns.Max(c => c.Total), 1);
+        var maxVal = Math.Max(columns.Max(c => double.IsFinite(c.Total) && c.Total > 0 ? c.Total : 0), 1);
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
@@ -396,7 +398,8 @@ public sealed class PulseStackedBarChartControl : Grid
             labelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             var col = columns[i];
-            var totalRatio = Math.Clamp(col.Total / maxVal, 0, 1);
+            var safeTotal = double.IsFinite(col.Total) && col.Total > 0 ? col.Total : 0;
+            var totalRatio = Math.Clamp(safeTotal / maxVal, 0, 1);
             var host = new Grid
             {
                 VerticalAlignment = VerticalAlignment.Stretch,
@@ -405,23 +408,26 @@ public sealed class PulseStackedBarChartControl : Grid
             };
             var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Spacing = 0 };
             var segBorders = new List<(Border B, double Share)>();
-            foreach (var seg in col.Segments.Where(s => s.Value > 0).Reverse())
+            foreach (var seg in col.Segments.Where(s => double.IsFinite(s.Value) && s.Value > 0).Reverse())
             {
-                var share = col.Total > 0 ? seg.Value / col.Total : 0;
-                var b = new Border
-                {
-                    Background = PulseColors.Brush(seg.Color),
-                    CornerRadius = segBorders.Count == 0 ? new CornerRadius(0, 0, 1, 1) : new CornerRadius(0)
-                };
+                var share = safeTotal > 0 ? Math.Clamp(seg.Value / safeTotal, 0, 1) : 0;
+                var b = new Border { Background = PulseColors.Brush(seg.Color), CornerRadius = new CornerRadius(0) };
                 segBorders.Add((b, share));
                 stack.Children.Add(b);
             }
-            if (segBorders.Count > 0)
-                segBorders[0].B.CornerRadius = segBorders.Count == 1 ? new CornerRadius(3, 3, 1, 1) : new CornerRadius(3, 3, 0, 0);
+            if (segBorders.Count == 1)
+                segBorders[0].B.CornerRadius = new CornerRadius(3, 3, 1, 1);
+            else if (segBorders.Count > 1)
+            {
+                segBorders[0].B.CornerRadius = new CornerRadius(3, 3, 0, 0);
+                segBorders[^1].B.CornerRadius = new CornerRadius(0, 0, 1, 1);
+            }
 
             host.SizeChanged += (_, e) =>
             {
-                var colHeight = col.Total > 0 ? Math.Max(3, e.NewSize.Height * totalRatio) : 0;
+                var h = e.NewSize.Height;
+                if (!double.IsFinite(h) || h <= 0) return;
+                var colHeight = safeTotal > 0 ? Math.Max(3, h * totalRatio) : 0;
                 foreach (var (b, share) in segBorders)
                     b.Height = Math.Max(1, colHeight * share);
             };
@@ -463,7 +469,7 @@ public sealed class PulseSparklineControl : Canvas
     private void Redraw(Size size, IReadOnlyList<double> values, Color color)
     {
         Children.Clear();
-        if (size.Width < 10 || size.Height < 10 || values.Count < 2) return;
+        if (!double.IsFinite(size.Width) || !double.IsFinite(size.Height) || size.Width < 10 || size.Height < 10 || values.Count < 2) return;
         var max = Math.Max(values.Max(), 1);
         var min = Math.Min(values.Min(), max);
         var span = Math.Max(max - min, max * 0.15);

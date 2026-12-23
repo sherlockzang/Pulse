@@ -34,6 +34,25 @@ public static class Program
             return RunSelfCheck(outPath);
         }
 
+        var isUiSmoke = args.Any(a => string.Equals(a, "--ui-smoke-test", StringComparison.OrdinalIgnoreCase));
+        if (isUiSmoke)
+        {
+            var smokeTempDir = Path.Combine(Path.GetTempPath(), $"pulse-uismoke-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(smokeTempDir);
+            Environment.SetEnvironmentVariable("PULSE_DATA_DIR", smokeTempDir);
+            Environment.SetEnvironmentVariable("PULSE_DB_PATH", Path.Combine(smokeTempDir, "pulse.sqlite"));
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            Application.Start(_ =>
+            {
+                var ctx = new Microsoft.UI.Dispatching.DispatcherQueueSynchronizationContext(
+                    Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+                SynchronizationContext.SetSynchronizationContext(ctx);
+                _ = new App(args, null);
+            });
+            try { if (Directory.Exists(smokeTempDir)) Directory.Delete(smokeTempDir, true); } catch { }
+            return Environment.ExitCode;
+        }
+
         using var singleInstance = new SingleInstanceManager();
         if (!singleInstance.IsPrimary)
         {

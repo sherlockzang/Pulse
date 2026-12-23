@@ -41,7 +41,11 @@ public static class CostsPage
         head.Children.Add(editPriceBtn);
         modelSp.Children.Add(head);
 
-        foreach (var m in r.Models.Take(16))
+        if (r.Models.Count == 0)
+        {
+            modelSp.Children.Add(DashboardControls.Subtle(PulseLocalization.L("暂无数据")));
+        }
+        else foreach (var m in r.Models.Take(16))
         {
             var row = new Grid { ColumnSpacing = 8 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -133,26 +137,32 @@ public static class CostsPage
             view.IsSimulating = true;
             state.NotifyChanged();
             try { view.LastSimulation = await state.RunCostSimulationAsync(view.CostSimScopeModel, targets); }
+            catch { view.LastSimulation = null; }
             finally { view.IsSimulating = false; state.NotifyChanged(); }
         };
         controls.Children.Add(runBtn);
         sp.Children.Add(controls);
 
-        // Selected targets removable tags
-        var tags = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        // Selected targets removable tags (wrapped in rows of 4 so no target is silently hidden)
+        var tagsHost = new StackPanel { Spacing = 6 };
         var dark = DashboardControls.IsDark(state);
-        foreach (var t in targets.Take(8))
+        for (var i = 0; i < targets.Count; i += 4)
         {
-            var m = t;
-            tags.Children.Add(DashboardControls.FilterChip(m, () =>
+            var tagRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            foreach (var t in targets.Skip(i).Take(4))
             {
-                targets.Remove(m);
-                state.Preferences.CostSimTargets = targets;
-                state.SavePreferences();
-                view.LastSimulation = null;
-            }, dark));
+                var m = t;
+                tagRow.Children.Add(DashboardControls.FilterChip(m, () =>
+                {
+                    targets.Remove(m);
+                    state.Preferences.CostSimTargets = targets;
+                    state.SavePreferences();
+                    view.LastSimulation = null;
+                }, dark));
+            }
+            tagsHost.Children.Add(tagRow);
         }
-        sp.Children.Add(tags);
+        sp.Children.Add(tagsHost);
 
         if (view.LastSimulation is { } sim)
         {

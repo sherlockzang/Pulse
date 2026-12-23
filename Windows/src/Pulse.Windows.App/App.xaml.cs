@@ -16,7 +16,9 @@ namespace Pulse.Windows.App;
 public partial class App : Application
 {
     private readonly string[] _args;
-    private readonly SingleInstanceManager _singleInstance;
+    private readonly SingleInstanceManager? _singleInstance;
+    private readonly bool _isUiSmokeMode;
+    private readonly List<string> _smokeErrors = [];
     private PulseAppState? _state;
     private NativeTrayIcon? _tray;
     private QuickPanelWindow? _quickPanel;
@@ -25,18 +27,25 @@ public partial class App : Application
     private FloatingWidgetManager? _floatingWidgets;
     private bool _isShuttingDown;
 
-    public App(string[] args, SingleInstanceManager singleInstance)
+    public App(string[] args, SingleInstanceManager? singleInstance)
     {
         _args = args;
         _singleInstance = singleInstance;
+        _isUiSmokeMode = args.Any(a => string.Equals(a, "--ui-smoke-test", StringComparison.OrdinalIgnoreCase));
         UnhandledException += (_, e) =>
         {
-            WriteCrashLog("WinUI UnhandledException", e.Exception);
+            if (_isUiSmokeMode)
+                _smokeErrors.Add($"WinUI UnhandledException: {e.Exception}");
+            else
+                WriteCrashLog("WinUI UnhandledException", e.Exception);
             e.Handled = true;
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
-            WriteCrashLog("UnobservedTaskException", e.Exception);
+            if (_isUiSmokeMode)
+                _smokeErrors.Add($"UnobservedTaskException: {e.Exception}");
+            else
+                WriteCrashLog("UnobservedTaskException", e.Exception);
             e.SetObserved();
         };
         InitializeComponent();
@@ -78,13 +87,22 @@ public partial class App : Application
             _mainWindow?.ApplyLanguage();
             _settingsWindow?.ApplyLanguage();
             _quickPanel?.ApplyLanguage();
-            _floatingWidgets?.ApplyTheme();
+            _floatingWidgets?.ApplyLanguage();
             UpdateTrayTooltipAndTheme();
         });
         _state.AlertsTriggered += alerts => dispatcher.TryEnqueue(() =>
         {
+            if (_isUiSmokeMode) return;
             foreach (var a in alerts) SendNativeToast(a.Title, a.Body);
         });
+
+        if (_isUiSmokeMode)
+        {
+            var outArg = _args.FirstOrDefault(a => a.StartsWith("--ui-smoke-out=", StringComparison.OrdinalIgnoreCase));
+            var outPath = outArg is not null ? outArg["--ui-smoke-out=".Length..] : null;
+            _ = RunSmokeAndExitAsync(outPath);
+            return;
+        }
 
         try
         {
@@ -94,7 +112,7 @@ public partial class App : Application
         }
         catch { }
 
-        _singleInstance.StartServer(msg => dispatcher.TryEnqueue(() =>
+        _singleInstance?.StartServer(msg => dispatcher.TryEnqueue(() =>
         {
             if (msg.StartsWith("pulse://", StringComparison.OrdinalIgnoreCase)) HandleDeepLink(msg);
             else ShowDashboard("overview", null);
@@ -330,6 +348,31 @@ public partial class App : Application
             AppNotificationManager.Default.Show(toast);
         }
         catch { }
+    }
+
+    private async Task RunSmokeAndExitAsync(string? outPath)
+    {
+        var res = await Diagnostics.UiSmokeRunner.RunAsync(
+            _state!,
+            _quickPanel!,
+            _floatingWidgets!,
+            (page, prov) => { ShowDashboard(page, prov); return _mainWindow!; },
+            section => { ShowSettings(section); return _settingsWindow!; },
+            HandleDeepLink,
+            ApplyThemeAllWindows,
+            () =>
+            {
+                _mainWindow?.ApplyLanguage();
+                _settingsWindow?.ApplyLanguage();
+                _quickPanel?.ApplyLanguage();
+                _floatingWidgets?.ApplyLanguage();
+            },
+            _smokeErrors,
+            outPath);
+        Environment.ExitCode = res.Exceptions == 0 ? 0 : 1;
+        Shutdown();
+        // Ensure background SQLite/dispatcher threads do not linger past CI timeout.
+        Environment.Exit(Environment.ExitCode);
     }
 
     private void Shutdown()

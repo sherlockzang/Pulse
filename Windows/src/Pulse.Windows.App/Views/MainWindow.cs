@@ -38,8 +38,15 @@ public sealed class MainWindow : Window
     private readonly Flyout _customRangeFlyout = new();
     private readonly DatePicker _customStartPicker = new() { Header = "开始日期" };
     private readonly DatePicker _customEndPicker = new() { Header = "结束日期" };
-    private readonly Button _clearCustomRangeBtn = new() { Content = "清除保留", FontSize = 12 };
-    private readonly MenuFlyoutItem _ctxClearCustomItem = new() { Text = "清除已保留时段" };
+    private readonly Button _clearCustomRangeBtn = new() { Content = PulseLocalization.L("清除保留"), FontSize = 12 };
+    private readonly MenuFlyoutItem _ctxClearCustomItem = new() { Text = PulseLocalization.L("清除已保留时段") };
+    private readonly MenuFlyoutItem _ctxEditCustomItem = new() { Text = PulseLocalization.L("编辑自定义时段…") };
+    private readonly MenuFlyoutItem _exportJsonItem = new() { Text = PulseLocalization.L("导出 JSON…") };
+    private readonly MenuFlyoutItem _exportCsvItem = new() { Text = PulseLocalization.L("导出 CSV…") };
+    private readonly NavigationViewItemHeader _monitorHeader = new() { Content = PulseLocalization.L("监测") };
+    private readonly NavigationViewItemHeader _analysisHeader = new() { Content = PulseLocalization.L("分析") };
+    private readonly Button _clearFilterBtn = new() { Content = PulseLocalization.L("清除全部筛选"), FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+    private readonly Button _applyCustomRangeBtn = new() { Content = PulseLocalization.L("应用") };
     private readonly Button _quotaRemBtn = new();
     private readonly Button _quotaUsedBtn = new();
     private readonly Button _exportBtn = new();
@@ -98,12 +105,12 @@ public sealed class MainWindow : Window
         };
 
         // 监测 group
-        _nav.MenuItems.Add(new NavigationViewItemHeader { Content = PulseLocalization.L("监测") });
+        _nav.MenuItems.Add(_monitorHeader);
         _nav.MenuItems.Add(MakeNavItem("overview", PulseLocalization.L("总览"), "\uE80F"));
         _nav.MenuItems.Add(MakeNavItem("quotas", PulseLocalization.L("实时配额"), "\uE9D9"));
         _nav.MenuItems.Add(MakeNavItem("sessions", PulseLocalization.L("会话与项目"), "\uE8BD"));
         // 分析 group
-        _nav.MenuItems.Add(new NavigationViewItemHeader { Content = PulseLocalization.L("分析") });
+        _nav.MenuItems.Add(_analysisHeader);
         _nav.MenuItems.Add(MakeNavItem("activity", PulseLocalization.L("时段与热力图"), "\uE787"));
         _nav.MenuItems.Add(MakeNavItem("costs", PulseLocalization.L("成本与订阅"), "\uE8C7"));
         _nav.MenuItems.Add(MakeNavItem("insights", PulseLocalization.L("洞察与诊断"), "\uE9D2"));
@@ -147,9 +154,8 @@ public sealed class MainWindow : Window
         Grid.SetRow(_noticeBar, 1);
         rightRoot.Children.Add(_noticeBar);
 
-        var clearFilterBtn = new Button { Content = PulseLocalization.L("清除全部筛选"), FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
-        clearFilterBtn.Click += (_, _) => { _ = _state.ClearAllFiltersAsync(); };
-        var bannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _filterBannerText, clearFilterBtn } };
+        _clearFilterBtn.Click += (_, _) => { _ = _state.ClearAllFiltersAsync(); };
+        var bannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _filterBannerText, _clearFilterBtn } };
         _filterBanner.Margin = new Thickness(20, 0, 20, 6);
         _filterBanner.Padding = new Thickness(12, 6, 12, 6);
         _filterBanner.CornerRadius = new CornerRadius(8);
@@ -260,6 +266,18 @@ public sealed class MainWindow : Window
         _state.SetDashboardVisible(true);
     }
 
+    public DashboardViewState ViewState => _viewState;
+    public string ActivePage => _activePage;
+    public string? GetNavLabel(string tag)
+    {
+        foreach (var obj in _nav.MenuItems)
+            if (obj is NavigationViewItem item && item.Tag is string t && t == tag)
+                return item.Content?.ToString();
+        return null;
+    }
+    public UIElement? PageHostContent => _pageHost.Content as UIElement;
+    public void ForceRenderNow() => RenderCurrentPage();
+
     public void ApplyTheme()
     {
         if (Content is FrameworkElement fe)
@@ -271,11 +289,40 @@ public sealed class MainWindow : Window
                 _ => ElementTheme.Default
             };
         }
+        if (!_isClosed) RenderCurrentPage();
     }
 
     public void ApplyLanguage()
     {
         if (_isClosed) return;
+        _monitorHeader.Content = PulseLocalization.L("监测");
+        _analysisHeader.Content = PulseLocalization.L("分析");
+        _clearFilterBtn.Content = PulseLocalization.L("清除全部筛选");
+        _clearCustomRangeBtn.Content = PulseLocalization.L("清除保留");
+        _applyCustomRangeBtn.Content = PulseLocalization.L("应用");
+        _ctxEditCustomItem.Text = PulseLocalization.L("编辑自定义时段…");
+        _ctxClearCustomItem.Text = PulseLocalization.L("清除已保留时段");
+        _exportJsonItem.Text = PulseLocalization.L("导出 JSON…");
+        _exportCsvItem.Text = PulseLocalization.L("导出 CSV…");
+        _customStartPicker.Header = PulseLocalization.L("开始日期");
+        _customEndPicker.Header = PulseLocalization.L("结束日期");
+        _quotaRemBtn.Content = PulseLocalization.L("剩余");
+        _quotaUsedBtn.Content = PulseLocalization.L("已用");
+        foreach (var b in _presetButtons)
+        {
+            if (b.Tag is TimeRangePreset tp)
+            {
+                b.Content = tp switch
+                {
+                    TimeRangePreset.Today => PulseLocalization.L("今天"),
+                    TimeRangePreset.Days7 => PulseLocalization.L("7天"),
+                    TimeRangePreset.Days30 => PulseLocalization.L("30天"),
+                    TimeRangePreset.Days90 => PulseLocalization.L("90天"),
+                    TimeRangePreset.All => PulseLocalization.L("全部"),
+                    _ => b.Content
+                };
+            }
+        }
         foreach (var obj in _nav.MenuItems)
         {
             if (obj is NavigationViewItem item && item.Tag is string tag)
@@ -344,11 +391,11 @@ public sealed class MainWindow : Window
         var segGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var presets = new (string Label, TimeRangePreset Preset)[]
         {
-            ("今天", TimeRangePreset.Today),
-            ("7天", TimeRangePreset.Days7),
-            ("30天", TimeRangePreset.Days30),
-            ("90天", TimeRangePreset.Days90),
-            ("全部", TimeRangePreset.All)
+            (PulseLocalization.L("今天"), TimeRangePreset.Today),
+            (PulseLocalization.L("7天"), TimeRangePreset.Days7),
+            (PulseLocalization.L("30天"), TimeRangePreset.Days30),
+            (PulseLocalization.L("90天"), TimeRangePreset.Days90),
+            (PulseLocalization.L("全部"), TimeRangePreset.All)
         };
         foreach (var (lbl, preset) in presets)
         {
@@ -387,14 +434,14 @@ public sealed class MainWindow : Window
             _customRangeFlyout.Hide();
             _ = _state.ClearSavedCustomIntervalAsync();
         };
-        var applyBtn = new Button { Content = "应用", Style = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accStyle) ? accStyle as Style : null };
-        applyBtn.Click += (_, _) =>
+        _applyCustomRangeBtn.Style = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accStyle) ? accStyle as Style : null;
+        _applyCustomRangeBtn.Click += (_, _) =>
         {
             _customRangeFlyout.Hide();
             _ = _state.SaveAndSelectCustomIntervalAsync(_customStartPicker.Date, _customEndPicker.Date, exclusiveEnd: false);
         };
         applyRow.Children.Add(_clearCustomRangeBtn);
-        applyRow.Children.Add(applyBtn);
+        applyRow.Children.Add(_applyCustomRangeBtn);
         flyoutBody.Children.Add(applyRow);
 
         flyoutBody.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(40, 128, 128, 128)), Margin = new Thickness(0, 2, 0, 2) });
@@ -464,14 +511,13 @@ public sealed class MainWindow : Window
         };
 
         var customCtx = new MenuFlyout();
-        var editCtx = new MenuFlyoutItem { Text = "编辑自定义时段…" };
-        editCtx.Click += (_, _) =>
+        _ctxEditCustomItem.Click += (_, _) =>
         {
             PrepareCustomRangePickers();
             _customRangeFlyout.ShowAt(_customRangeBtn);
         };
         _ctxClearCustomItem.Click += (_, _) => _ = _state.ClearSavedCustomIntervalAsync();
-        customCtx.Items.Add(editCtx);
+        customCtx.Items.Add(_ctxEditCustomItem);
         customCtx.Items.Add(_ctxClearCustomItem);
         _customRangeBtn.ContextFlyout = customCtx;
         _rangeBar.Children.Add(_customRangeBtn);
@@ -521,11 +567,9 @@ public sealed class MainWindow : Window
 
         _exportBtn.Content = new FontIcon { Glyph = "\uEDE1", FontSize = 14 };
         var expMenu = new MenuFlyout();
-        var ej = new MenuFlyoutItem { Text = "导出 JSON…" };
-        ej.Click += async (_, _) => await SafeExportAsync("json");
-        var ec = new MenuFlyoutItem { Text = "导出 CSV…" };
-        ec.Click += async (_, _) => await SafeExportAsync("csv");
-        expMenu.Items.Add(ej); expMenu.Items.Add(ec);
+        _exportJsonItem.Click += async (_, _) => await SafeExportAsync("json");
+        _exportCsvItem.Click += async (_, _) => await SafeExportAsync("csv");
+        expMenu.Items.Add(_exportJsonItem); expMenu.Items.Add(_exportCsvItem);
         _exportBtn.Flyout = expMenu;
         ToolTipService.SetToolTip(_exportBtn, "导出当前筛选数据");
 
@@ -690,9 +734,10 @@ public sealed class MainWindow : Window
         // Toolbar visibility per page
         var onQuotas = _activePage == "quotas";
         var onSessions = _activePage == "sessions";
-        _rangeBar.Visibility = onQuotas ? Visibility.Collapsed : Visibility.Visible;
+        var onRecap = _activePage == "recap";
+        _rangeBar.Visibility = onQuotas || onRecap ? Visibility.Collapsed : Visibility.Visible;
         _quotasModeBar.Visibility = onQuotas ? Visibility.Visible : Visibility.Collapsed;
-        _exportBtn.Visibility = onQuotas ? Visibility.Collapsed : Visibility.Visible;
+        _exportBtn.Visibility = onQuotas || onRecap ? Visibility.Collapsed : Visibility.Visible;
         _inspectorToggleBtn.Visibility = onSessions ? Visibility.Visible : Visibility.Collapsed;
         _inspectorToggleBtn.Background = onSessions && _state.Preferences.ShowInspector
             ? new SolidColorBrush(global::Windows.UI.Color.FromArgb(52, 76, 141, 246))

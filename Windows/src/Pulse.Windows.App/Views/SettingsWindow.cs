@@ -31,6 +31,7 @@ public sealed class SettingsWindow : Window
     private readonly Action _onThemeChanged;
     private readonly NavigationView _nav;
     private readonly ContentPresenter _host = new();
+    private readonly TextBlock _titleText = new() { Text = PulseLocalization.L("Pulse 设置"), FontSize = 12, Opacity = 0.78, VerticalAlignment = VerticalAlignment.Center };
     private readonly Action<PulseUpdateStatus> _onUpdateStatusChanged;
     private readonly DispatcherTimer _opacitySaveTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private string _section = "general";
@@ -91,13 +92,7 @@ public sealed class SettingsWindow : Window
             Background = new SolidColorBrush(Colors.Transparent),
             Padding = new Thickness(14, 0, 140, 0)
         };
-        titleBar.Children.Add(new TextBlock
-        {
-            Text = "Pulse 设置",
-            FontSize = 12,
-            Opacity = 0.78,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        titleBar.Children.Add(_titleText);
 
         var windowRoot = new Grid();
         windowRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
@@ -133,9 +128,14 @@ public sealed class SettingsWindow : Window
         }
     }
 
+    public string ActiveSection => _section;
+    public void ForceRenderNow() => Render();
+
     public void ApplyLanguage()
     {
         if (_isClosed) return;
+        Title = PulseLocalization.L("Pulse 设置");
+        _titleText.Text = PulseLocalization.L("Pulse 设置");
         foreach (var obj in _nav.MenuItems)
         {
             if (obj is NavigationViewItem item && item.Tag is string tag)
@@ -212,17 +212,18 @@ public sealed class SettingsWindow : Window
         p.Children.Add(TitleBlock("通用设置"));
 
         var loginToggle = new ToggleSwitch { Header = "开机自启动（静默驻留托盘）", IsOn = LaunchAtStartupService.IsEnabled };
-        loginToggle.Toggled += (_, _) => { try { LaunchAtStartupService.SetEnabled(loginToggle.IsOn); } catch { } };
+        loginToggle.Toggled += (_, _) => { if (_isBinding) return; try { LaunchAtStartupService.SetEnabled(loginToggle.IsOn); } catch { } };
         p.Children.Add(loginToggle);
 
         var wakeToggle = new ToggleSwitch { Header = "系统从睡眠唤醒后立即刷新", IsOn = _state.Preferences.WakeRefreshEnabled };
-        wakeToggle.Toggled += (_, _) => { _state.Preferences.WakeRefreshEnabled = wakeToggle.IsOn; _state.SavePreferences(); };
+        wakeToggle.Toggled += (_, _) => { if (_isBinding) return; _state.Preferences.WakeRefreshEnabled = wakeToggle.IsOn; _state.SavePreferences(); };
         p.Children.Add(wakeToggle);
 
         var intervalBox = new ComboBox { Header = "后台刷新间隔", ItemsSource = new[] { "60 秒（推荐）", "120 秒", "300 秒", "900 秒", "1800 秒" } };
         intervalBox.SelectedIndex = _state.Preferences.RefreshIntervalSeconds switch { <= 60 => 0, <= 120 => 1, <= 300 => 2, <= 900 => 3, _ => 4 };
         intervalBox.SelectionChanged += (_, _) =>
         {
+            if (_isBinding) return;
             _state.Preferences.RefreshIntervalSeconds = intervalBox.SelectedIndex switch { 1 => 120, 2 => 300, 3 => 900, 4 => 1800, _ => 60 };
             _state.SavePreferences(); _state.RestartCadence();
         };
@@ -232,6 +233,7 @@ public sealed class SettingsWindow : Window
         themeBox.SelectedIndex = _state.Preferences.AppearanceMode switch { "light" => 1, "dark" => 2, _ => 0 };
         themeBox.SelectionChanged += (_, _) =>
         {
+            if (_isBinding) return;
             _state.Preferences.AppearanceMode = themeBox.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" };
             _state.SavePreferences();
             _onThemeChanged();
@@ -242,6 +244,7 @@ public sealed class SettingsWindow : Window
         unitBox.SelectedIndex = _state.Preferences.TokenUnitStyle switch { "chinese" => 1, "full" => 2, _ => 0 };
         unitBox.SelectionChanged += (_, _) =>
         {
+            if (_isBinding) return;
             _state.Preferences.TokenUnitStyle = unitBox.SelectedIndex switch { 1 => "chinese", 2 => "full", _ => "english" };
             _state.SavePreferences();
         };
@@ -771,25 +774,28 @@ public sealed class SettingsWindow : Window
         var inBox = new TextBox { Header = "输入 ($/MTok)", Text = "0", MinWidth = 120 };
         var outBox = new TextBox { Header = "输出 ($/MTok)", Text = "0", MinWidth = 120 };
         var crBox = new TextBox { Header = "缓存读 ($/MTok)", Text = "0", MinWidth = 120 };
-        var saveBtn = new Button { Content = "保存自定义价格" };
+        var saveBtn = new Button { Content = PulseLocalization.L("保存自定义价格") };
+        var priceStatus = new TextBlock { FontSize = 11, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
         saveBtn.Click += async (_, _) =>
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(modelBox.Text)) return;
+                if (string.IsNullOrWhiteSpace(modelBox.Text)) { priceStatus.Text = PulseLocalization.L("请填写模型名称"); return; }
                 double.TryParse(inBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var i);
                 double.TryParse(outBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var o);
                 double.TryParse(crBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var c);
                 var rec = new CustomPricingRecord($"custom:{modelBox.Text.Trim().ToLowerInvariant()}", null, modelBox.Text.Trim(), Math.Max(0, i), Math.Max(0, o), Math.Max(0, c), 0, DateTime.UtcNow.ToString("yyyy-MM-dd"), "用户自定义", DateTimeOffset.UtcNow);
                 await _state.Store.UpsertCustomPricingRuleAsync(rec);
                 await _state.LoadCachedStateAsync();
-                Render();
+                _pricingDraft = null;
+                if (!_isClosed) Render();
             }
-            catch { }
+            catch (Exception ex) { priceStatus.Text = ex.Message; }
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         row.Children.Add(inBox); row.Children.Add(outBox); row.Children.Add(crBox);
-        p.Children.Add(modelBox); p.Children.Add(row); p.Children.Add(saveBtn);
+        p.Children.Add(modelBox); p.Children.Add(row);
+        p.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { saveBtn, priceStatus } });
 
         var syncOr = new Button { Content = "从 OpenRouter 同步最新模型单价" };
         syncOr.Click += (_, _) => _ = _state.SyncOpenRouterPricingAsync();
@@ -809,7 +815,7 @@ public sealed class SettingsWindow : Window
                 {
                     await _state.Store.DeleteCustomPricingRuleAsync(ruleId);
                     await _state.LoadCachedStateAsync();
-                    Render();
+                    if (!_isClosed) Render();
                 }
                 catch { }
             };
@@ -897,13 +903,13 @@ public sealed class SettingsWindow : Window
 
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var chk = new Button { Content = s.IsChecking ? "检查中…" : "立即检查更新", IsEnabled = !s.IsChecking };
-        chk.Click += async (_, _) => { try { await u.CheckForUpdatesAsync(manual: true); } catch { } Render(); };
+        chk.Click += async (_, _) => { try { await u.CheckForUpdatesAsync(manual: true); } catch { } if (!_isClosed) Render(); };
         btnRow.Children.Add(chk);
 
         if (!string.IsNullOrEmpty(s.AvailableVersion))
         {
             var dl = new Button { Content = s.IsDownloading ? $"下载中 {s.DownloadProgressPercent}%" : $"下载并验证 v{s.AvailableVersion}", IsEnabled = !s.IsDownloading };
-            dl.Click += async (_, _) => { try { await u.DownloadUpdateAsync(); } catch { } Render(); };
+            dl.Click += async (_, _) => { try { await u.DownloadUpdateAsync(); } catch { } if (!_isClosed) Render(); };
             var inst = new Button { Content = "安装并重启", IsEnabled = !s.IsDownloading && s.DownloadProgressPercent >= 100 };
             inst.Click += (_, _) => u.InstallAndRestart();
             var skip = new Button { Content = "跳过此版本" };
@@ -915,6 +921,7 @@ public sealed class SettingsWindow : Window
         var ch = new ComboBox { Header = "更新通道", ItemsSource = new[] { "Stable（稳定版）", "Beta（测试版）" }, SelectedIndex = _state.Preferences.UpdateChannel == "beta" ? 1 : 0 };
         ch.SelectionChanged += (_, _) =>
         {
+            if (_isBinding) return;
             _state.Preferences.UpdateChannel = ch.SelectedIndex == 1 ? "beta" : "stable";
             u.Channel = _state.Preferences.UpdateChannelEnum;
             _state.SavePreferences();
@@ -922,11 +929,11 @@ public sealed class SettingsWindow : Window
         p.Children.Add(ch);
 
         var launchChk = new ToggleSwitch { Header = "启动时检查更新", IsOn = _state.Preferences.UpdateCheckOnLaunch };
-        launchChk.Toggled += (_, _) => { _state.Preferences.UpdateCheckOnLaunch = launchChk.IsOn; u.CheckOnLaunch = launchChk.IsOn; _state.SavePreferences(); };
+        launchChk.Toggled += (_, _) => { if (_isBinding) return; _state.Preferences.UpdateCheckOnLaunch = launchChk.IsOn; u.CheckOnLaunch = launchChk.IsOn; _state.SavePreferences(); };
         var autoChk = new ToggleSwitch { Header = "定期后台自动检查（默认每 24 小时）", IsOn = _state.Preferences.UpdateAutoCheck };
-        autoChk.Toggled += (_, _) => { _state.Preferences.UpdateAutoCheck = autoChk.IsOn; u.AutoCheckEnabled = autoChk.IsOn; _state.SavePreferences(); };
+        autoChk.Toggled += (_, _) => { if (_isBinding) return; _state.Preferences.UpdateAutoCheck = autoChk.IsOn; u.AutoCheckEnabled = autoChk.IsOn; _state.SavePreferences(); };
         var autoDl = new ToggleSwitch { Header = "发现新版本后自动在后台下载并校验", IsOn = _state.Preferences.UpdateAutoDownload };
-        autoDl.Toggled += (_, _) => { _state.Preferences.UpdateAutoDownload = autoDl.IsOn; u.AutoDownload = autoDl.IsOn; _state.SavePreferences(); };
+        autoDl.Toggled += (_, _) => { if (_isBinding) return; _state.Preferences.UpdateAutoDownload = autoDl.IsOn; u.AutoDownload = autoDl.IsOn; _state.SavePreferences(); };
         p.Children.Add(launchChk); p.Children.Add(autoChk); p.Children.Add(autoDl);
 
         if (!string.IsNullOrEmpty(_state.Preferences.UpdateSkippedVersion))

@@ -648,4 +648,64 @@ public sealed class Pulse321Tests
             PulseLocalization.Select(AppLanguage.Chinese);
         }
     }
+
+    [Fact]
+    public void Localization_TranslatesAllCoreAndUiLabelsInEnglish()
+    {
+        try
+        {
+            PulseLocalization.Select(AppLanguage.English);
+            string[] keys =
+            [
+                "总览", "实时配额", "会话与项目", "时段与热力图", "成本与订阅", "洞察与诊断", "使用回顾",
+                "监测", "分析", "自定义总览", "恢复默认", "半宽", "整行", "搜索", "最近", "费用", "缓存命中率",
+                "暂无数据", "暂无符合条件的会话", "暂无实时配额数据", "暂无模型用量", "Antigravity 显示额度池",
+                "托盘图标样式", "今日统计显示", "托盘符号风格", "托盘显示的 Codex 账号", "额外 Claude 日志目录",
+                "锁定位置与大小", "隐藏此组件", "小尺寸", "中尺寸", "大尺寸", "打开主界面",
+                "保存自定义价格", "请填写模型名称", "订阅回本对比", "成本模拟器", "性能指标", "项目习惯"
+            ];
+            foreach (var key in keys)
+            {
+                var translated = PulseLocalization.L(key);
+                Assert.False(string.IsNullOrWhiteSpace(translated), $"Empty translation for {key}");
+                Assert.NotEqual(key, translated);
+            }
+        }
+        finally
+        {
+            PulseLocalization.Select(AppLanguage.Chinese);
+        }
+    }
+
+    [Fact]
+    public void TrayTooltip_AndRecapEmptyPeriod_AndLayoutBoundsAreSafe()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        foreach (var density in new[] { TrayDisplayDensity.Standard, TrayDisplayDensity.Compact, TrayDisplayDensity.Minimal })
+        {
+            var tip = TrayTooltipFormatter.FormatMultiline("0", [], density, true, true, now);
+            Assert.False(string.IsNullOrWhiteSpace(tip));
+            Assert.True(tip.Length <= 127);
+
+            var multi = TrayTooltipFormatter.FormatMultiline(
+                "12.3M",
+                [
+                    new TrayTooltipEntry("Codex", "Work", 50, now.AddHours(2), now.AddHours(1), true, false),
+                    new TrayTooltipEntry("Codex", "Personal", 15, now.AddHours(3), null, false, true)
+                ],
+                density, false, true, now);
+            Assert.True(multi.Length <= 127);
+        }
+
+        // Empty recap returns null cleanly (no crash, no NaN)
+        var (ws, we) = RecapPeriod.Week.IntervalContaining(now);
+        Assert.Null(UsageRecap.Build(RecapPeriod.Week, ws, we, AnalyticsReport.Empty, now, null, now));
+
+        // Out-of-bounds MoveOffset and duplicate/unknown saved layout entries stay valid
+        var corrupted = DashboardLayout.Parse(["unknown", "summary:bad", "summary:visible:half", "summary:hidden:full"]);
+        Assert.Equal(DashboardModuleExtensions.All.Length, corrupted.Items.Count);
+        var moved = corrupted.MoveOffset(DashboardModule.Summary, -99).MoveOffset(DashboardModule.Summary, 999);
+        Assert.Equal(DashboardModuleExtensions.All.Length, moved.Items.Count);
+        Assert.NotEmpty(moved.Rows());
+    }
 }

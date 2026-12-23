@@ -45,7 +45,8 @@ public static class RecapPage
             {
                 view.RecapPeriod = p;
                 view.RecapOffset = 0;
-                await LoadAsync(state, view);
+                view.RecapLoadedKey = null;
+                await LoadAsync(state, view, $"{p}:0:{state.DbEventCount}");
             };
             seg.Children.Add(btn);
         }
@@ -53,17 +54,29 @@ public static class RecapPage
 
         var step = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var prevBtn = new Button { Content = new FontIcon { Glyph = "\uE76B", FontSize = 11 }, Padding = new Thickness(8, 5, 8, 5) };
-        prevBtn.Click += async (_, _) => { view.RecapOffset--; await LoadAsync(state, view); };
+        prevBtn.Click += async (_, _) =>
+        {
+            view.RecapOffset--;
+            view.RecapLoadedKey = null;
+            await LoadAsync(state, view, $"{view.RecapPeriod}:{view.RecapOffset}:{state.DbEventCount}");
+        };
         var nextBtn = new Button { Content = new FontIcon { Glyph = "\uE76C", FontSize = 11 }, Padding = new Thickness(8, 5, 8, 5), IsEnabled = view.RecapOffset < 0 };
-        nextBtn.Click += async (_, _) => { if (view.RecapOffset < 0) { view.RecapOffset++; await LoadAsync(state, view); } };
+        nextBtn.Click += async (_, _) =>
+        {
+            if (view.RecapOffset >= 0) return;
+            view.RecapOffset++;
+            view.RecapLoadedKey = null;
+            await LoadAsync(state, view, $"{view.RecapPeriod}:{view.RecapOffset}:{state.DbEventCount}");
+        };
         step.Children.Add(prevBtn);
         step.Children.Add(nextBtn);
         Grid.SetColumn(step, 1);
         header.Children.Add(step);
         root.Children.Add(header);
 
-        if (view.CurrentRecap is null && !view.RecapLoading)
-            _ = LoadAsync(state, view);
+        var desiredKey = $"{view.RecapPeriod}:{view.RecapOffset}:{state.DbEventCount}";
+        if (view.RecapLoadedKey != desiredKey && !view.RecapLoading)
+            _ = LoadAsync(state, view, desiredKey);
 
         if (view.RecapLoading)
         {
@@ -106,16 +119,22 @@ public static class RecapPage
         root.Children.Add(DashboardControls.Card(new PulseBarChartControl(bars) { Height = 160 }, state));
 
         // Share Card Preview + Export PNG (live visual tree rendered via RenderTargetBitmap)
-        var cardPreview = BuildShareCard(recap, view, cur, unit);
+        var (cardPreview, sigPreviewBlock) = BuildShareCard(recap, view, cur, unit, state.ExchangeRates);
         var shareOptions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var themeToggle = new ToggleSwitch { OffContent = PulseLocalization.L("浅色卡片"), OnContent = PulseLocalization.L("深色卡片"), IsOn = view.RecapCardDark };
         themeToggle.Toggled += (_, _) => { view.RecapCardDark = themeToggle.IsOn; state.NotifyChanged(); };
         var projToggle = new ToggleSwitch { OffContent = PulseLocalization.L("包含项目名称"), OnContent = PulseLocalization.L("包含项目名称"), IsOn = view.RecapIncludeProjects };
         projToggle.Toggled += (_, _) => { view.RecapIncludeProjects = projToggle.IsOn; state.NotifyChanged(); };
         var sigBox = new TextBox { PlaceholderText = PulseLocalization.L("自定义署名"), Text = view.RecapSignature, Width = 150 };
-        sigBox.TextChanged += (_, _) => view.RecapSignature = sigBox.Text;
+        sigBox.TextChanged += (_, _) =>
+        {
+            view.RecapSignature = sigBox.Text;
+            var trimmed = sigBox.Text.Trim();
+            sigPreviewBlock.Text = trimmed;
+            sigPreviewBlock.Visibility = string.IsNullOrEmpty(trimmed) ? Visibility.Collapsed : Visibility.Visible;
+        };
         var copySummaryBtn = new Button { Content = PulseLocalization.L("拷贝摘要") };
-        copySummaryBtn.Click += (_, _) => DashboardControls.CopyText(BuildSummaryText(recap, view, cur, unit));
+        copySummaryBtn.Click += (_, _) => DashboardControls.CopyText(BuildSummaryText(recap, view, cur, unit, state.ExchangeRates));
         var savePngBtn = new Button { Content = PulseLocalization.L("保存 PNG 图片") };
         savePngBtn.Click += async (_, _) => await SaveCardPngAsync(cardPreview, getWindowHandle(), recap);
         shareOptions.Children.Add(themeToggle);
@@ -133,13 +152,26 @@ public static class RecapPage
         return root;
     }
 
-    private static async Task LoadAsync(PulseAppState state, DashboardViewState view)
+    private static async Task LoadAsync(PulseAppState state, DashboardViewState view, string key)
     {
         if (view.RecapLoading) return;
         view.RecapLoading = true;
         state.NotifyChanged();
-        try { view.CurrentRecap = await state.LoadRecapAsync(view.RecapPeriod, view.RecapOffset); }
-        finally { view.RecapLoading = false; state.NotifyChanged(); }
+        try
+        {
+            view.CurrentRecap = await state.LoadRecapAsync(view.RecapPeriod, view.RecapOffset);
+            view.RecapLoadedKey = key;
+        }
+        catch
+        {
+            view.CurrentRecap = null;
+            view.RecapLoadedKey = key;
+        }
+        finally
+        {
+            view.RecapLoading = false;
+            state.NotifyChanged();
+        }
     }
 
     private static FrameworkElement StatCard(string label, string value, string? sub, PulseAppState state, int col)
@@ -153,7 +185,12 @@ public static class RecapPage
         return c;
     }
 
-    private static Border BuildShareCard(UsageRecap recap, DashboardViewState view, CurrencyCode cur, TokenUnitStyle unit)
+    public static (Border Card, TextBlock SignatureBlock) BuildShareCard(
+        UsageRecap recap,
+        DashboardViewState view,
+        CurrencyCode cur,
+        TokenUnitStyle unit,
+        IReadOnlyDictionary<CurrencyCode, double> exchangeRates)
     {
         var isDark = view.RecapCardDark;
         var bg = isDark ? Color.FromArgb(255, 18, 22, 32) : Color.FromArgb(255, 248, 250, 252);
@@ -163,7 +200,7 @@ public static class RecapPage
         var sp = new StackPanel { Spacing = 10 };
         sp.Children.Add(new TextBlock { Text = $"Pulse · {recap.Period.Title()}", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = PulseColors.Brush(subFg) });
         sp.Children.Add(new TextBlock { Text = PulseDateHelpers.FormatCompactTokens(recap.Use.Tokens, unit), FontSize = 36, FontWeight = FontWeights.Bold, Foreground = PulseColors.Brush(fg) });
-        sp.Children.Add(new TextBlock { Text = $"API {recap.Use.CostLabel(cur)} · {recap.ActiveDays} active days · {recap.Calls:N0} calls", FontSize = 12, Foreground = PulseColors.Brush(subFg) });
+        sp.Children.Add(new TextBlock { Text = $"API {recap.Use.CostLabel(cur, exchangeRates)} · {recap.ActiveDays} {PulseLocalization.L("活跃天")} · {recap.Calls:N0} {PulseLocalization.L("次调用")}", FontSize = 12, Foreground = PulseColors.Brush(subFg) });
 
         if (recap.Models.Count > 0)
         {
@@ -181,10 +218,18 @@ public static class RecapPage
                 FontSize = 11.5, Foreground = PulseColors.Brush(subFg), TextWrapping = TextWrapping.Wrap
             });
         }
-        if (!string.IsNullOrWhiteSpace(view.RecapSignature))
-            sp.Children.Add(new TextBlock { Text = view.RecapSignature.Trim(), FontSize = 11, Foreground = PulseColors.Brush(subFg), HorizontalAlignment = HorizontalAlignment.Right });
+        var trimmedSig = view.RecapSignature?.Trim() ?? "";
+        var sigBlock = new TextBlock
+        {
+            Text = trimmedSig,
+            FontSize = 11,
+            Foreground = PulseColors.Brush(subFg),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Visibility = string.IsNullOrEmpty(trimmedSig) ? Visibility.Collapsed : Visibility.Visible
+        };
+        sp.Children.Add(sigBlock);
 
-        return new Border
+        var border = new Border
         {
             Width = 520,
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -195,14 +240,27 @@ public static class RecapPage
             BorderThickness = new Thickness(1),
             Child = sp
         };
+        return (border, sigBlock);
     }
 
-    private static string BuildSummaryText(UsageRecap recap, DashboardViewState view, CurrencyCode cur, TokenUnitStyle unit)
+    public static async Task<(int Width, int Height)> RenderShareCardForTestAsync(Border cardPreview)
+    {
+        var rtb = new RenderTargetBitmap();
+        await rtb.RenderAsync(cardPreview);
+        return (rtb.PixelWidth, rtb.PixelHeight);
+    }
+
+    private static string BuildSummaryText(
+        UsageRecap recap,
+        DashboardViewState view,
+        CurrencyCode cur,
+        TokenUnitStyle unit,
+        IReadOnlyDictionary<CurrencyCode, double> exchangeRates)
     {
         var lines = new List<string>
         {
             $"Pulse · {recap.Period.Title()} ({recap.CoveredStart:yyyy-MM-dd} — {recap.CoveredEnd.AddSeconds(-1):yyyy-MM-dd})",
-            $"Tokens: {PulseDateHelpers.FormatCompactTokens(recap.Use.Tokens, unit)} · API {recap.Use.CostLabel(cur)}",
+            $"Tokens: {PulseDateHelpers.FormatCompactTokens(recap.Use.Tokens, unit)} · API {recap.Use.CostLabel(cur, exchangeRates)}",
             $"Active days: {recap.ActiveDays} · Longest streak: {recap.LongestStreak}"
         };
         if (recap.Models.Count > 0)
@@ -224,7 +282,9 @@ public static class RecapPage
 
             var rtb = new RenderTargetBitmap();
             await rtb.RenderAsync(cardPreview);
+            if (rtb.PixelWidth <= 0 || rtb.PixelHeight <= 0) return;
             var pixels = await rtb.GetPixelsAsync();
+            var dpi = (cardPreview.XamlRoot?.RasterizationScale ?? 1.0) * 96.0;
             using var stream = await file.OpenAsync(global::Windows.Storage.FileAccessMode.ReadWrite);
             var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
             encoder.SetPixelData(
@@ -232,7 +292,7 @@ public static class RecapPage
                 BitmapAlphaMode.Premultiplied,
                 (uint)rtb.PixelWidth,
                 (uint)rtb.PixelHeight,
-                96, 96,
+                dpi, dpi,
                 pixels.ToArray());
             await encoder.FlushAsync();
         }

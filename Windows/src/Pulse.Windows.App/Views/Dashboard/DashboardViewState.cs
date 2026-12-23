@@ -35,6 +35,7 @@ public sealed class DashboardViewState
     public RecapPeriod RecapPeriod { get; set; } = RecapPeriod.Week;
     public int RecapOffset { get; set; }
     public UsageRecap? CurrentRecap { get; set; }
+    public string? RecapLoadedKey { get; set; }
     public bool RecapLoading { get; set; }
     public bool RecapCardDark { get; set; } = true;
     public bool RecapIncludeProjects { get; set; }

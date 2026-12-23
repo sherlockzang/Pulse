@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
 using Pulse.Core.Widgets;
 using Pulse.Windows.App.Controls;
 using Pulse.Windows.App.State;
@@ -91,12 +92,22 @@ public sealed class FloatingWidgetManager : IDisposable
         else StopFullscreenWatcher();
     }
 
+    public int ActiveWindowCount => _windows.Count;
+
     public void ApplyTheme()
     {
-        foreach (var w in _windows.Values)
+        foreach (var w in _windows.Values.ToList())
         {
             w.ApplyTheme();
             w.Render(_state.LatestWidgetSnapshot);
+        }
+    }
+
+    public void ApplyLanguage()
+    {
+        foreach (var w in _windows.Values.ToList())
+        {
+            w.ApplyLanguage();
         }
     }
 
@@ -180,6 +191,7 @@ public sealed class FloatingWidgetWindow : Window
     private readonly ContentPresenter _host = new();
     private readonly IntPtr _hwnd;
     private bool _applyingBounds;
+    private bool _isClosed;
     private double _lastScale = 1.0;
     private readonly DispatcherTimer _boundsSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
@@ -250,9 +262,14 @@ public sealed class FloatingWidgetWindow : Window
             _boundsSaveTimer.Stop();
             SaveCurrentBoundsNow();
         };
+        Closed += (_, _) =>
+        {
+            _isClosed = true;
+            _boundsSaveTimer.Stop();
+        };
         AppWindow.Changed += (_, args) =>
         {
-            if (!_applyingBounds && (args.DidPositionChange || args.DidSizeChange))
+            if (!_isClosed && !_applyingBounds && (args.DidPositionChange || args.DidSizeChange))
             {
                 _boundsSaveTimer.Stop();
                 _boundsSaveTimer.Start();
@@ -282,10 +299,19 @@ public sealed class FloatingWidgetWindow : Window
         _frame.BorderBrush = new SolidColorBrush(isDark ? Color.FromArgb(55, 255, 255, 255) : Color.FromArgb(45, 0, 0, 0));
     }
 
+    public void ApplyLanguage()
+    {
+        if (_isClosed) return;
+        var kind = PulseWidgetKindExtensions.Parse(_cfg.KindId);
+        Title = $"Pulse · {kind.DisplayName()}";
+        _frame.ContextFlyout = BuildContextMenu(kind);
+        Render(_state.LatestWidgetSnapshot);
+    }
+
     private MenuFlyout BuildContextMenu(PulseWidgetKind kind)
     {
         var menu = new MenuFlyout();
-        foreach (var (lbl, sz, w, h) in new[] { ("小尺寸", "small", 190, 165), ("中尺寸", "medium", 340, 190), ("大尺寸", "large", 380, 320) })
+        foreach (var (lbl, sz, w, h) in new[] { (PulseLocalization.L("小尺寸"), "small", 190, 165), (PulseLocalization.L("中尺寸"), "medium", 340, 190), (PulseLocalization.L("大尺寸"), "large", 380, 320) })
         {
             var mi = new MenuFlyoutItem { Text = lbl };
             mi.Click += (_, _) =>
@@ -298,7 +324,7 @@ public sealed class FloatingWidgetWindow : Window
             menu.Items.Add(mi);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
-        var lockItem = new ToggleMenuFlyoutItem { Text = "锁定位置与大小", IsChecked = _cfg.Locked };
+        var lockItem = new ToggleMenuFlyoutItem { Text = PulseLocalization.L("锁定位置与大小"), IsChecked = _cfg.Locked };
         lockItem.Click += (_, _) =>
         {
             _cfg.Locked = lockItem.IsChecked;
@@ -307,7 +333,7 @@ public sealed class FloatingWidgetWindow : Window
         };
         menu.Items.Add(lockItem);
 
-        var opSub = new MenuFlyoutSubItem { Text = "透明度" };
+        var opSub = new MenuFlyoutSubItem { Text = PulseLocalization.L("透明度") };
         foreach (var op in new[] { 1.0, 0.9, 0.75, 0.6, 0.45 })
         {
             var oi = new MenuFlyoutItem { Text = $"{op * 100:F0}%" };
@@ -317,9 +343,9 @@ public sealed class FloatingWidgetWindow : Window
         menu.Items.Add(opSub);
 
         menu.Items.Add(new MenuFlyoutSeparator());
-        var openItem = new MenuFlyoutItem { Text = "打开主界面" };
+        var openItem = new MenuFlyoutItem { Text = PulseLocalization.L("打开主界面") };
         openItem.Click += (_, _) => _openDeepLink(kind.DeepLink(_state.LatestWidgetSnapshot.TopModelsPeriodLabel));
-        var hideItem = new MenuFlyoutItem { Text = "隐藏此组件" };
+        var hideItem = new MenuFlyoutItem { Text = PulseLocalization.L("隐藏此组件") };
         hideItem.Click += (_, _) => _onHide();
         menu.Items.Add(openItem); menu.Items.Add(hideItem);
         return menu;
@@ -360,14 +386,19 @@ public sealed class FloatingWidgetWindow : Window
 
     private void SaveCurrentBoundsNow()
     {
-        var pos = AppWindow.Position;
-        var sz = AppWindow.Size;
-        var scale = Math.Max(1.0, _lastScale);
-        _cfg.X = pos.X;
-        _cfg.Y = pos.Y;
-        _cfg.Width = Math.Round(sz.Width / scale);
-        _cfg.Height = Math.Round(sz.Height / scale);
-        _state.Preferences.Save();
+        if (_isClosed) return;
+        try
+        {
+            var pos = AppWindow.Position;
+            var sz = AppWindow.Size;
+            var scale = Math.Max(1.0, _lastScale);
+            _cfg.X = pos.X;
+            _cfg.Y = pos.Y;
+            _cfg.Width = Math.Round(sz.Width / scale);
+            _cfg.Height = Math.Round(sz.Height / scale);
+            _state.Preferences.Save();
+        }
+        catch { }
     }
 
     private static double GetMonitorScale(int x, int y)
@@ -384,6 +415,7 @@ public sealed class FloatingWidgetWindow : Window
 
     public void Render(PulseWidgetSnapshot snap)
     {
+        if (_isClosed) return;
         var kind = PulseWidgetKindExtensions.Parse(_cfg.KindId);
         var now = DateTimeOffset.Now;
         var isDark = _frame.ActualTheme != ElementTheme.Light;
@@ -403,10 +435,10 @@ public sealed class FloatingWidgetWindow : Window
     {
         var today = s.IsCurrentDay(now) ? s.TodayTotalTokens : 0;
         var stack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        stack.Children.Add(new TextBlock { Text = "今日用量", FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.65 });
+        stack.Children.Add(new TextBlock { Text = PulseLocalization.L("今日用量"), FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.65 });
         stack.Children.Add(new TextBlock { Text = today > 0 ? s.FormatTokens(today) : "—", FontSize = 32, FontWeight = FontWeights.Bold });
         var delta = s.TodayDeltaPercent.HasValue
-            ? (Math.Round(s.TodayDeltaPercent.Value) == 0 ? "持平" : $"{(s.TodayDeltaPercent.Value > 0 ? "▲" : "▼")} {Math.Abs(Math.Round(s.TodayDeltaPercent.Value)):F0}% 较昨日")
+            ? (Math.Round(s.TodayDeltaPercent.Value) == 0 ? PulseLocalization.L("持平") : $"{(s.TodayDeltaPercent.Value > 0 ? "▲" : "▼")} {Math.Abs(Math.Round(s.TodayDeltaPercent.Value)):F0}% {PulseLocalization.L("较昨日")}")
             : "—";
         stack.Children.Add(new TextBlock { Text = $"{delta} · API {(today > 0 ? s.FormatCost(s.TodayEstimatedApiEquivalentUsd, s.TodayHasUnpricedUsage) : "—")}", FontSize = 11, Foreground = PulseColors.Brush(PulseColors.Emerald) });
         if (_cfg.Size != "small" && s.DailyTrend.Count >= 2)
@@ -419,14 +451,14 @@ public sealed class FloatingWidgetWindow : Window
     private UIElement BuildQuotas(PulseWidgetSnapshot s, bool agOnly, DateTimeOffset now)
     {
         var stack = new StackPanel { Spacing = 7 };
-        stack.Children.Add(new TextBlock { Text = agOnly ? "Antigravity 额度" : "实时配额", FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.65 });
+        stack.Children.Add(new TextBlock { Text = agOnly ? PulseLocalization.L("Antigravity 额度") : PulseLocalization.L("实时配额"), FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.65 });
         var rows = s.Quotas
             .Where(q => !agOnly || q.ProviderId == "antigravity")
             .Where(q => q.ProviderId != "deepseek")
             .Take(_cfg.Size == "small" ? 2 : (_cfg.Size == "large" ? 8 : 4)).ToList();
         if (rows.Count == 0)
         {
-            stack.Children.Add(new TextBlock { Text = "暂无实时配额数据", FontSize = 12, Opacity = 0.6 });
+            stack.Children.Add(new TextBlock { Text = PulseLocalization.L("暂无实时配额数据"), FontSize = 12, Opacity = 0.6 });
             return stack;
         }
         foreach (var q in rows)
@@ -437,8 +469,8 @@ public sealed class FloatingWidgetWindow : Window
             var hdr = new Grid();
             hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            hdr.Children.Add(new TextBlock { Text = $"{(agOnly ? q.PoolName : q.ProviderName)} · {q.WindowLabel}", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
-            var rt = new TextBlock { Text = $"{(s.ShowRemainingMode ? "余" : "用")} {val:F0}%{(cd is not null ? $" · {cd}" : "")}", FontSize = 11, FontWeight = FontWeights.SemiBold };
+            hdr.Children.Add(new TextBlock { Text = $"{(agOnly ? q.PoolName : q.ProviderName)} · {PulseLocalization.Display(q.WindowLabel)}", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+            var rt = new TextBlock { Text = $"{(s.ShowRemainingMode ? PulseLocalization.L("余") : PulseLocalization.L("用"))} {val:F0}%{(cd is not null ? $" · {cd}" : "")}", FontSize = 11, FontWeight = FontWeights.SemiBold };
             Grid.SetColumn(rt, 1);
             hdr.Children.Add(rt);
             row.Children.Add(hdr);
@@ -451,11 +483,11 @@ public sealed class FloatingWidgetWindow : Window
     private UIElement BuildModels(PulseWidgetSnapshot s, bool today)
     {
         var stack = new StackPanel { Spacing = 7 };
-        stack.Children.Add(new TextBlock { Text = today ? "今日模型" : $"热门模型 · {s.TopModelsPeriodLabel}", FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.65 });
+        stack.Children.Add(new TextBlock { Text = today ? PulseLocalization.L("今日模型") : $"{PulseLocalization.L("热门模型")} · {PulseLocalization.Display(s.TopModelsPeriodLabel)}", FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.65 });
         var list = (today ? s.TodayModels : s.TopModels).Take(_cfg.Size == "small" ? 3 : (_cfg.Size == "large" ? 6 : 4)).ToList();
         if (list.Count == 0)
         {
-            stack.Children.Add(new TextBlock { Text = "暂无模型用量", FontSize = 12, Opacity = 0.6 });
+            stack.Children.Add(new TextBlock { Text = PulseLocalization.L("暂无模型用量"), FontSize = 12, Opacity = 0.6 });
             return stack;
         }
         for (var i = 0; i < list.Count; i++)
@@ -481,13 +513,13 @@ public sealed class FloatingWidgetWindow : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        grid.Children.Add(new TextBlock { Text = $"活跃热力图 · 连续 {s.Heatmap.StreakDays} 天", FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.72 });
+        grid.Children.Add(new TextBlock { Text = $"{PulseLocalization.L("活跃热力图")} · {PulseLocalization.L("连续")} {s.Heatmap.StreakDays} {PulseLocalization.L("天")}", FontSize = 11, FontWeight = FontWeights.SemiBold, Opacity = 0.72 });
         var weeks = s.Heatmap.Weeks.TakeLast(_cfg.Size == "large" ? 28 : 24).ToList();
         var hm = new PulseHeatmapGridControl(weeks, isDark: isDark);
         Grid.SetRow(hm, 1);
         grid.Children.Add(hm);
 
-        var foot = new TextBlock { Text = $"{s.FormatTokens(s.AllTimeTokens > 0 ? s.AllTimeTokens : s.Last30dTokens)} 总计 · {s.Heatmap.ActiveDays} 活跃天", FontSize = 11, Opacity = 0.7 };
+        var foot = new TextBlock { Text = $"{s.FormatTokens(s.AllTimeTokens > 0 ? s.AllTimeTokens : s.Last30dTokens)} {PulseLocalization.L("总计")} · {s.Heatmap.ActiveDays} {PulseLocalization.L("活跃天")}", FontSize = 11, Opacity = 0.7 };
         Grid.SetRow(foot, 2);
         grid.Children.Add(foot);
         return grid;

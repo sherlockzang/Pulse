@@ -26,6 +26,80 @@ public static class SessionsPage
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = state.Preferences.ShowInspector ? new GridLength(1, GridUnitType.Star) : new GridLength(0) });
 
+        var listPanel = new StackPanel { Spacing = 6 };
+        var scrollList = new ScrollViewer { Content = listPanel };
+        var inspHost = new ContentPresenter();
+        var inspScroll = new ScrollViewer { Content = inspHost };
+        var searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        searchDebounce.Tick += (_, _) =>
+        {
+            searchDebounce.Stop();
+            _ = state.ReloadReportsAsync();
+        };
+
+        void RenderListAndInspector()
+        {
+            var filtered = state.ActiveReport.Sessions
+                .Where(s => s.Matches(state.SelectedModelFilter, state.SelectedCompanyFilter, state.ProjectSearchQuery))
+                .Where(s => !view.ActiveSessionFlag.HasValue || scan.Contains(s, view.ActiveSessionFlag.Value));
+            filtered = view.SessionSortIndex switch
+            {
+                1 => filtered.OrderByDescending(s => s.TotalTokens),
+                2 => filtered.OrderByDescending(s => s.EstimatedUsd),
+                3 => filtered.OrderByDescending(s => s.CacheHitRate),
+                _ => filtered.OrderByDescending(s => s.LastActive)
+            };
+            var sessions = filtered.ToList();
+
+            listPanel.Children.Clear();
+            if (sessions.Count == 0)
+            {
+                listPanel.Children.Add(DashboardControls.Card(DashboardControls.Subtle(PulseLocalization.L("暂无符合条件的会话")), state));
+            }
+            else
+            {
+                foreach (var s in sessions)
+                {
+                    var isSelected = s.Id == view.SelectedSessionId;
+                    var flags = scan.Flags(s);
+                    var itemSp = new StackPanel { Spacing = 4 };
+                    var head = new Grid { ColumnSpacing = 8 };
+                    head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    head.Children.Add(ProviderIconFactory.Create(s.Provider, 16));
+                    head.Children.Add(DashboardControls.MakeCell(s.ProjectDisplayName, 1, true));
+                    head.Children.Add(DashboardControls.MakeCell(PulseDateHelpers.FormatCompactTokens(s.TotalTokens, unit), 2, true, TextAlignment.Right));
+                    itemSp.Children.Add(head);
+
+                    var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                    meta.Children.Add(DashboardControls.Subtle($"{s.PrimaryModel} · {EstimateText.Label(s.EstimatedUsd, s.UnpricedTokens, s.TotalTokens, cur, state.ExchangeRates)}", 11));
+                    foreach (var f in flags.Take(2))
+                        meta.Children.Add(DashboardControls.Badge(f.Title(), f == SessionFlag.Unpriced ? PulseColors.CoralRose : PulseColors.WarmAmber, 9.5));
+                    itemSp.Children.Add(meta);
+
+                    var card = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(10, 8, 10, 8),
+                        Background = isSelected ? PulseColors.Brush(Color.FromArgb(40, 51, 140, 237)) : PulseColors.SurfaceCardBrush(dark),
+                        BorderBrush = isSelected ? PulseColors.Brush(PulseColors.Sapphire) : PulseColors.SurfaceStrokeBrush(dark),
+                        BorderThickness = new Thickness(1),
+                        Child = itemSp
+                    };
+                    var sid = s.Id;
+                    card.Tapped += (_, _) => { view.SelectedSessionId = sid; RenderListAndInspector(); };
+                    listPanel.Children.Add(card);
+                }
+            }
+
+            if (state.Preferences.ShowInspector)
+            {
+                var selected = sessions.FirstOrDefault(s => s.Id == view.SelectedSessionId) ?? sessions.FirstOrDefault();
+                inspHost.Content = BuildInspector(selected, state, scan, cur, unit, dark);
+            }
+        }
+
         // Top combined filter + SessionScan flag chips bar
         var topStack = new StackPanel { Spacing = 8 };
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -38,7 +112,9 @@ public static class SessionsPage
         searchBox.TextChanged += (_, _) =>
         {
             state.ProjectSearchQuery = searchBox.Text;
-            _ = state.ReloadReportsAsync();
+            RenderListAndInspector();
+            searchDebounce.Stop();
+            searchDebounce.Start();
         };
         bar.Children.Add(searchBox);
 
@@ -48,7 +124,7 @@ public static class SessionsPage
             SelectedIndex = view.SessionSortIndex,
             Width = 120
         };
-        sortBox.SelectionChanged += (_, _) => { view.SessionSortIndex = Math.Max(0, sortBox.SelectedIndex); state.NotifyChanged(); };
+        sortBox.SelectionChanged += (_, _) => { view.SessionSortIndex = Math.Max(0, sortBox.SelectedIndex); RenderListAndInspector(); };
         bar.Children.Add(sortBox);
 
         foreach (var flag in SessionFlagExtensions.All)
@@ -83,67 +159,18 @@ public static class SessionsPage
         Grid.SetColumnSpan(topStack, 2);
         root.Children.Add(topStack);
 
-        // Filter & sort sessions
-        var filtered = r.Sessions
-            .Where(s => s.Matches(state.SelectedModelFilter, state.SelectedCompanyFilter, state.ProjectSearchQuery))
-            .Where(s => !view.ActiveSessionFlag.HasValue || scan.Contains(s, view.ActiveSessionFlag.Value));
-        filtered = view.SessionSortIndex switch
-        {
-            1 => filtered.OrderByDescending(s => s.TotalTokens),
-            2 => filtered.OrderByDescending(s => s.EstimatedUsd),
-            3 => filtered.OrderByDescending(s => s.CacheHitRate),
-            _ => filtered.OrderByDescending(s => s.LastActive)
-        };
-        var sessions = filtered.ToList();
-
-        // Session list
-        var listPanel = new StackPanel { Spacing = 6 };
-        foreach (var s in sessions)
-        {
-            var isSelected = s.Id == view.SelectedSessionId;
-            var flags = scan.Flags(s);
-            var itemSp = new StackPanel { Spacing = 4 };
-            var head = new Grid { ColumnSpacing = 8 };
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            head.Children.Add(ProviderIconFactory.Create(s.Provider, 16));
-            head.Children.Add(DashboardControls.MakeCell(s.ProjectDisplayName, 1, true));
-            head.Children.Add(DashboardControls.MakeCell(PulseDateHelpers.FormatCompactTokens(s.TotalTokens, unit), 2, true, TextAlignment.Right));
-            itemSp.Children.Add(head);
-
-            var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            meta.Children.Add(DashboardControls.Subtle($"{s.PrimaryModel} · {EstimateText.Label(s.EstimatedUsd, s.UnpricedTokens, s.TotalTokens, cur, state.ExchangeRates)}", 11));
-            foreach (var f in flags.Take(2))
-                meta.Children.Add(DashboardControls.Badge(f.Title(), f == SessionFlag.Unpriced ? PulseColors.CoralRose : PulseColors.WarmAmber, 9.5));
-            itemSp.Children.Add(meta);
-
-            var card = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 8, 10, 8),
-                Background = isSelected ? PulseColors.Brush(Color.FromArgb(40, 51, 140, 237)) : PulseColors.SurfaceCardBrush(dark),
-                BorderBrush = isSelected ? PulseColors.Brush(PulseColors.Sapphire) : PulseColors.SurfaceStrokeBrush(dark),
-                BorderThickness = new Thickness(1),
-                Child = itemSp
-            };
-            var sid = s.Id;
-            card.Tapped += (_, _) => { view.SelectedSessionId = sid; state.NotifyChanged(); };
-            listPanel.Children.Add(card);
-        }
-        var scrollList = new ScrollViewer { Content = listPanel };
         Grid.SetRow(scrollList, 1);
         root.Children.Add(scrollList);
 
-        // Inspector
         if (state.Preferences.ShowInspector)
         {
-            var selected = sessions.FirstOrDefault(s => s.Id == view.SelectedSessionId) ?? sessions.FirstOrDefault();
-            var inspScroll = new ScrollViewer { Content = BuildInspector(selected, state, scan, cur, unit, dark) };
             Grid.SetRow(inspScroll, 1);
             Grid.SetColumn(inspScroll, 1);
             root.Children.Add(inspScroll);
         }
+
+        RenderListAndInspector();
+        root.Unloaded += (_, _) => searchDebounce.Stop();
         return root;
     }
 

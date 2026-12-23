@@ -58,6 +58,28 @@ jobs:
             -Wait -PassThru
           if (Test-Path $logFile) { Get-Content $logFile }
           if ($proc.ExitCode -ne 0) { throw "Pulse.exe --self-check failed with exit code $($proc.ExitCode)" }
+      - name: Live WinUI 3 GUI smoke test (all windows, pages, themes, i18n, 2 cycles)
+        shell: pwsh
+        run: |
+          $uiOut = Join-Path $env:RUNNER_TEMP "pulse-ui-smoke.json"
+          $proc = Start-Process -FilePath "./Windows/dist/win-x64/publish-app/Pulse.exe" `
+            -ArgumentList "--ui-smoke-test", "--ui-smoke-out=$uiOut" `
+            -PassThru
+          if (-not $proc.WaitForExit(180000)) {
+            $proc.Kill()
+            throw "Pulse.exe --ui-smoke-test timed out after 180s"
+          }
+          if (Test-Path $uiOut) {
+            $json = Get-Content $uiOut -Raw
+            Write-Output $json
+            $parsed = $json | ConvertFrom-Json
+            if ($parsed.Status -ne "UI_SMOKE_OK" -or $parsed.Exceptions -ne 0) {
+              throw "UI smoke test reported failures: $($parsed.Status), Exceptions=$($parsed.Exceptions)"
+            }
+          } else {
+            throw "UI smoke test did not produce output file $uiOut (exit=$($proc.ExitCode))"
+          }
+          if ($proc.ExitCode -ne 0) { throw "Pulse.exe --ui-smoke-test exited with $($proc.ExitCode)" }
       - name: Verify cross-version Velopack update & ECDSA tamper rejection
         shell: pwsh
         run: ./Windows/scripts/verify-velopack-update.ps1 -AppPublishDir ./Windows/dist/win-x64/publish-app

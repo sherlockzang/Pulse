@@ -236,7 +236,11 @@ public static class OverviewPage
 
         if (!view.OverviewByCompany)
         {
-            foreach (var p in r.ProviderShares.Take(6))
+            if (r.ProviderShares.Count == 0)
+            {
+                sp.Children.Add(DashboardControls.Subtle(PulseLocalization.L("暂无数据")));
+            }
+            else foreach (var p in r.ProviderShares.Take(6))
             {
                 var row = new Grid { ColumnSpacing = 10 };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
@@ -256,7 +260,7 @@ public static class OverviewPage
                 };
                 nameBtn.Click += (_, _) => { state.SelectedProviderFilter = p.Provider; _ = state.ReloadReportsAsync(); };
                 row.Children.Add(nameBtn);
-                var track = new QuotaProgressTrack(p.Share, p.Share, null, 7, true, false, false);
+                var track = new QuotaProgressTrack(p.Share, 0, null, 7, true, false, false);
                 Grid.SetColumn(track, 1);
                 track.VerticalAlignment = VerticalAlignment.Center;
                 row.Children.Add(track);
@@ -266,7 +270,11 @@ public static class OverviewPage
         }
         else
         {
-            foreach (var c in r.CompanyShares.Take(6))
+            if (r.CompanyShares.Count == 0)
+            {
+                sp.Children.Add(DashboardControls.Subtle(PulseLocalization.L("暂无数据")));
+            }
+            else foreach (var c in r.CompanyShares.Take(6))
             {
                 var row = new Grid { ColumnSpacing = 10 };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
@@ -290,9 +298,19 @@ public static class OverviewPage
                 };
                 btn.Click += (_, _) => { state.SelectedCompanyFilter = c.Company; _ = state.ReloadReportsAsync(); };
                 row.Children.Add(btn);
-                var bar = new Border { Height = 7, CornerRadius = new CornerRadius(3.5), Background = PulseColors.Brush(PulseColors.ForCompany(c.Company, dark)), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Width = Math.Max(4, c.Share * 260) };
-                Grid.SetColumn(bar, 1);
-                row.Children.Add(bar);
+                var compBar = new Grid { Height = 7, VerticalAlignment = VerticalAlignment.Center };
+                var compBg = new Border { CornerRadius = new CornerRadius(3.5), Background = new SolidColorBrush(Color.FromArgb(26, 128, 128, 128)) };
+                var compFill = new Border { CornerRadius = new CornerRadius(3.5), Background = PulseColors.Brush(PulseColors.ForCompany(c.Company, dark)), HorizontalAlignment = HorizontalAlignment.Left };
+                compBar.Children.Add(compBg);
+                compBar.Children.Add(compFill);
+                var shareFrac = double.IsFinite(c.Share) ? Math.Clamp(c.Share, 0, 1) : 0;
+                compBar.SizeChanged += (_, e) =>
+                {
+                    if (!double.IsFinite(e.NewSize.Width) || e.NewSize.Width <= 0) return;
+                    compFill.Width = shareFrac > 0 ? Math.Max(4, e.NewSize.Width * shareFrac) : 0;
+                };
+                Grid.SetColumn(compBar, 1);
+                row.Children.Add(compBar);
                 var costStr = EstimateText.Label(c.EstimatedUsd, c.HasUnpriced ? 1 : 0, Math.Max(c.TotalTokens, 2), cur, state.ExchangeRates);
                 row.Children.Add(DashboardControls.MakeCell($"{PulseDateHelpers.FormatCompactTokens(c.TotalTokens, unit)} · {costStr}", 2, true, TextAlignment.Right));
                 sp.Children.Add(row);
@@ -499,6 +517,8 @@ public static class OverviewPage
                 table.Children.Add(row);
             }
         }
+        if (table.Children.Count == 0)
+            table.Children.Add(DashboardControls.Subtle(PulseLocalization.L("暂无数据")));
         sp.Children.Add(table);
         return DashboardControls.Card(sp, state);
     }
@@ -518,6 +538,7 @@ public static class OverviewPage
 
         var showRem = state.Preferences.ShowRemainingMode;
         var now = DateTimeOffset.Now;
+        var shown = 0;
         foreach (var pid in state.TrackedQuotaProviders.Take(3))
         {
             if (!state.QuotaStates.TryGetValue(pid, out var st) || st.DisplayWindows.Count == 0) continue;
@@ -535,7 +556,10 @@ public static class OverviewPage
             r.Children.Add(bar);
             r.Children.Add(DashboardControls.MakeCell($"{val.Value:F0}%", 2, true, TextAlignment.Right));
             sp.Children.Add(r);
+            shown++;
         }
+        if (shown == 0)
+            sp.Children.Add(DashboardControls.Subtle(PulseLocalization.L("暂无配额数据")));
         return DashboardControls.Card(sp, state);
     }
 }
