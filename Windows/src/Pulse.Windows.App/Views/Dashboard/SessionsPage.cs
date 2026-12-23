@@ -106,6 +106,7 @@ public static class SessionsPage
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var searchBox = new TextBox
         {
+            Name = "SessionsSearchBox",
             PlaceholderText = PulseLocalization.L("搜索"),
             Text = state.ProjectSearchQuery,
             Width = 220

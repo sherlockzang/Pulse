@@ -278,7 +278,11 @@ public sealed class MainWindow : Window
         return null;
     }
     public UIElement? PageHostContent => _pageHost.Content as UIElement;
-    public void ForceRenderNow() => RenderCurrentPage();
+    public void ForceRenderNow()
+    {
+        _renderDebounce.Stop();
+        RenderCurrentPage();
+    }
 
     public void ApplyTheme()
     {

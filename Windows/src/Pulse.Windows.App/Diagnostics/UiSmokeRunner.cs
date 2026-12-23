@@ -227,21 +227,22 @@ public static class UiSmokeRunner
 
                 // Sessions: live TextBox search (real UI typing path), all 4 sorts, all 4 flags, Inspector toggle
                 mainWin.Navigate("sessions", null);
-                mainWin.ForceRenderNow();
+                await PumpAsync(150);
                 FlushLayout(mainWin);
-                var searchBox = FindDescendant<TextBox>(mainWin.PageHostContent);
+                var searchBox = FindDescendant<TextBox>(mainWin.PageHostContent, tb => tb.Name == "SessionsSearchBox");
                 Assert(searchBox is not null, $"c{cycle}.sessions.searchbox_found");
                 if (searchBox is not null)
                 {
+                    searchBox.Focus(FocusState.Programmatic);
                     searchBox.Text = "nonexistent-session-xyz";
-                    await PumpAsync(40);
+                    await PumpAsync(80);
                     FlushLayout(mainWin);
                     var emptyHits = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == PulseLocalization.L("暂无符合条件的会话"));
                     Assert(state.ProjectSearchQuery == "nonexistent-session-xyz" && emptyHits >= 1,
                         $"c{cycle}.sessions.live_search_empty_state",
-                        $"query={state.ProjectSearchQuery}, emptyHits={emptyHits}");
+                        $"query={state.ProjectSearchQuery}, emptyHits={emptyHits}, boxText={searchBox.Text}, loaded={searchBox.IsLoaded}");
                     searchBox.Text = "";
-                    await PumpAsync(40);
+                    await PumpAsync(80);
                     FlushLayout(mainWin);
                     var stillEmpty = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == PulseLocalization.L("暂无符合条件的会话"));
                     var restoredCards = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == "Pulse" || tb.Text == "Notes");
