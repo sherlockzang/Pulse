@@ -469,21 +469,21 @@ public sealed class SettingsWindow : Window
             foreach (var acct in _state.CodexAccounts.Accounts)
             {
                 var aid = acct.Id;
-                var cb = new CheckBox
+                var acctCb = new CheckBox
                 {
                     Content = $"{acct.DisplayName(_state.Preferences.CodexAccountNotes)} ({acct.ShortId})",
                     IsChecked = _state.Preferences.TrayCodexAccounts.Count == 0 || _state.Preferences.TrayCodexAccounts.Contains(aid, StringComparer.OrdinalIgnoreCase)
                 };
-                cb.Click += (_, _) =>
+                acctCb.Click += (_, _) =>
                 {
                     var list = _state.Preferences.TrayCodexAccounts.ToList();
-                    if (cb.IsChecked == true && !list.Contains(aid, StringComparer.OrdinalIgnoreCase)) list.Add(aid);
-                    else if (cb.IsChecked == false) list.RemoveAll(x => string.Equals(x, aid, StringComparison.OrdinalIgnoreCase));
+                    if (acctCb.IsChecked == true && !list.Contains(aid, StringComparer.OrdinalIgnoreCase)) list.Add(aid);
+                    else if (acctCb.IsChecked == false) list.RemoveAll(x => string.Equals(x, aid, StringComparison.OrdinalIgnoreCase));
                     _state.Preferences.TrayCodexAccounts = list;
                     _state.SavePreferences();
                     RefreshPreviewInPlace();
                 };
-                p.Children.Add(cb);
+                p.Children.Add(acctCb);
             }
         }
         return p;

@@ -517,6 +517,7 @@ public static class OverviewPage
         sp.Children.Add(head);
 
         var showRem = state.Preferences.ShowRemainingMode;
+        var now = DateTimeOffset.Now;
         foreach (var pid in state.TrackedQuotaProviders.Take(3))
         {
             if (!state.QuotaStates.TryGetValue(pid, out var st) || st.DisplayWindows.Count == 0) continue;
@@ -528,7 +529,7 @@ public static class OverviewPage
             r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
             r.Children.Add(DashboardControls.MakeCell(pid.DisplayName(), 0, true));
-            var bar = new QuotaProgressTrack(val.Value / 100.0, (w.EffectiveUsedPercent ?? 0) / 100.0, w.ExpectedUsedFraction(), 6, showRem, w.IsAtRisk(), st.Health.Status == ProviderHealthStatus.Stale);
+            var bar = new QuotaProgressTrack(val.Value / 100.0, (w.EffectiveUsedPercent ?? 0) / 100.0, w.ExpectedUsedFraction(now), 6, showRem, w.IsAtRisk(now), st.Health.Status == ProviderHealthStatus.Stale);
             bar.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(bar, 1);
             r.Children.Add(bar);

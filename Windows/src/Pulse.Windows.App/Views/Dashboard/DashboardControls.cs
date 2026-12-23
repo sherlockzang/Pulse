@@ -121,7 +121,7 @@ public static class DashboardControls
             return PulseLocalization.L("在线实时接口");
         if (lower.Contains("rollout") || lower.Contains("local"))
             return PulseLocalization.L("本地会话日志");
-        return PulseLocalization.Display(raw);
+        return PulseLocalization.Display(raw ?? "");
     }
 
     public static void CopyText(string text)

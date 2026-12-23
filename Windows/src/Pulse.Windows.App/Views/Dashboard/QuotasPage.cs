@@ -201,7 +201,7 @@ public static class QuotasPage
         sp.Children.Add(top);
 
         if (val.HasValue)
-            sp.Children.Add(new QuotaProgressTrack(val.Value / 100.0, used / 100.0, w.ExpectedUsedFraction(), 7, showRem, atRisk, isStale));
+            sp.Children.Add(new QuotaProgressTrack(val.Value / 100.0, used / 100.0, w.ExpectedUsedFraction(now), 7, showRem, atRisk, isStale));
         return sp;
     }
 }

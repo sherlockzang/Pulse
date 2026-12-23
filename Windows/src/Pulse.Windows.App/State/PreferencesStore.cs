@@ -183,9 +183,9 @@ public sealed class PulsePreferences
 
     public TrayIconStyle TrayIconStyleEnum => (TrayIconStyle ?? "").Trim().ToLowerInvariant() switch
     {
-        "letters" => Domain.TrayIconStyle.Letters,
-        "none" => Domain.TrayIconStyle.None,
-        _ => Domain.TrayIconStyle.Logo
+        "letters" => Pulse.Core.Domain.TrayIconStyle.Letters,
+        "none" => Pulse.Core.Domain.TrayIconStyle.None,
+        _ => Pulse.Core.Domain.TrayIconStyle.Logo
     };
 
     public TrayTodayStatsMode TrayTodayStatsEnum => (TrayTodayStats ?? "").Trim().ToLowerInvariant() switch
