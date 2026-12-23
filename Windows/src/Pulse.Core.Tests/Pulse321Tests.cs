@@ -290,7 +290,7 @@ public sealed class Pulse321Tests
             var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
             var resetSec = now.AddHours(3).ToUnixTimeSeconds();
             var slJson = Encoding.UTF8.GetBytes($$"""
-                {"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":{{resetSec}}},"seven_day":{"used_percentage":15.0,"resets_at":{{now.AddDays(5).ToUnixTimeSeconds()}}}}}
+                {"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":{{resetSec}} },"seven_day":{"used_percentage":15.0,"resets_at":{{now.AddDays(5).ToUnixTimeSeconds()}} } } }
                 """);
             var line = ClaudeStatusLine.Capture(slJson, now, dir);
             Assert.Contains("5h 57.5%", line);
@@ -310,7 +310,7 @@ public sealed class Pulse321Tests
                   "cachedUsageUtilization":{
                     "accountUuid":"acct-1",
                     "fetchedAtMs":{{now.AddMinutes(-2).ToUnixTimeMilliseconds()}},
-                    "utilization":{"five_hour":{"utilization":30,"resets_at":"{{now.AddHours(3):O}}"}}
+                    "utilization":{"five_hour":{"utilization":30,"resets_at":"{{now.AddHours(3):O}}"} }
                   }
                 }
                 """);
@@ -321,7 +321,7 @@ public sealed class Pulse321Tests
             // Desktop usage history requires matching organizationUuid
             var histFile = Path.Combine(dir, "history.json");
             File.WriteAllText(histFile, $$"""
-                {"version":2,"samples":[{"org":"org-1","t":{{now.AddMinutes(-1).ToUnixTimeMilliseconds()}},"u":{"fh":33}}]}
+                {"version":2,"samples":[{"org":"org-1","t":{{now.AddMinutes(-1).ToUnixTimeMilliseconds()}},"u":{"fh":33} }]}
                 """);
             var dWins = ClaudeDesktopUsage.Windows(histFile, cacheBytes, now);
             Assert.Single(dWins);
@@ -347,7 +347,7 @@ public sealed class Pulse321Tests
             var credFile = Path.Combine(dir, ".credentials.json");
             var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
             File.WriteAllText(credFile, $$"""
-                {"claudeAiOauth":{"accessToken":"tok-abc","expiresAt":{{now.AddHours(2).ToUnixTimeMilliseconds()}}}}
+                {"claudeAiOauth":{"accessToken":"tok-abc","expiresAt":{{now.AddHours(2).ToUnixTimeMilliseconds()}} } }
                 """);
             var paths = new FakePaths { ClaudeCredentialFiles = [credFile] };
 
