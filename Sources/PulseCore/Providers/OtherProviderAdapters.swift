@@ -250,7 +250,7 @@ public struct OpenCodeProviderAdapter: ProviderAdapter {
         do {
             try await store.ingest(events: events, quotas: [], cursor: FileCursor(
                 filePath: dbURL.path, provider: .opencode, dev: 0, ino: 0, byteOffset: fingerprintSize,
-                fileSize: fingerprintSize, mtimeNs: mtimeNs, hasTUR: false), restated: false)
+                fileSize: fingerprintSize, mtimeNs: mtimeNs, hasTUR: false))
         } catch {
             return ProviderFetchResult(provider: .opencode, status: .stale, sourceLabel: "OpenCode 本地数据库",
                                        errorMessage: "用量未能保存", usageIssue: UsageLogSummary.issue(tool: "OpenCode", errors: [error.localizedDescription]))

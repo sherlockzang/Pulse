@@ -1,4 +1,4 @@
--- Pulse Unified Cross-Platform Database Schema (v5)
+-- Pulse Unified Cross-Platform Database Schema (v6)
 -- Compatible with macOS (libsqlite3) and future Windows (Microsoft.Data.Sqlite / WinUI 3)
 
 PRAGMA foreign_keys = ON;
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     value TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '5');
+INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '6');
 
 -- 1. Quota snapshots (strictly separated from usage events)
 CREATE TABLE IF NOT EXISTS quota_snapshots (
