@@ -94,6 +94,10 @@ public struct ProviderFetchResult: Sendable {
     public let errorMessage: String?
     public let diagnosticsDetail: String?
     public let codexAccounts: CodexAccountReport?
+    /// Set when some local logs could not be read, so the recorded usage may be too low.
+    public var usageIssue: String?
+    /// The adapter spaces out its own requests, so an old reading must not also slow down the local refresh.
+    public var pacesItself = false
 
     public init(
         provider: ProviderID,
@@ -103,7 +107,8 @@ public struct ProviderFetchResult: Sendable {
         retryAfter: Date? = nil,
         errorMessage: String? = nil,
         diagnosticsDetail: String? = nil,
-        codexAccounts: CodexAccountReport? = nil
+        codexAccounts: CodexAccountReport? = nil,
+        usageIssue: String? = nil
     ) {
         self.provider = provider
         self.status = status
@@ -113,6 +118,19 @@ public struct ProviderFetchResult: Sendable {
         self.errorMessage = errorMessage
         self.diagnosticsDetail = diagnosticsDetail
         self.codexAccounts = codexAccounts
+        self.usageIssue = usageIssue
+    }
+
+    func pacingItself() -> Self {
+        var copy = self
+        copy.pacesItself = true
+        return copy
+    }
+
+    func noting(usageIssue: String?) -> Self {
+        var copy = self
+        copy.usageIssue = usageIssue
+        return copy
     }
 }
 
@@ -125,169 +143,169 @@ public protocol ProviderAdapter: Sendable {
 // MARK: - Complete Network Transparency Registry
 
 public enum NetworkDisclosures {
-    public static let all: [NetworkEndpointDisclosure] = [
+    public static var all: [NetworkEndpointDisclosure] { [
         NetworkEndpointDisclosure(
             provider: .codex,
-            endpoint: "Codex 登录目录、AI Switcher/accounts.json 与已关联的 .aisw 配置",
-            purpose: "识别已登录账号和前台配置，备注仅保存在本机；不修改登录状态",
-            nature: "本机只读，可关闭自动复用",
+            endpoint: L("Codex 登录目录、AI Switcher/accounts.json 与已关联的 .aisw 配置"),
+            purpose: L("识别已登录账号和前台配置，备注仅保存在本机；不修改登录状态"),
+            nature: L("本机只读，可关闭自动复用"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .codex,
-            endpoint: "本地 ~/.codex/sessions/**/*.jsonl(.zst)",
-            purpose: "增量读取 token_usage_record 用量与 rate_limits 额度快照",
-            nature: "仅本地（默认）",
+            endpoint: L("本地 ~/.codex/sessions/**/*.jsonl(.zst)"),
+            purpose: L("增量读取 token_usage_record 用量与 rate_limits 额度快照"),
+            nature: L("仅本地（默认）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET https://chatgpt.com/backend-api/wham/usage",
-            purpose: "按已登录账号分别刷新 5 小时、周额度、Spark、积分和重置卡数",
-            nature: "内部端点（可选授权）",
+            purpose: L("按已登录账号分别刷新 5 小时、周额度、Spark、积分和重置卡数"),
+            nature: L("内部端点（可选授权）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
-            purpose: "只读查询重置卡到期时间（有卡时按需获取，通常缓存 1 小时，不兑换）",
-            nature: "内部端点（可选授权）",
+            purpose: L("只读查询重置卡到期时间（有卡时按需获取，通常缓存 1 小时，不兑换）"),
+            nature: L("内部端点（可选授权）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET https://chatgpt.com/backend-api/wham/profiles/me",
-            purpose: "可选读取跨设备累计 Token 与连续活跃天数",
-            nature: "内部端点（可选授权）",
+            purpose: L("可选读取跨设备累计 Token 与连续活跃天数"),
+            nature: L("内部端点（可选授权）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .antigravity,
             endpoint: "POST https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-            purpose: "读取套餐名称（如 Google AI Pro）与所属 Cloud 项目（缓存 1 小时）",
-            nature: "官方 Cloud Code 接口（读本机钥匙串）",
+            purpose: L("读取套餐名称（如 Google AI Pro）与所属 Cloud 项目（缓存 1 小时）"),
+            nature: L("官方 Cloud Code 接口（读本机钥匙串）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .antigravity,
             endpoint: "POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-            purpose: "读取 Gemini、Claude / GPT 和 Argon 的独立配额窗口",
-            nature: "官方 Cloud Code 接口（读本机钥匙串）",
+            purpose: L("读取 Gemini、Claude / GPT 和 Argon 的独立配额窗口"),
+            nature: L("官方 Cloud Code 接口（读本机钥匙串）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .antigravity,
-            endpoint: "本地 ~/.gemini/antigravity*/brain/**/transcript.jsonl + conversation_summaries.db",
-            purpose: "增量读取 Antigravity Token 用量与工作区归属（绝不存储对话内容）",
-            nature: "仅本地（默认）",
+            endpoint: L("本地 ~/.gemini/antigravity*/brain/**/transcript.jsonl + conversation_summaries.db"),
+            purpose: L("增量读取 Antigravity Token 用量与工作区归属（绝不存储对话内容）"),
+            nature: L("仅本地（默认）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .antigravity,
-            endpoint: "本机官方 agy usage --json / 状态栏快照",
-            purpose: "读取独立模型组配额（回退方案）",
-            nature: "官方 CLI（仅本机）",
+            endpoint: L("本机官方 agy usage --json / 状态栏快照"),
+            purpose: L("读取独立模型组配额（回退方案）"),
+            nature: L("官方 CLI（仅本机）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .deepseek,
-            endpoint: "本地 ~/.dsh/sessions/**/session[.vN].jsonl[.zstd]",
-            purpose: "增量读取 DeepSeek Harness (dsh) Token 用量与 TTFT/吞吐（不含正文）",
-            nature: "仅本地（默认）",
+            endpoint: L("本地 ~/.dsh/sessions/**/session[.vN].jsonl[.zstd]"),
+            purpose: L("增量读取 DeepSeek Harness (dsh) Token 用量与 TTFT/吞吐（不含正文）"),
+            nature: L("仅本地（默认）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .deepseek,
             endpoint: "GET https://api.deepseek.com/user/balance",
-            purpose: "查询 DeepSeek 按量 API 余额（赠送/充值分项）",
-            nature: "官方公开 API",
+            purpose: L("查询 DeepSeek 按量 API 余额（赠送/充值分项）"),
+            nature: L("官方公开 API"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .claude,
-            endpoint: "本地 ~/.claude/projects/**/*.jsonl（及 CLAUDE_CONFIG_DIR / 用户添加的目录）",
-            purpose: "按消息 ID/requestId 去重统计用量（区分 5m/1h 缓存写入）",
-            nature: "仅本地（默认）",
+            endpoint: L("本地 ~/.claude/projects/**/*.jsonl（及 CLAUDE_CONFIG_DIR / 用户添加的目录）"),
+            purpose: L("按消息 ID/requestId 去重统计用量（区分 5m/1h 缓存写入）"),
+            nature: L("仅本地（默认）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .claude,
-            endpoint: "本地 ~/.claude.json 和 ~/Library/Application Support/Claude/plan-usage-history.json",
-            purpose: "校验 CLI 账号或桌面版组织后读取近期订阅额度",
-            nature: "仅本地（需在设置中开启）",
+            endpoint: L("本地 ~/.claude.json 和 ~/Library/Application Support/Claude/plan-usage-history.json"),
+            purpose: L("校验 CLI 账号或桌面版组织后读取近期订阅额度"),
+            nature: L("仅本地（需在设置中开启）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .claude,
-            endpoint: "本地 ~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json",
-            purpose: "仅读取 cliSessionId，判断 Claude Desktop 内置 Claude Code 的日志是否可用（不读凭据与正文）",
-            nature: "仅本地（需在设置中开启）",
+            endpoint: L("本地 ~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json"),
+            purpose: L("仅读取 cliSessionId，判断 Claude Desktop 内置 Claude Code 的日志是否可用（不读凭据与正文）"),
+            nature: L("仅本地（需在设置中开启）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .claude,
             endpoint: "GET https://api.anthropic.com/api/oauth/usage",
-            purpose: "只读读取 5h / 7d / Sonnet / Fable / 超额消费（最少 1 分钟间隔）",
-            nature: "官方 OAuth 接口（读本机凭据）",
+            purpose: L("只读读取 5h / 7d / Sonnet / Fable / 超额消费（最少 1 分钟间隔）"),
+            nature: L("官方 OAuth 接口（读本机凭据）"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .gemini,
-            endpoint: "本地 ~/.gemini/tmp/*/chats/session-*.json[l]",
-            purpose: "增量读取 Gemini CLI 会话 Token 用量",
-            nature: "仅本地（默认）",
+            endpoint: L("本地 ~/.gemini/tmp/*/chats/session-*.json[l]"),
+            purpose: L("增量读取 Gemini CLI 会话 Token 用量"),
+            nature: L("仅本地（默认）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .opencode,
-            endpoint: "本地 ~/.local/share/opencode/opencode.db",
-            purpose: "只读查询 OpenCode Token 用量",
-            nature: "仅本地（默认）",
+            endpoint: L("本地 ~/.local/share/opencode/opencode.db"),
+            purpose: L("只读查询 OpenCode Token 用量"),
+            nature: L("仅本地（默认）"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .commandCode,
             endpoint: "GET https://api.commandcode.ai/alpha/whoami?limits=1 & /alpha/billing/credits",
-            purpose: "查询 Command Code 5h/7d 滚动额度或积分余额",
-            nature: "CLI Alpha 接口",
+            purpose: L("查询 Command Code 5h/7d 滚动额度或积分余额"),
+            nature: L("CLI Alpha 接口"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .tokenHarbor,
             endpoint: "GET https://tokenharbor.ai/api/cli/free-tier",
-            purpose: "查询 Token Harbor 免费/套餐额度余量",
-            nature: "官方 CLI 文档接口",
+            purpose: L("查询 Token Harbor 免费/套餐额度余量"),
+            nature: L("官方 CLI 文档接口"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .customCredits,
-            endpoint: "GET <用户配置网关>/v1/usage/by-model & /v1/usage/daily-credit",
-            purpose: "读取用户自定义网关积分用量",
-            nature: "用户自定义网关",
+            endpoint: L("GET <用户配置网关>/v1/usage/by-model & /v1/usage/daily-credit"),
+            purpose: L("读取用户自定义网关积分用量"),
+            nature: L("用户自定义网关"),
             requiresOptIn: true
         ),
         NetworkEndpointDisclosure(
             provider: .muse,
-            endpoint: "本机官方 muse usage --json & ~/.local/share/muse/sessions",
-            purpose: "读取 Muse 用量与额度",
-            nature: "官方 CLI / 仅本地",
+            endpoint: L("本机官方 muse usage --json & ~/.local/share/muse/sessions"),
+            purpose: L("读取 Muse 用量与额度"),
+            nature: L("官方 CLI / 仅本地"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET https://openrouter.ai/api/v1/models & https://open.er-api.com/v6/latest/USD",
-            purpose: "可选按日更新回退模型价格与实时汇率（失败时回退内置表）",
-            nature: "公开只读目录",
+            purpose: L("可选按日更新回退模型价格与实时汇率（失败时回退内置表）"),
+            nature: L("公开只读目录"),
             requiresOptIn: false
         ),
         NetworkEndpointDisclosure(
             provider: .codex,
             endpoint: "GET status.openai.com / status.claude.com / status.deepseek.com / status.cloud.google.com",
-            purpose: "读取上游服务状态与故障公告（5 分钟缓存）",
-            nature: "公开状态页",
+            purpose: L("读取上游服务状态与故障公告（5 分钟缓存）"),
+            nature: L("公开状态页"),
             requiresOptIn: false
         )
-    ]
+    ] }
 }
 
 // MARK: - Concrete Adapters

@@ -14,6 +14,8 @@ public struct UsageShareDocument: Codable, Sendable {
         public let creditsRemaining: Double?
         public let creditsUSD: Double?
         public let resetsAvailableCount: Int?
+        /// When the reading was taken, so readers can tell an old value from a live one.
+        public let capturedAt: Date?
 
         public init(
             poolId: String,
@@ -26,8 +28,10 @@ public struct UsageShareDocument: Codable, Sendable {
             runsOutAt: Date?,
             creditsRemaining: Double?,
             creditsUSD: Double?,
-            resetsAvailableCount: Int?
+            resetsAvailableCount: Int?,
+            capturedAt: Date? = nil
         ) {
+            self.capturedAt = capturedAt
             self.poolId = poolId
             self.poolName = poolName
             self.windowId = windowId
@@ -75,6 +79,8 @@ public struct UsageShareDocument: Codable, Sendable {
     public let todayTotalTokens: Int64
     public let todayEstimatedAPIEquivalentUSD: Double
     public let todayCacheSavingsUSD: Double
+    /// True when the estimate above leaves out models without a price.
+    public let todayHasUnpricedUsage: Bool?
     public let providers: [SharedProvider]
 
     public init(
@@ -83,8 +89,10 @@ public struct UsageShareDocument: Codable, Sendable {
         todayTotalTokens: Int64,
         todayEstimatedAPIEquivalentUSD: Double,
         todayCacheSavingsUSD: Double,
+        todayHasUnpricedUsage: Bool? = nil,
         providers: [SharedProvider]
     ) {
+        self.todayHasUnpricedUsage = todayHasUnpricedUsage
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
         self.todayTotalTokens = todayTotalTokens
@@ -119,17 +127,23 @@ public enum UsageSharingExporter {
             return
         }
         fchmod(fd, 0o600)
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
+        let complete = data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return true }
             var written = 0
             while written < raw.count {
                 let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
-                if n <= 0 { break }
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { return false }
                 written += n
             }
+            return fsync(fd) == 0
         }
-        fsync(fd)
         close(fd)
+        // A full disk must leave the previous file in place, not a truncated one.
+        guard complete else {
+            unlink(tempURL.path)
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
         if rename(tempURL.path, url.path) != 0 {
             unlink(tempURL.path)
             throw CocoaError(.fileWriteUnknown)
