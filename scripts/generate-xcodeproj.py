@@ -28,6 +28,8 @@ resource_files = [
     "Contracts/pricing-overrides.json",
     "Config/version.json",
     "Resources/AppIcon.icns",
+    "Resources/Localization/en.lproj",
+    "Resources/Localization/zh-Hans.lproj",
 ]
 
 all_sources = core_files + mac_files + widget_files + app_files + test_files
@@ -67,6 +69,7 @@ for f in all_sources + resource_files:
         ".sql": "text",
         ".json": "text.json",
         ".icns": "image.icns",
+        ".lproj": "folder",
     }.get(ext, "text")
     lines.append(f"\t\t{fid} /* {os.path.basename(f)} */ = {{isa = PBXFileReference; lastKnownFileType = {ftype}; path = \"{f}\"; sourceTree = SOURCE_ROOT; }};")
 lines.append("/* End PBXFileReference section */")

@@ -260,7 +260,8 @@ struct ClaudeDataSourceTests {
         #expect(result.windows.first?.sourceKind == "claude_usage_cache")
         let mismatch = json.replacingOccurrences(of: #"{"oauthAccount":{"accountUuid":"a"}"#, with: #"{"oauthAccount":{"accountUuid":"b"}"#)
         #expect(ClaudeUsageCache.windows(data: Data(mismatch.utf8), now: now).isEmpty)
-        #expect(ClaudeUsageCache.windows(data: Data(json.utf8), now: now.addingTimeInterval(1801)).isEmpty)
+        let later = await adapter(true).fetchQuota(now: now.addingTimeInterval(1801))
+        #expect(later.status == .stale && later.windows.first?.usedPercent == 42, "Old readings stay visible, but never as live")
         #expect(ClaudeUsageCache.windows(data: Data(json.utf8), now: now.addingTimeInterval(-1)).isEmpty)
     }
 
@@ -279,7 +280,7 @@ struct ClaudeDataSourceTests {
         #expect(result.windows.map(\.usedPercent) == [32.5, 0])
         #expect(result.windows.first?.sourceKind == "claude_statusline")
         #expect(ClaudeStatusLine.windows(home: fx.home, now: now.addingTimeInterval(60)).count == 1)
-        #expect(ClaudeStatusLine.windows(home: fx.home, now: now.addingTimeInterval(1801)).isEmpty)
+        #expect(ClaudeStatusLine.windows(home: fx.home, now: now.addingTimeInterval(1801)).map(\.windowId) == ["weekly"])
         let invalid = json.replacingOccurrences(of: "32.5", with: "101")
         _ = try ClaudeStatusLine.capture(Data(invalid.utf8), home: fx.home, now: now)
         #expect(ClaudeStatusLine.windows(home: fx.home, now: now).map(\.windowId) == ["weekly"])
@@ -300,8 +301,103 @@ struct ClaudeDataSourceTests {
         let local = await adapter.fetchQuota(now: now)
         #expect(local.windows.map(\.usedPercent) == [0, 12])
         #expect(local.windows.allSatisfy { $0.resetsAt == nil && $0.sourceKind == "claude_desktop_history" })
-        let expired = await adapter.fetchQuota(now: now.addingTimeInterval(1801))
-        #expect(expired.windows.isEmpty)
-        #expect(expired.sourceLabel != "Claude OAuth")
+        let old = await adapter.fetchQuota(now: now.addingTimeInterval(1801))
+        #expect(old.status == .stale)
+        #expect(old.windows.map(\.usedPercent) == [0, 12])
+        #expect(old.errorMessage?.contains("非实时") == true)
+        let nextWindow = await adapter.fetchQuota(now: now.addingTimeInterval(5 * 3600))
+        #expect(nextWindow.windows.map(\.windowId) == ["weekly"], "Five hours on, that window has certainly reset")
+    }
+
+    private static func usage(_ fiveHour: Double, reset: String, week: Double, weekReset: String) -> Data {
+        Data(#"{"five_hour":{"utilization":\#(fiveHour),"resets_at":"\#(reset)"},"seven_day":{"utilization":\#(week),"resets_at":"\#(weekReset)"}}"#.utf8)
+    }
+
+    @Test("A newer desktop record beats an older API snapshot and keeps the weekly reset time")
+    func newestReadingWins() async throws {
+        let fx = try Fixture(); defer { fx.cleanUp() }
+        let now = PulseDateHelpers.parseISO8601("2026-12-23T01:00:00Z")!
+        func desktop(_ hoursAgo: Double, _ session: Int, _ week: Int) throws {
+            let t = Int(now.addingTimeInterval(-hoursAgo * 3600).timeIntervalSince1970 * 1000)
+            try fx.write("home/.claude.json", #"{"oauthAccount":{"organizationUuid":"org"}}"#)
+            try fx.write("home/Library/Application Support/Claude/plan-usage-history.json",
+                         #"{"version":2,"samples":[{"t":\#(t),"org":"org","u":{"fh":\#(session),"sd":\#(week)}}]}"#)
+        }
+        let store = try makeStore(fx)
+        try await store.insertQuotaSnapshots(AdditionalQuotaMappers.fromClaudeOAuthUsage(
+            Self.usage(11, reset: "2026-12-21T17:00:00Z", week: 12, weekReset: "2026-12-23T14:00:00Z"), capturedAt: now.addingTimeInterval(-27 * 3600)))
+        let adapter = ClaudeProviderAdapter(store: store, http: FixedHTTP(status: 500, body: Data()), commandRunner: NoEnvRunner(keychainValue: nil),
+                                            autoAuthEnabled: { false }, sourceOptions: { .init(readUsageCache: true) }, home: fx.home)
+        try desktop(0.9, 8, 30)
+        let result = await adapter.fetchQuota(now: now)
+        #expect(result.windows.map(\.usedPercent) == [8, 30])
+        #expect(result.windows.first?.resetsAt == nil, "The earlier five-hour window is over, so its reset time says nothing")
+        #expect(result.windows.last?.resetsAt == PulseDateHelpers.parseISO8601("2026-12-23T14:00:00Z"))
+        #expect(result.status == .stale && result.pacesItself)
+
+        // The view model keeps one account per tool, so mixed sources must not look like two accounts.
+        _ = try ClaudeStatusLine.capture(Data(#"{"rate_limits":{"five_hour":{"used_percentage":9,"resets_at":\#(Int(now.timeIntervalSince1970) + 9000)}}}"#.utf8),
+                                         home: fx.home, now: now.addingTimeInterval(-60))
+        let mixed = await adapter.fetchQuota(now: now)
+        #expect(Set(mixed.windows.map(\.sourceKind)) == ["claude_statusline", "claude_desktop_history"])
+        let shown = ProviderQuotaState(provider: .claude, health: .init(provider: .claude, status: mixed.status, sourceLabel: mixed.sourceLabel), windows: mixed.windows)
+        #expect(shown.displayWindows.map(\.usedPercent) == [9, 30])
+        try FileManager.default.removeItem(at: ClaudeStatusLine.directory(home: fx.home))
+
+        try desktop(0.9, 8, 3)
+        let other = await adapter.fetchQuota(now: now)
+        #expect(other.windows.last?.usedPercent == 3)
+        #expect(other.windows.last?.resetsAt == nil, "Less used than before means it is not the same window")
+    }
+
+    private actor CountingHTTP: HTTPClientProtocol {
+        private(set) var calls = 0
+        private var replies: [(Int, Data)]
+        init(_ replies: [(Int, Data)]) { self.replies = replies }
+        func send(_ request: PulseHTTPRequest) async throws -> PulseHTTPResponse {
+            calls += 1
+            let reply = replies.count > 1 ? replies.removeFirst() : replies[0]
+            return PulseHTTPResponse(statusCode: reply.0, body: reply.1)
+        }
+    }
+
+    @Test("Online queries are not held back by local records, and a refused login is not asked twice")
+    func onlineQueries() async throws {
+        let fx = try Fixture(); defer { fx.cleanUp() }
+        let now = PulseDateHelpers.parseISO8601("2026-12-23T01:00:00Z")!
+        let line = #"{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":\#(Int(now.timeIntervalSince1970) + 9000)}}}"#
+        _ = try ClaudeStatusLine.capture(Data(line.utf8), home: fx.home, now: now.addingTimeInterval(-600))
+        let live = Self.usage(25, reset: "2026-12-23T03:30:00Z", week: 40, weekReset: "2026-12-27T00:00:00Z")
+        let http = CountingHTTP([(200, live), (401, Data())])
+        let token = #"{"claudeAiOauth":{"accessToken":"fixture-token","expiresAt":\#(Int(now.timeIntervalSince1970 + 7200) * 1000)}}"#
+        let adapter = ClaudeProviderAdapter(store: try makeStore(fx), http: http, commandRunner: NoEnvRunner(keychainValue: token),
+                                            autoAuthEnabled: { true }, home: fx.home)
+        let first = await adapter.fetchQuota(now: now)
+        #expect(first.windows.first?.usedPercent == 25, "A ten-minute-old local record must not hide the server's answer")
+        _ = await adapter.fetchQuota(now: now.addingTimeInterval(30))
+        #expect(await http.calls == 1, "At most one request a minute")
+
+        let refused = await adapter.fetchQuota(now: now.addingTimeInterval(70))
+        #expect(await http.calls == 2)
+        #expect(refused.windows.first?.usedPercent == 10 && refused.status == .normal, "Falls back to what is known")
+        _ = await adapter.fetchQuota(now: now.addingTimeInterval(200))
+        #expect(await http.calls == 2)
+        let expired = await adapter.fetchQuota(now: now.addingTimeInterval(7300))
+        #expect(await http.calls == 2, "An expired login is never sent")
+        #expect(expired.diagnosticsDetail?.contains("过期") == true)
+    }
+
+    @Test("Showing an old reading does not slow down the next local refresh")
+    func staleReadingsKeepTheirPace() async {
+        let coordinator = RefreshCoordinator()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var result = ProviderFetchResult(provider: .claude, status: .stale, sourceLabel: "")
+        result.pacesItself = true
+        for i in 0..<5 {
+            let t = t0.addingTimeInterval(Double(i) * 60)
+            #expect(await coordinator.claimRefresh(.claude, now: t, force: false))
+            let health = await coordinator.completeRefresh(.claude, result: result, interval: 60, now: t)
+            #expect(health.status == .stale)
+        }
     }
 }

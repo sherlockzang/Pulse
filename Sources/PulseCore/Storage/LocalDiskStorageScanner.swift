@@ -7,9 +7,9 @@ public enum StorageCleanupRisk: String, Sendable {
 
     public var localizedLabel: String {
         switch self {
-        case .safeToClear: "可安全清理"
-        case .reviewFirst: "需确认"
-        case .doNotClean: "请勿删除"
+        case .safeToClear: L("可安全清理")
+        case .reviewFirst: L("需确认")
+        case .doNotClean: L("请勿删除")
         }
     }
 }
@@ -34,13 +34,13 @@ public struct DiskStorageSnapshot: Equatable, Sendable {
 
     public func markdownReport() -> String {
         var lines = [
-            "# Pulse 本地 AI 存储报告",
+            L("# Pulse 本地 AI 存储报告"),
             "",
-            "- 扫描时间：\(PulseDateHelpers.formatLocalClock(scannedAt))",
-            "- 总占用：\(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))",
-            "- 总文件数：\(totalFiles)",
+            L("- 扫描时间：\(PulseDateHelpers.formatLocalClock(scannedAt))"),
+            L("- 总占用：\(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))"),
+            L("- 总文件数：\(totalFiles)"),
             "",
-            "| 工具 | 分类 | 路径 | 占用空间 | 文件数 | 清理建议 |",
+            L("| 工具 | 分类 | 路径 | 占用空间 | 文件数 | 清理建议 |"),
             "| --- | --- | --- | ---: | ---: | --- |"
         ]
         for c in categories {
@@ -54,17 +54,17 @@ public struct DiskStorageSnapshot: Equatable, Sendable {
 public enum LocalDiskStorageScanner {
     public static func scan(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> DiskStorageSnapshot {
         let targets: [(tool: String, cat: String, rel: String, risk: StorageCleanupRisk)] = [
-            ("Codex", "活跃会话日志", ".codex/sessions", .reviewFirst),
-            ("Codex", "归档会话日志", ".codex/archived_sessions", .safeToClear),
-            ("Codex", "认证与配置", ".codex/auth.json", .doNotClean),
-            ("Codex", "缓存与临时文件", ".codex/cache", .safeToClear),
-            ("Antigravity", "对话脑图与转录", ".gemini/antigravity/brain", .reviewFirst),
-            ("Antigravity", "历史会话库", ".gemini/antigravity/conversations", .reviewFirst),
-            ("Antigravity", "工作区摘要库", ".gemini/antigravity/conversation_summaries.db", .doNotClean),
-            ("DeepSeek (dsh)", "DSH 会话日志", ".dsh/sessions", .reviewFirst),
-            ("Claude Code", "项目会话日志", ".claude/projects", .reviewFirst),
-            ("Gemini CLI", "临时会话缓存", ".gemini/tmp", .safeToClear),
-            ("OpenCode", "本地 SQLite 数据库", ".local/share/opencode", .reviewFirst)
+            ("Codex", L("活跃会话日志"), ".codex/sessions", .reviewFirst),
+            ("Codex", L("归档会话日志"), ".codex/archived_sessions", .reviewFirst),
+            ("Codex", L("认证与配置"), ".codex/auth.json", .doNotClean),
+            ("Codex", L("缓存与临时文件"), ".codex/cache", .safeToClear),
+            ("Antigravity", L("对话脑图与转录"), ".gemini/antigravity/brain", .reviewFirst),
+            ("Antigravity", L("历史会话库"), ".gemini/antigravity/conversations", .reviewFirst),
+            ("Antigravity", L("工作区摘要库"), ".gemini/antigravity/conversation_summaries.db", .doNotClean),
+            ("DeepSeek (dsh)", L("DSH 会话日志"), ".dsh/sessions", .reviewFirst),
+            ("Claude Code", L("项目会话日志"), ".claude/projects", .reviewFirst),
+            ("Gemini CLI", L("会话记录与临时文件"), ".gemini/tmp", .reviewFirst),
+            ("OpenCode", L("本地 SQLite 数据库"), ".local/share/opencode", .reviewFirst)
         ]
 
         let fm = FileManager.default

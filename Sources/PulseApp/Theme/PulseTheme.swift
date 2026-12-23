@@ -11,48 +11,63 @@ enum PulseTheme {
 
     static let sapphire = Color(nsColor: .systemBlue)
     static let oceanTeal = Color(nsColor: .systemTeal)
-    static let irisIndigo = Color(nsColor: .systemIndigo)
     static let warmAmber = Color(nsColor: .systemOrange)
     static let coralRose = Color(nsColor: .systemRed)
     static let emerald = Color(nsColor: .systemGreen)
-    static let softViolet = Color(nsColor: .systemPurple)
     static let coolSlate = Color.secondary
 
     static let costGreen = emerald
     static let cacheTeal = oceanTeal
 
-    static let chartPalette: [Color] = [
-        sapphire,
-        oceanTeal,
-        irisIndigo,
-        warmAmber,
-        coralRose,
-        emerald,
-        softViolet,
-        coolSlate
+    // MARK: - Chart Series
+
+    /// Hues for categories, in an order whose neighbours stay apart for colour-blind readers. Light and dark
+    /// steps were each checked for contrast. Semantic colours above are not used to tell categories apart.
+    private static let seriesHues: [Color] = [
+        adaptive(0x257DE0, 0x338CED), // blue
+        adaptive(0xF47230, 0xE76624), // orange
+        adaptive(0x00B894, 0x00A888), // aqua
+        adaptive(0xF2A600, 0xD28E05), // yellow
+        adaptive(0xEE7FAC, 0xE24D8B), // magenta
+        adaptive(0x008A17, 0x0AAC23), // green
+        adaptive(0x6A4CE2, 0x9887EF), // violet
+        adaptive(0xEC4647, 0xEB6263)  // red
     ]
+    static let seriesCount = 8
+
+    static func seriesColor(_ slot: Int?) -> Color {
+        slot.map { seriesHues[$0 % seriesHues.count] } ?? Color(nsColor: .systemGray)
+    }
+
+    private static func adaptive(_ light: Int, _ dark: Int) -> Color {
+        func color(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+        }
+        let (day, night) = (color(light), color(dark))
+        return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? night : day })
+    }
 
     static func providerColor(_ pid: ProviderID) -> Color {
         switch pid {
-        case .codex: sapphire
-        case .antigravity: oceanTeal
-        case .deepseek: irisIndigo
-        case .claude: warmAmber
-        case .gemini: softViolet
-        case .opencode: emerald
+        case .codex: seriesColor(0)
+        case .antigravity: seriesColor(2)
+        case .deepseek: seriesColor(6)
+        case .claude: seriesColor(1)
+        case .gemini: seriesColor(4)
+        case .opencode: seriesColor(5)
         default: coolSlate
         }
     }
 
     static func companyColor(_ company: ModelCompany) -> Color {
         switch company {
-        case .openai: sapphire
-        case .google: oceanTeal
-        case .anthropic: warmAmber
-        case .deepseek: irisIndigo
-        case .xai: coolSlate
-        case .meta: Color.cyan
-        case .zai: Color.mint
+        case .openai: seriesColor(0)
+        case .google: seriesColor(2)
+        case .anthropic: seriesColor(1)
+        case .deepseek: seriesColor(6)
+        case .xai: seriesColor(7)
+        case .meta: seriesColor(4)
+        case .zai: seriesColor(5)
         case .other: Color.secondary
         }
     }
@@ -71,57 +86,53 @@ enum PulseTheme {
 
     static func localizedQuotaSource(_ raw: String) -> String {
         let lower = raw.lowercased()
-        if lower == "antigravity_official_cli" { return "官方 agy" }
+        if lower == "antigravity_official_cli" { return L("官方 agy") }
         if lower == "antigravity_cloudcode" { return "Google Cloud Code" }
+        if lower == "claude_desktop_history" { return L("Claude Desktop 本地记录") }
+        if lower == "claude_usage_cache" { return L("Claude Code 本地缓存") }
         if lower.contains("wham") || lower.contains("online") || lower.contains("api") || lower.contains("oauth") {
-            return "在线实时接口"
+            return L("在线实时接口")
         }
         if lower.contains("rollout") || lower.contains("local") {
-            return "本地会话日志"
+            return L("本地会话日志")
         }
         if lower.contains("statusline") || lower.contains("hook") {
-            return "状态栏 Hook"
+            return L("状态栏 Hook")
         }
         if lower.contains("manual") || lower.contains("import") {
-            return "手动导入"
+            return L("手动导入")
         }
         return raw.replacingOccurrences(of: "_", with: " ")
     }
 
     static func localizedEffort(_ raw: String) -> String {
         switch raw.lowercased() {
-        case "default", "": "标准"
-        case "minimal": "极简"
-        case "low": "低"
-        case "medium": "中"
-        case "high": "高"
-        case "xhigh", "max": "极高"
+        case "default", "": L("标准")
+        case "minimal": L("极简")
+        case "low": L("低")
+        case "medium": L("中")
+        case "high": L("高")
+        case "xhigh", "max": L("极高")
         default: raw
         }
     }
 
-    static func effortTint(_ raw: String) -> Color {
-        switch raw.lowercased() {
-        case "xhigh", "max": irisIndigo
-        case "high": sapphire
-        case "medium": oceanTeal
-        case "low": emerald
-        case "minimal": coolSlate
-        default: Color.secondary
-        }
+    /// A table exactly as tall as its rows, up to a limit after which it scrolls.
+    static func tableHeight(rows: Int, limit: CGFloat) -> CGFloat {
+        min(limit, CGFloat(max(rows, 2)) * 24 + 40)
     }
 
     static func quotaStatusBadge(remainingPercent: Double, isAtRisk: Bool) -> (text: String, color: Color) {
         if remainingPercent <= 0 {
-            return ("已耗尽", coralRose)
+            return (L("已耗尽"), coralRose)
         }
         if remainingPercent <= 15 {
-            return ("告急", coralRose)
+            return (L("告急"), coralRose)
         }
         if remainingPercent <= 30 || isAtRisk {
-            return ("注意", warmAmber)
+            return (L("注意"), warmAmber)
         }
-        return ("充裕", emerald)
+        return (L("充裕"), emerald)
     }
 }
 
@@ -131,10 +142,23 @@ struct QuotaProgressTrack: View {
     let tint: Color
 
     var body: some View {
-        ProgressView(value: min(1, max(0, fraction)))
-            .progressViewStyle(.linear)
-            .tint(tint)
-            .help(target.map { "均匀消耗参考值 " + quotaPercentage($0 * 100) } ?? "暂无周期参考值")
+        let value = min(1, max(0, fraction))
+        GeometryReader { geo in
+            Capsule().fill(.quaternary)
+            Capsule().fill(tint).frame(width: value > 0 ? max(geo.size.height, geo.size.width * value) : 0)
+            if let target, target > 0.01, target < 0.99 {
+                RoundedRectangle(cornerRadius: 1).fill(.primary.opacity(0.55))
+                    .frame(width: 2, height: geo.size.height + 4)
+                    .offset(x: geo.size.width * target - 1, y: -2)
+            }
+        }
+        .frame(height: 6)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .help(target.map { L("竖线：按时间均匀使用时应在 \(quotaPercentage($0 * 100))") } ?? L("没有重置时间，无法给出均匀使用的参考位置"))
+        .accessibilityElement()
+        .accessibilityLabel(L("额度进度"))
+        .accessibilityValue(quotaPercentage(value * 100))
     }
 }
 

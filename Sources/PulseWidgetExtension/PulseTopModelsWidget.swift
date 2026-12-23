@@ -11,10 +11,10 @@ struct PulseTopModelsWidget: Widget {
         StaticConfiguration(kind: kind, provider: PulseTimelineProvider()) { entry in
             PulseTopModelsWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
-                .widgetURL(URL(string: entry.snapshot.topModelsPeriodLabel == "近 30 天" ? "pulse://models-month" : "pulse://models"))
+                .widgetURL(URL(string: entry.snapshot.topModelsPeriodLabel == L("近 30 天") ? "pulse://models-month" : "pulse://models"))
         }
-        .configurationDisplayName("热门模型")
-        .description("展示近期消耗最高的 AI 模型排行与占比。")
+        .configurationDisplayName(L("热门模型"))
+        .description(L("展示近期消耗最高的 AI 模型排行与占比。"))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -26,8 +26,8 @@ struct PulseDailyModelsWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
                 .widgetURL(URL(string: "pulse://models-today"))
         }
-        .configurationDisplayName("今日模型")
-        .description("按今日 Token 用量排序，点按可查看全部模型。")
+        .configurationDisplayName(L("今日模型"))
+        .description(L("按今日 Token 用量排序，点按可查看全部模型。"))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -51,16 +51,16 @@ private struct PulseTopModelsWidgetView: View {
         let models = Array(ranking.prefix(limit))
 
         if !entry.isCurrentDay && snap.updatedAt != .distantPast {
-            PulseWidgetEmptyView(symbol: "calendar", message: "新的一天，点按刷新")
+            PulseWidgetEmptyView(symbol: "calendar", message: L("新的一天，点按刷新"))
         } else if models.isEmpty {
-            PulseWidgetEmptyView(symbol: "cpu", message: "暂无模型用量记录")
+            PulseWidgetEmptyView(symbol: "cpu", message: L("暂无模型用量记录"))
         } else {
             VStack(alignment: .leading, spacing: family == .systemLarge ? 12 : 7) {
                 HStack(spacing: 4) {
-                    Text(today ? "今日模型" : "热门模型")
+                    Text(today ? L("今日模型") : L("热门模型"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text(today ? "· 按用量" : "· \(snap.topModelsPeriodLabel)")
+                    Text("· " + (today ? L("按用量") : Localization.text(snap.topModelsPeriodLabel)))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
                     Spacer(minLength: 0)
@@ -79,9 +79,9 @@ private struct PulseTopModelsWidgetView: View {
                 if family == .systemLarge {
                     Divider()
                     HStack {
-                        Text(today ? "今日用量" : snap.topModelsPeriodLabel + "用量")
+                        Text(today ? L("今日用量") : L("\(Localization.text(snap.topModelsPeriodLabel))用量"))
                         Spacer()
-                        let total = today ? snap.todayTotalTokens : (snap.topModelsPeriodLabel == "近 30 天" ? snap.last30dTokens : snap.last7dTokens)
+                        let total = today ? snap.todayTotalTokens : (snap.topModelsPeriodLabel == PulseWidgetSnapshot.last30DaysLabel ? snap.last30dTokens : snap.last7dTokens)
                         Text(PulseWidgetFormat.tokens(total, unitStyle: snap.tokenUnitStyle)).monospacedDigit()
                     }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
@@ -99,7 +99,7 @@ private struct ModelShareBarRow: View {
 
     var body: some View {
         let share = max(0, min(100, model.sharePercent)) / 100.0
-        let barColor = PulseWidgetTheme.modelColor(index: index)
+        let barColor = PulseWidgetTheme.modelColor(model, rank: index)
 
         VStack(alignment: .leading, spacing: compact ? 3 : 4) {
             HStack(spacing: 5) {
@@ -118,7 +118,7 @@ private struct ModelShareBarRow: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
-                Text(String(format: "%.0f%%", model.sharePercent))
+                Text(PulseWidgetFormat.share(model.sharePercent))
                     .font(.system(size: compact ? 10 : 10, weight: .semibold, design: .rounded))
                     .foregroundStyle(compact ? .secondary : .tertiary)
                     .monospacedDigit()

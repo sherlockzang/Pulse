@@ -710,7 +710,7 @@ struct PulseCoreTests {
         sqlite3_close(handle)
 
         let store = try PulseSQLiteStore(databaseURL: dbURL)
-        #expect(await store.schemaVersion() == 4)
+        #expect(await store.schemaVersion() == PulseSQLiteStore.targetSchemaVersion)
         #expect(try await store.quotaSnapshotCount() == 1) // deduped during migration!
         let rules = try await store.fetchCustomPricingRules()
         #expect(rules.count == 1)
@@ -1018,7 +1018,7 @@ struct PulseCoreTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Contracts/schema.sql")
         let schema = try String(contentsOf: schemaURL, encoding: .utf8)
-            .replacingOccurrences(of: "'4'", with: "'3'")
+            .replacingOccurrences(of: "'5'", with: "'3'")
         #expect(sqlite3_exec(handle, schema, nil, nil, nil) == SQLITE_OK)
         let seed = """
         INSERT INTO usage_events (event_id, provider_id, account_hash, source_kind, session_id, model_id, timestamp_epoch, local_day, local_hour, input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, reasoning_output_tokens, total_tokens, reasoning_included_in_output, is_api_billed)
@@ -1035,7 +1035,7 @@ struct PulseCoreTests {
         sqlite3_close(handle)
 
         let store = try PulseSQLiteStore(databaseURL: dbURL)
-        #expect(await store.schemaVersion() == 4)
+        #expect(await store.schemaVersion() == PulseSQLiteStore.targetSchemaVersion)
         let remaining = try await store.fetchUsageEvents(from: Date(timeIntervalSince1970: 0), to: Date(timeIntervalSince1970: 2_000_000_000))
         #expect(remaining.count == 2)
         #expect(remaining.contains { $0.provider == .antigravity })
@@ -1101,6 +1101,19 @@ struct PulseCoreTests {
         #expect(sess.modelsUsed[0].modelId == "gpt-6.3-astra")
         #expect(sess.cacheSavingsUSD > 0)
         #expect(abs(sess.cacheHitRate - (900.0 / 1300.0)) < 0.0001)
+    }
+
+    @Test("A widget snapshot keeps the language, and one from an older version without it can still be read")
+    func widgetSnapshotLanguage() throws {
+        let made = PulseWidgetSnapshot(updatedAt: Date(timeIntervalSince1970: 100), todayTotalTokens: 1, todayEstimatedAPIEquivalentUSD: 0, language: "en")
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let data = try encoder.encode(made)
+        #expect(try decoder.decode(PulseWidgetSnapshot.self, from: data).language == "en")
+        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old["language"] = nil
+        let read = try decoder.decode(PulseWidgetSnapshot.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(read.language == nil)
+        #expect(read.todayTotalTokens == 1)
     }
 
     @Test("PulseWidgetSnapshot v2 round-trip, store fallback, and schema guard")

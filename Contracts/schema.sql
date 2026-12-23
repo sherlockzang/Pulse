@@ -1,4 +1,4 @@
--- Pulse Unified Cross-Platform Database Schema (v3)
+-- Pulse Unified Cross-Platform Database Schema (v5)
 -- Compatible with macOS (libsqlite3) and future Windows (Microsoft.Data.Sqlite / WinUI 3)
 
 PRAGMA foreign_keys = ON;
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     value TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '4');
+INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '5');
 
 -- 1. Quota snapshots (strictly separated from usage events)
 CREATE TABLE IF NOT EXISTS quota_snapshots (
@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS file_cursors (
     last_model TEXT,
     last_cwd TEXT,
     last_account_hash TEXT,
+    resume_state TEXT, -- v5, optional: parser context for appended logs
     updated_at_epoch REAL NOT NULL
 );
 
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 
 -- 8. Alert deduplication & quota reset baselines
+-- threshold_kind 'cycle' is not an alert. It marks when the current reset cycle of a window began (one row per window).
 CREATE TABLE IF NOT EXISTS alert_dedup (
     dedup_key TEXT PRIMARY KEY,
     provider_id TEXT NOT NULL,

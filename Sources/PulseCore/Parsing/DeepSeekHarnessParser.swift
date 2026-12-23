@@ -101,20 +101,21 @@ public struct DeepSeekHarnessParser: Sendable {
         return nil
     }
 
+    static func isUnchanged(_ url: URL, since cursor: FileCursor?) -> Bool {
+        guard let cursor, let st = statFile(at: url.path) else { return false }
+        return cursor.dev == st.dev && cursor.ino == st.ino && cursor.fileSize == st.size && cursor.mtimeNs == st.mtimeNs
+    }
+
     public func parseFile(
         at url: URL,
         previousCursor: FileCursor?,
         existingMessageOwners: [String: String] = [:]
     ) throws -> DshParsedBatch? {
         guard let st = Self.statFile(at: url.path) else { return nil }
-        if let prev = previousCursor,
-           prev.dev == st.dev, prev.ino == st.ino,
-           prev.fileSize == st.size, prev.mtimeNs == st.mtimeNs {
-            return nil
-        }
+        if Self.isUnchanged(url, since: previousCursor) { return nil }
 
         let isZstd = url.lastPathComponent.hasSuffix(".zstd")
-        if isZstd && zstd == nil { return nil }
+        if isZstd && zstd == nil { throw CodexLogError.decompressorUnavailable }
 
         let fallbackSessionId = Self.stripSessionPrefix(url.deletingLastPathComponent().lastPathComponent)
         var sessionId = fallbackSessionId
@@ -318,7 +319,10 @@ public struct DeepSeekHarnessParser: Sendable {
             try zstd.streamChunks(url: url, onChunk: feedChunk)
         } else {
             let fd = Darwin.open(url.path, O_RDONLY)
-            guard fd >= 0 else { return nil }
+            guard fd >= 0 else {
+                if errno == ENOENT { return nil }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             defer { Darwin.close(fd) }
             var readBuf = [UInt8](repeating: 0, count: 65_536)
             readBuf.withUnsafeMutableBufferPointer { rawBuf in

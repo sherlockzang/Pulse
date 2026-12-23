@@ -105,14 +105,12 @@ public struct ClaudeJSONLParser: Sendable {
             let event: UsageEvent
         }
         var bestByKey: [String: Record] = [:]
-        var idx = 0
-        for line in data.split(separator: 0x0A) {
-            idx += 1
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+        data.forEachLine(containing: "\"usage\"") { idx, line in
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   (obj["type"] as? String) == "assistant",
                   let msg = obj["message"] as? [String: Any],
                   let usage = msg["usage"] as? [String: Any],
-                  let ts = PulseDateHelpers.parseISO8601(obj["timestamp"] as? String) else { continue }
+                  let ts = PulseDateHelpers.parseISO8601(obj["timestamp"] as? String) else { return }
 
             let msgId = (msg["id"] as? String) ?? "\(sessionId):\(idx)"
             let reqId = (obj["requestId"] as? String) ?? ""
@@ -130,7 +128,7 @@ public struct ClaudeJSONLParser: Sendable {
             let out = Self.int64(usage["output_tokens"])
             let inclusiveIn = rawIn + cacheRead + effectiveCacheWrite
             let total = inclusiveIn + out
-            guard total > 0 else { continue }
+            guard total > 0 else { return }
 
             let cwd = (obj["cwd"] as? String) ?? projectPath
             let ev = UsageEvent(
@@ -204,8 +202,8 @@ public struct GeminiCLISessionParser: Sendable {
         return files.sorted { $0.path < $1.path }
     }
 
-    public func parseFile(at url: URL) -> [UsageEvent] {
-        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return [] }
+    public func parseFile(at url: URL) throws -> [UsageEvent] {
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
         let projectDir = url.deletingLastPathComponent().deletingLastPathComponent()
         let projectRootFile = projectDir.appendingPathComponent(".project_root")
         let projectPath = (try? String(contentsOf: projectRootFile, encoding: .utf8))?
@@ -400,22 +398,20 @@ public struct CommandCodeJSONLParser: Sendable {
         return out.sorted { $0.path < $1.path }
     }
 
-    public func parseFile(at url: URL) -> [UsageEvent] {
-        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return [] }
+    public func parseFile(at url: URL) throws -> [UsageEvent] {
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
         let sessionId = url.deletingPathExtension().lastPathComponent
         var events: [UsageEvent] = []
-        var idx = 0
-        for line in data.split(separator: 0x0A) {
-            idx += 1
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+        data.forEachLine(containing: "\"usage\"") { idx, line in
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let usage = obj["usage"] as? [String: Any],
-                  let ts = PulseDateHelpers.parseISO8601(obj["timestamp"] as? String) else { continue }
+                  let ts = PulseDateHelpers.parseISO8601(obj["timestamp"] as? String) else { return }
             let inputInclusive = (usage["inputTokens"] as? NSNumber).map { max(0, $0.int64Value) } ?? 0
             let cacheRead = (usage["cacheReadTokens"] as? NSNumber).map { max(0, $0.int64Value) } ?? 0
             let cacheWrite = (usage["cacheWriteTokens"] as? NSNumber).map { max(0, $0.int64Value) } ?? 0
             let output = (usage["outputTokens"] as? NSNumber).map { max(0, $0.int64Value) } ?? 0
             let total = inputInclusive + output
-            guard total > 0 else { continue }
+            guard total > 0 else { return }
             let model = (obj["model"] as? String) ?? "commandcode-unknown"
             events.append(UsageEvent(
                 eventId: "cmd:\(sessionId):\(idx)",

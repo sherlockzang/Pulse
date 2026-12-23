@@ -15,10 +15,10 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Codable, Se
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .dualCompact: "图标 + 并列数值（推荐）"
-        case .singlePrimary: "单平台主指标"
-        case .iconOnly: "仅图标"
-        case .withTodayStats: "附加今日 Token 与估值"
+        case .dualCompact: L("图标 + 并列数值（推荐）")
+        case .singlePrimary: L("单平台主指标")
+        case .iconOnly: L("仅图标")
+        case .withTodayStats: L("附加今日 Token 与估值")
         }
     }
 }
@@ -27,9 +27,46 @@ enum MenuBarDensity: String, CaseIterable {
     case standard, compact, minimal
     var title: String {
         switch self {
-        case .standard: "标准"
-        case .compact: "精简"
-        case .minimal: "极简"
+        case .standard: L("标准")
+        case .compact: L("精简")
+        case .minimal: L("极简")
+        }
+    }
+}
+
+/// How each tool is marked in the menu bar.
+enum MenuBarIconStyle: String, CaseIterable {
+    case logo, letters, none
+    var title: String {
+        switch self {
+        case .logo: L("图标")
+        case .letters: L("缩写")
+        case .none: L("不显示")
+        }
+    }
+}
+
+/// What follows the tools when today's usage is shown.
+enum MenuBarTodayStats: String, CaseIterable {
+    case tokensAndCost, tokens, cost
+    var title: String {
+        switch self {
+        case .tokensAndCost: L("Token 和估值")
+        case .tokens: L("只显示 Token")
+        case .cost: L("只显示估值")
+        }
+    }
+}
+
+/// The symbol that stands for Pulse when no tool is shown.
+enum MenuBarSymbol: String, CaseIterable {
+    case bars = "chart.bar.fill", wave = "waveform.path.ecg", gauge = "gauge.with.dots.needle.50percent", ring = "circle.dashed"
+    var title: String {
+        switch self {
+        case .bars: L("柱形")
+        case .wave: L("波形")
+        case .gauge: L("仪表")
+        case .ring: L("圆环")
         }
     }
 }
@@ -41,8 +78,15 @@ public enum UsageValueMode: String, CaseIterable, Identifiable, Codable, Sendabl
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .remaining: "剩余比例"
-        case .used: "已用比例"
+        case .remaining: L("剩余比例")
+        case .used: L("已用比例")
+        }
+    }
+    /// The word after a percentage. English writes it in lower case there.
+    var suffix: String {
+        switch self {
+        case .remaining: Localization.isEnglish ? "left" : L("剩余")
+        case .used: Localization.isEnglish ? "used" : L("已用")
         }
     }
 }
@@ -51,6 +95,13 @@ public enum UsageValueMode: String, CaseIterable, Identifiable, Codable, Sendabl
 @Observable
 public final class PulsePreferences {
     private let defaults: UserDefaults
+
+    /// Views rebuild when this changes, because every text depends on it.
+    public private(set) var language: AppLanguage
+    func setLanguage(_ language: AppLanguage) {
+        language.apply(to: defaults)
+        self.language = language
+    }
 
     public var displayStyle: MenuBarDisplayStyle {
         didSet { defaults.set(displayStyle.rawValue, forKey: "menuBar.displayStyle") }
@@ -70,11 +121,37 @@ public final class PulsePreferences {
     public var wakeRefreshEnabled: Bool {
         didSet { defaults.set(wakeRefreshEnabled, forKey: "refresh.onWake") }
     }
+    /// Switches between US dollars and the other currency the user last chose.
+    public func toggleCurrency() {
+        currency = currency == .USD ? localCurrency : .USD
+    }
+    public var localCurrency: CurrencyCode {
+        currency != .USD ? currency : CurrencyCode(rawValue: defaults.string(forKey: "display.localCurrency") ?? "") ?? .CNY
+    }
+
     public var currency: CurrencyCode {
-        didSet { defaults.set(currency.rawValue, forKey: "display.currency") }
+        didSet {
+            defaults.set(currency.rawValue, forKey: "display.currency")
+            if let local = [currency, oldValue].first(where: { $0 != .USD }) {
+                defaults.set(local.rawValue, forKey: "display.localCurrency")
+            }
+        }
     }
     var menuBarDensity: MenuBarDensity {
         didSet { defaults.set(menuBarDensity.rawValue, forKey: "menuBar.density") }
+    }
+    var menuBarIconStyle: MenuBarIconStyle {
+        didSet { defaults.set(menuBarIconStyle.rawValue, forKey: "menuBar.iconStyle") }
+    }
+    var menuBarTodayStats: MenuBarTodayStats {
+        didSet { defaults.set(menuBarTodayStats.rawValue, forKey: "menuBar.todayStats") }
+    }
+    var menuBarSymbol: MenuBarSymbol {
+        didSet { defaults.set(menuBarSymbol.rawValue, forKey: "menuBar.symbol") }
+    }
+    /// Codex accounts shown side by side. Empty shows the one that Pulse follows or that is pinned.
+    var menuBarAccounts: [String] {
+        didSet { defaults.set(menuBarAccounts, forKey: "menuBar.codexAccounts") }
     }
     private var accountLabels: [String: Bool] {
         didSet { defaults.set(accountLabels, forKey: "menuBar.accountLabels") }
@@ -85,6 +162,12 @@ public final class PulsePreferences {
     }
     public var compactMenuBar: Bool {
         didSet { defaults.set(compactMenuBar, forKey: "menuBar.compact") }
+    }
+    var dashboardLayout: DashboardLayout {
+        didSet {
+            if dashboardLayout == .standard { defaults.removeObject(forKey: "dashboard.overviewLayout") }
+            else { defaults.set(dashboardLayout.saved, forKey: "dashboard.overviewLayout") }
+        }
     }
     public var trackedProviders: Set<ProviderID> {
         didSet { defaults.set(trackedProviders.map(\.rawValue).sorted(), forKey: "providers.tracked") }
@@ -181,6 +264,7 @@ public final class PulsePreferences {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.language = AppLanguage.saved(in: defaults, hasEarlierData: true)
         self.codexMenuPin = defaults.string(forKey: "codex.menuAccount")
         self.codexNotes = defaults.dictionary(forKey: "codex.accountNotes") as? [String: String] ?? [:]
         self.displayStyle = MenuBarDisplayStyle(rawValue: defaults.string(forKey: "menuBar.displayStyle") ?? "") ?? .dualCompact
@@ -192,7 +276,12 @@ public final class PulsePreferences {
         self.wakeRefreshEnabled = defaults.object(forKey: "refresh.onWake") as? Bool ?? true
         self.currency = CurrencyCode(rawValue: defaults.string(forKey: "display.currency") ?? "") ?? .USD
         self.menuBarDensity = MenuBarDensity(rawValue: defaults.string(forKey: "menuBar.density") ?? "") ?? .standard
+        self.menuBarIconStyle = MenuBarIconStyle(rawValue: defaults.string(forKey: "menuBar.iconStyle") ?? "") ?? .logo
+        self.menuBarTodayStats = MenuBarTodayStats(rawValue: defaults.string(forKey: "menuBar.todayStats") ?? "") ?? .tokensAndCost
+        self.menuBarSymbol = MenuBarSymbol(rawValue: defaults.string(forKey: "menuBar.symbol") ?? "") ?? .bars
+        self.menuBarAccounts = defaults.stringArray(forKey: "menuBar.codexAccounts") ?? []
         self.accountLabels = defaults.dictionary(forKey: "menuBar.accountLabels") as? [String: Bool] ?? [:]
+        self.dashboardLayout = DashboardLayout(saved: defaults.stringArray(forKey: "dashboard.overviewLayout"))
         self.compactMenuBar = defaults.object(forKey: "menuBar.compact") as? Bool ?? false
 
         if let rawTracked = defaults.stringArray(forKey: "providers.tracked") {
@@ -273,7 +362,7 @@ public final class PulsePreferences {
         self.claudeExtraLogRoots = defaults.stringArray(forKey: "claude.extraLogRoots") ?? []
         self.sharingEnabled = defaults.bool(forKey: "sharing.usageJSON.enabled")
         self.customGatewayURL = defaults.string(forKey: "customCredits.baseURL") ?? ""
-        self.customGatewayName = defaults.string(forKey: "customCredits.displayName") ?? "自定义积分网关"
+        self.customGatewayName = defaults.string(forKey: "customCredits.displayName") ?? L("自定义积分网关")
         self.customGatewayWeeklyLimit = defaults.string(forKey: "customCredits.weeklyLimit") ?? ""
         self.customGatewayMonthlyLimit = defaults.string(forKey: "customCredits.monthlyLimit") ?? ""
         self.gatewayDerive = defaults.bool(forKey: "customCredits.derive")
@@ -321,9 +410,23 @@ public final class PulseAppState {
     public private(set) var todaySummary: TodayMenuSummary = .empty
     public private(set) var recent30dByProvider: [ProviderID: (tokens: Int64, sessions: Int)] = [:]
     public private(set) var providersWithUsageEvents: Set<ProviderID> = []
-    public private(set) var lifetimeStats: LifetimeOverviewStats = .empty
-    public private(set) var activeReport: AnalyticsReport = .empty
+    public private(set) var lifetimeStats: LifetimeOverviewStats = .empty {
+        didSet { if !lifetimeStats.modelRanking.isEmpty { modelRanking = lifetimeStats.modelRanking } }
+    }
+    /// Models by all recorded usage. Outlives the closed dashboard, because the popover and widgets take their colours from it.
+    private(set) var modelRanking: [String] = []
+    public private(set) var activeReport: AnalyticsReport = .empty {
+        didSet { sessionScan = SessionScan(activeReport.sessions) }
+    }
+    private(set) var sessionScan = SessionScan()
     public private(set) var unfilteredRangeReport: AnalyticsReport = .empty
+    /// The period before the selected one, under the same filters. Nil when it is not fully covered by records.
+    private(set) var previousPeriod: (range: DateInterval, name: String, use: ModelUse)?
+    /// Where the change since that period came from.
+    private(set) var growth: GrowthAnalysis?
+    private(set) var advice: [UsageAdvice] = []
+    /// What the price comparison offers first: the models used most and the newest of each large company.
+    private(set) var suggestedTargets: [String] = []
     public private(set) var heatmapCells: [DailyHeatmapCell] = []
     public private(set) var serviceStatuses: [ProviderServiceStatus] = []
     public private(set) var exchangeRates: [CurrencyCode: Double] = LiveExchangeRateStore.loadCachedRates()
@@ -348,10 +451,43 @@ public final class PulseAppState {
     public private(set) var lastUpdatedAt: Date?
     public private(set) var dbCursorCount = 0
     public private(set) var dbEventCount = 0
-    public private(set) var notificationPermissionLabel = "未请求"
+    private(set) var notificationPermission = NotificationPermission.unknown
+    var notificationPermissionLabel: String { notificationPermission.title }
+    private(set) var recentAlerts: [SentAlert] = []
     public private(set) var launchAtLoginEnabled = false
     public private(set) var launchAtLoginRequiresApproval = false
-    public private(set) var lastErrorMessage: String?
+    private var usageIssues: [ProviderID: String] = [:]
+    private var failures: [Operation: String] = [:]
+    private var dismissedNotices: Set<String> = []
+
+    /// Work whose failure leaves something on screen incomplete or unchanged.
+    private enum Operation: String {
+        case loadState = "本地数据读取失败，部分内容可能不完整"
+        case report = "用量统计未能更新，当前显示的是上一次的结果"
+        case save = "更改未能保存"
+        case clearing = "未能清除本地数据，已有数据保持不变"
+        case launchAtLogin = "开机自启设置失败"
+    }
+
+    private func record(_ operation: Operation, _ error: (any Error)?) {
+        let text = error.map { L("\(Localization.text(operation.rawValue))：\($0.localizedDescription)") }
+        if failures[operation] != text { failures[operation] = text }
+        if let text { dismissedNotices.remove(text) }
+    }
+
+    var dataNotices: [DataNotice] {
+        var texts: [String] = []
+        switch store.recovery {
+        case .none: break
+        case .restoredBackup: texts.append(L("本地数据库已损坏，已从最近的备份恢复。备份之后的用量会从原始日志重新读取。"))
+        case .startedEmpty: texts.append(L("本地数据库已损坏且没有可用备份，已重新建立。仍保留在本机的日志会重新读取，更早的记录可能缺失。"))
+        }
+        texts += preferences.providerOrder.compactMap { usageIssues[$0].map(Localization.display) }
+        texts += failures.sorted { $0.key.rawValue < $1.key.rawValue }.map(\.value)
+        return texts.filter { !dismissedNotices.contains($0) }.map { DataNotice(id: $0, text: $0) }
+    }
+
+    func dismissNotice(_ notice: DataNotice) { dismissedNotices.insert(notice.id) }
 
     private static let savedRangeKey = "dashboard.lastCustomInterval"
     private static let savedPresetKey = "dashboard.selectedRangePreset"
@@ -374,12 +510,24 @@ public final class PulseAppState {
         guard rangeHeatmap, selectedRangePreset == .custom, activeReport.endDate > activeReport.startDate else { return Date() }
         return min(Date(), activeReport.endDate.addingTimeInterval(-1))
     }
-    var visibleDays: [DailyHeatmapCell] {
+    /// The part of the calendar the current filter covers. Nil when the calendar ignores the date filter.
+    var heatmapRange: DateInterval? {
+        guard rangeHeatmap, selectedRangePreset != .all, activeReport.endDate > activeReport.startDate else { return nil }
+        return DateInterval(start: activeReport.startDate, end: activeReport.endDate)
+    }
+    /// Every day the calendar draws. Days outside the selected range are context and are drawn faintly.
+    var calendarDays: [DailyHeatmapCell] {
+        guard heatmapRange != nil else { return visibleDays }
+        return days(heatmapCells.replacing(with: activeReport.days))
+    }
+    /// The days that belong to the current filter.
+    var visibleDays: [DailyHeatmapCell] { days(rangeHeatmap ? activeReport.days : heatmapCells) }
+    private func days(_ cells: [DailyHeatmapCell]) -> [DailyHeatmapCell] {
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: heatmapAnchor)
         let count = 364 + (cal.component(.weekday, from: anchor) + 5) % 7
         let first = cal.date(byAdding: .day, value: -count, to: anchor) ?? anchor
-        return (rangeHeatmap ? activeReport.days : heatmapCells).filter { $0.date >= first && $0.date <= anchor }
+        return cells.filter { $0.date >= first && $0.date <= anchor }
     }
     private var heatmapSelection: UsageSelection?
     var currentSelection: UsageSelection {
@@ -589,15 +737,11 @@ public final class PulseAppState {
 
         Task {
             await loadCachedState()
-            notificationPermissionLabel = await NotificationService.authorizationStatus()
+            notificationPermission = await NotificationService.permission()
             await refreshAll(force: true)
             await refreshServiceStatuses(force: false)
-            if !PricingEngine.isOpenRouterCacheFresh() {
-                await syncOpenRouterPricing()
-            }
-            if !LiveExchangeRateStore.isCacheFresh() {
-                await syncExchangeRates()
-            }
+            await syncCataloguesIfStale()
+            await compactQuotaHistory()
             updater.performLaunchCheckIfNeeded()
         }
 
@@ -608,6 +752,8 @@ public final class PulseAppState {
                 await self.reloadReports()
                 await self.refreshWidgetSnapshot()
                 self.writeSharedUsageJSONIfEnabled()
+                await self.compactQuotaHistory()
+                await self.syncCataloguesIfStale()
             }
         }
 
@@ -656,6 +802,7 @@ public final class PulseAppState {
                     self.isOnline = true
                     await self.coordinator.resetBackoff()
                     await self.refreshAll(force: true)
+                    await self.syncCataloguesIfStale()
                 }
             },
             onConnectivityChanged: { [weak self] online in
@@ -666,6 +813,16 @@ public final class PulseAppState {
         )
         lifecycleMonitor?.start()
         restartCadenceLoop()
+    }
+
+    /// Prices and exchange rates age while the app keeps running for days, and new models would stay unpriced.
+    private func syncCataloguesIfStale() async {
+        if !PricingEngine.isOpenRouterCacheFresh() { await syncOpenRouterPricing() }
+        if !LiveExchangeRateStore.isCacheFresh() { await syncExchangeRates() }
+    }
+
+    private func compactQuotaHistory() async {
+        _ = try? await store.compactQuotaHistory(before: Date().addingTimeInterval(-2 * 86_400))
     }
 
     public func stop() {
@@ -743,8 +900,9 @@ public final class PulseAppState {
             dbEventCount = (try? await store.eventCount()) ?? 0
             await reloadReports()
             await refreshWidgetSnapshot()
+            record(.loadState, nil)
         } catch {
-            lastErrorMessage = error.localizedDescription
+            record(.loadState, error)
         }
     }
 
@@ -835,9 +993,12 @@ public final class PulseAppState {
             now: now
         )
         try? await store.upsertHealth(health)
-        let localClaudeCache = ["claude_usage_cache", "claude_statusline", "claude_desktop_history"].contains(result.windows.first?.sourceKind ?? "")
-        if !localClaudeCache && !result.windows.isEmpty && result.windows != quotaStates[provider]?.windows {
-            try? await store.insertQuotaSnapshots(result.windows)
+        if usageIssues[provider] != result.usageIssue { usageIssues[provider] = result.usageIssue }
+        let localClaudeCache = result.windows.contains { ["claude_usage_cache", "claude_statusline", "claude_desktop_history"].contains($0.sourceKind) }
+        // Claude results also carry earlier readings. Only what the server just said belongs in the history.
+        let answers = provider == .claude ? result.windows.filter { $0.sourceKind == "claude_oauth_api" && $0.capturedAt >= now } : result.windows
+        if !answers.isEmpty && answers != quotaStates[provider]?.windows {
+            try? await store.insertQuotaSnapshots(answers)
         }
         if provider == .codex, let report = result.codexAccounts, let adapter = adapters[.codex] as? CodexProviderAdapter {
             let directory = await adapter.accountDirectory()
@@ -872,45 +1033,15 @@ public final class PulseAppState {
         let isStale = current?.requiresConfirmation(at: now) != false || !preferences.trackedProviders.contains(provider)
         if !localClaudeCache && !result.windows.isEmpty && !isStale && isOnline &&
             (provider != .codex || result.windows.contains(where: { $0.accountHash == actual.first?.accountHash })) {
-            var alerts = await alertEngine.evaluate(
+            let alerts = await alertEngine.evaluate(
                 snapshots: actual,
                 config: preferences.alertsConfig,
                 isOnline: isOnline,
                 isStale: isStale,
                 store: store,
+                exhaustion: Dictionary(actual.compactMap { window in forecast(window, now: now).map { (window.id, $0) } }) { first, _ in first },
                 now: now
             )
-            // Optional predictive burn-rate alerts
-            if preferences.alertsConfig.enabled && preferences.alertsConfig.predictiveBurnRateEnabled {
-                for w in actual {
-                    if let exhaust = forecast(w, now: now),
-                       let cd = CompactCountdown.text(until: exhaust, from: now) {
-                        let key = "burn:\(w.id):\(Int(w.resetsAt?.timeIntervalSince1970 ?? 0))"
-                        if ((try? await store.hasAlertFired(dedupKey: key)) ?? false) == false {
-                            try? await store.recordAlertFired(
-                                dedupKey: key,
-                                provider: w.provider,
-                                accountHash: w.accountHash,
-                                poolId: w.poolId,
-                                windowId: w.windowId,
-                                thresholdKind: "burn_rate",
-                                windowResetEpoch: w.resetsAt?.timeIntervalSince1970,
-                                triggeredAt: now
-                            )
-                            alerts.append(AlertNotificationPayload(
-                                id: key,
-                                provider: w.provider,
-                                accountHash: w.accountHash,
-                                poolId: w.poolId,
-                                windowId: w.windowId,
-                                kind: "burn_rate",
-                                title: "\(w.provider.displayName) · 消耗过快",
-                                body: "按当前速率，\(w.windowLabel)预计将在 \(cd) 后耗尽（早于重置时间）。"
-                            ))
-                        }
-                    }
-                }
-            }
             if !alerts.isEmpty {
                 await NotificationService.deliver(alerts)
             }
@@ -925,12 +1056,14 @@ public final class PulseAppState {
            (!isDashboardVisible || !overviewNeedsRefresh) { return }
         await reloadReports()
         if !summaryNeedsRefresh, !Task.isCancelled { lastUsageRefreshKey = key }
+        await checkUnusualUsage()
     }
 
-    // Keep the user's filters and last report ready while the AppKit view tree is detached.
-    func suspendDashboard() {
-        isDashboardVisible = false
-        overviewNeedsRefresh = true
+    /// Local records are enough for this, so it also works offline.
+    private func checkUnusualUsage() async {
+        let alerts = await alertEngine.unusualUsage(providers: preferences.trackedProviders, config: preferences.alertsConfig,
+                                                    store: store, unit: preferences.tokenUnitStyle)
+        if !alerts.isEmpty { await NotificationService.deliver(alerts) }
     }
 
     public func setDashboardVisible(_ visible: Bool) {
@@ -947,6 +1080,9 @@ public final class PulseAppState {
             overviewNeedsRefresh = true
             activeReport = .empty
             unfilteredRangeReport = .empty
+            previousPeriod = nil
+            growth = nil
+            advice = []
             lifetimeStats = .empty
             heatmapCells = []
             diskSnapshot = nil
@@ -966,97 +1102,129 @@ public final class PulseAppState {
         reloadTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
-            let engine = AnalyticsEngine(pricing: self.pricingEngine)
-            if self.summaryNeedsRefresh {
-                let todayRange = PulseDateHelpers.dateRange(for: .today)
-                if let summary = try? await engine.buildTodaySummary(
-                    store: self.store,
-                    startDate: todayRange.start,
-                    endDate: todayRange.end
-                ) {
-                    guard !Task.isCancelled else { return }
-                    self.todaySummary = summary
-                }
-                let d30Start = PulseDateHelpers.dateRange(for: .days30).start
-                if let recents = try? await self.store.fetchProviderRecentTotals(since: d30Start) {
-                    guard !Task.isCancelled else { return }
-                    self.recent30dByProvider = recents
-                }
-                if let active = try? await self.store.fetchProvidersWithUsageEvents() {
-                    guard !Task.isCancelled else { return }
-                    self.providersWithUsageEvents = active
-                    if let sel = self.selectedProviderFilter, !self.hasValidData(for: sel) {
-                        self.selectedProviderFilter = nil
-                    }
-                }
-
-                guard !Task.isCancelled else { return }
-                self.summaryNeedsRefresh = false
-            }
-            guard !Task.isCancelled, self.isDashboardVisible else { return }
-
-            if self.overviewNeedsRefresh {
-                if let life = try? await self.store.fetchLifetimeOverviewStats() {
-                    guard !Task.isCancelled, self.isDashboardVisible else { return }
-                    self.lifetimeStats = life
-                }
-            }
-            if self.overviewNeedsRefresh || self.heatmapSelection != self.currentSelection {
-                await self.refreshHeatmap()
-                guard !Task.isCancelled, self.isDashboardVisible else { return }
-                self.overviewNeedsRefresh = false
-            }
-
-            let activeRange = self.reportRange
-            if let report = try? await engine.buildReport(
-                store: self.store,
-                startDate: activeRange.start,
-                endDate: activeRange.end,
-                isHourly: activeRange.isHourly,
-                projectGroups: self.projectGroups,
-                subscriptions: self.subscriptions,
-                selectedBucketId: self.selectedBucketId,
-                projectSearchQuery: self.projectSearchQuery,
-                projectID: self.selectedProject?.id,
-                providerFilter: self.selectedProviderFilter,
-                company: self.selectedCompany,
-                currencyRatesFromUSD: self.exchangeRates
-            ) {
-                guard !Task.isCancelled, self.isDashboardVisible else { return }
-                self.activeReport = report
-                if self.selectedProviderFilter == nil && self.selectedCompany == nil {
-                    self.unfilteredRangeReport = report
-                }
-            }
-            guard self.isDashboardVisible, !Task.isCancelled else { return }
-            if self.selectedProviderFilter != nil || self.selectedCompany != nil,
-               let full = try? await engine.buildReport(
-                store: self.store,
-                startDate: activeRange.start,
-                endDate: activeRange.end,
-                isHourly: activeRange.isHourly,
-                projectGroups: self.projectGroups,
-                subscriptions: self.subscriptions,
-                selectedBucketId: self.selectedBucketId,
-                projectSearchQuery: self.projectSearchQuery,
-                projectID: self.selectedProject?.id,
-                currencyRatesFromUSD: self.exchangeRates
-               ) {
-                guard !Task.isCancelled, self.isDashboardVisible else { return }
-                self.unfilteredRangeReport = full
+            do {
+                try await self.rebuildReports()
+                self.record(.report, nil)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                self.record(.report, error)
             }
         }
         reloadTask = task
         await task.value
     }
 
-    public func refreshHeatmap() async {
+    private func rebuildReports() async throws {
+        let engine = AnalyticsEngine(pricing: pricingEngine)
+        if summaryNeedsRefresh {
+            let today = PulseDateHelpers.dateRange(for: .today)
+            let summary = try await engine.buildTodaySummary(store: store, startDate: today.start, endDate: today.end)
+            let recents = try await store.fetchProviderRecentTotals(since: PulseDateHelpers.dateRange(for: .days30).start)
+            let active = try await store.fetchProvidersWithUsageEvents()
+            try Task.checkCancellation()
+            todaySummary = summary
+            recent30dByProvider = recents
+            providersWithUsageEvents = active
+            if let selected = selectedProviderFilter, !hasValidData(for: selected) { selectedProviderFilter = nil }
+            summaryNeedsRefresh = false
+        }
+        guard isDashboardVisible else { return }
+
+        if overviewNeedsRefresh || heatmapSelection != currentSelection {
+            if overviewNeedsRefresh {
+                let lifetime = try await store.fetchLifetimeOverviewStats()
+                try checkStillVisible()
+                lifetimeStats = lifetime
+            }
+            try await refreshHeatmap()
+            overviewNeedsRefresh = false
+        }
+
+        let range = reportRange
+        func report(provider: ProviderID?, company: ModelCompany?) async throws -> AnalyticsReport {
+            let made = try await engine.buildReport(
+                store: store,
+                startDate: range.start,
+                endDate: range.end,
+                isHourly: range.isHourly,
+                projectGroups: projectGroups,
+                subscriptions: subscriptions,
+                selectedBucketId: selectedBucketId,
+                projectSearchQuery: projectSearchQuery,
+                projectID: selectedProject?.id,
+                providerFilter: provider,
+                company: company,
+                currencyRatesFromUSD: exchangeRates
+            )
+            try checkStillVisible()
+            return made
+        }
+        activeReport = try await report(provider: selectedProviderFilter, company: selectedCompany)
+        // The distribution cards compare every tool and company, so they need the range without that filter.
+        unfilteredRangeReport = selectedProviderFilter == nil && selectedCompany == nil
+            ? activeReport : try await report(provider: nil, company: nil)
+        let period = DateInterval(start: range.start, end: max(range.start, range.end))
+        let earlier = try await comparison(with: period, engine: engine)
+        previousPeriod = earlier.map { ($0.range, $0.name, $0.profile.use) }
+        let selection = currentSelection, groups = projectGroups, report = activeReport
+        let current = try await engine.profile(store: store, in: period, selection: selection, projectGroups: groups)
+        let cheaper = try await engine.cheaperAlternative(store: store, in: period, selection: selection, projectGroups: groups, report: report)
+        try checkStillVisible()
+        growth = earlier.map { GrowthAnalysis(before: $0.profile, after: current) }
+        advice = UsageAdvice.find(report: report, scan: sessionScan, profile: current, alternative: cheaper)
+        suggestedTargets = pricingEngine.suggestedTargets(for: report.models, at: Date())
+    }
+
+    /// Nil when it was cancelled or could not be read.
+    func simulate(replacing source: String?, targets: [String]) async -> CostSimulation? {
+        let range = reportRange
+        return try? await AnalyticsEngine(pricing: pricingEngine).simulate(
+            store: store, in: DateInterval(start: range.start, end: max(range.start, range.end)), selection: currentSelection,
+            projectGroups: projectGroups, replacing: source.map { [$0] }, targets: targets)
+    }
+
+    var pricedModels: (known: [String], catalog: [String]) { pricingEngine.pricedModels(at: Date()) }
+
+    /// The outer nil means that it could not be read, the inner one that nothing was recorded.
+    func loadRecap(_ period: RecapPeriod, _ interval: DateInterval) async -> (recap: UsageRecap?, Void)? {
+        guard let first = lifetimeStats.firstUsedDay else { return nil }
+        do {
+            let recap = try await AnalyticsEngine(pricing: pricingEngine).buildRecap(store: store, period: period, interval: interval, firstDay: first, projectGroups: projectGroups)
+            try Task.checkCancellation()
+            return (recap, ())
+        } catch { return nil }
+    }
+
+    private func comparison(with range: DateInterval, engine: AnalyticsEngine) async throws -> (range: DateInterval, name: String, profile: UsageProfile)? {
+        let name: String? = switch selectedRangePreset {
+        case .today: L("较昨日同一时刻")
+        case .hours24: L("较前 24 小时")
+        case .days7: L("较前 7 天")
+        case .days30: L("较前 30 天")
+        case .days90: L("较前 90 天")
+        case .custom: L("较前一段同样时长")
+        case .all: nil
+        }
+        guard let name, selectedBucketId == nil, let first = lifetimeStats.firstUsedDay,
+              let before = PulseDateHelpers.previousPeriod(of: range),
+              first <= PulseDateHelpers.localDayString(from: before.start) else { return nil }
+        let profile = try await engine.profile(store: store, in: before, selection: currentSelection, projectGroups: projectGroups)
+        try checkStillVisible()
+        return (before, name, profile)
+    }
+
+    private func checkStillVisible() throws {
+        try Task.checkCancellation()
+        if !isDashboardVisible { throw CancellationError() }
+    }
+
+    private func refreshHeatmap() async throws {
         let start = Calendar.current.date(byAdding: .day, value: -370, to: Date()) ?? Date()
         let filter = currentSelection
         let scoped = filter.company != nil || !filter.query.isEmpty || filter.projectID != nil
-        let cells = try? await store.fetchDailyTotals(since: Calendar.current.startOfDay(for: start), provider: selectedProviderFilter,
-                                                    selection: scoped ? filter : nil, groups: projectGroups)
-        guard isDashboardVisible, !Task.isCancelled, let cells else { return }
+        let cells = try await store.fetchDailyTotals(since: Calendar.current.startOfDay(for: start), provider: selectedProviderFilter,
+                                                     selection: scoped ? filter : nil, groups: projectGroups)
+        try checkStillVisible()
         heatmapSelection = filter
         heatmapCells = cells
     }
@@ -1065,12 +1233,13 @@ public final class PulseAppState {
         serviceStatuses = await serviceStatusClient.fetchStatuses(force: force)
     }
 
-    public func syncOpenRouterPricing() async {
+    @discardableResult
+    public func syncOpenRouterPricing() async -> Bool {
         guard let url = URL(string: "https://openrouter.ai/api/v1/models?output_modalities=text"),
               let resp = try? await httpClient.send(PulseHTTPRequest(method: "GET", url: url, headers: ["Accept": "application/json"], timeoutSeconds: 15)),
-              (200..<300).contains(resp.statusCode) else { return }
+              (200..<300).contains(resp.statusCode) else { return false }
         let rules = PricingEngine.parseOpenRouterModelsJSON(resp.body)
-        guard !rules.isEmpty else { return }
+        guard !rules.isEmpty else { return false }
         try? PricingEngine.saveOpenRouterRules(rules)
         var pe = PricingEngine.loadDefault()
         pe.customRules = customPricingRules
@@ -1078,16 +1247,19 @@ public final class PulseAppState {
         openRouterUpdatedAt = Date()
         await reloadReports()
         await refreshWidgetSnapshot()
+        return true
     }
 
-    public func syncExchangeRates() async {
+    @discardableResult
+    public func syncExchangeRates() async -> Bool {
         guard let url = URL(string: "https://open.er-api.com/v6/latest/USD"),
               let resp = try? await httpClient.send(PulseHTTPRequest(method: "GET", url: url, headers: ["Accept": "application/json"], timeoutSeconds: 10)),
               (200..<300).contains(resp.statusCode),
-              let parsed = LiveExchangeRateStore.parseAndSave(resp.body) else { return }
+              let parsed = LiveExchangeRateStore.parseAndSave(resp.body) else { return false }
         exchangeRates = parsed
         await reloadReports()
         await refreshWidgetSnapshot()
+        return true
     }
 
     public func scanLocalStorage() async {
@@ -1120,6 +1292,21 @@ public final class PulseAppState {
         preferences.providerOrder = copy
     }
 
+    /// Puts a tool in the place of another one.
+    func moveProvider(_ id: ProviderID?, to other: ProviderID) {
+        var order = preferences.providerOrder
+        guard let id, id != other, let from = order.firstIndex(of: id), let to = order.firstIndex(of: other) else { return }
+        order.insert(order.remove(at: from), at: to)
+        preferences.providerOrder = order
+    }
+
+    func moveMenuBarMetric(_ metric: MenuBarMetricID, to other: MenuBarMetricID, for provider: ProviderID) {
+        var list = preferences.menuBarMetricSelections[provider] ?? MenuBarMetricID.defaults(for: provider)
+        guard metric != other, let from = list.firstIndex(of: metric), let to = list.firstIndex(of: other) else { return }
+        list.insert(list.remove(at: from), at: to)
+        preferences.menuBarMetricSelections[provider] = list
+    }
+
     public func toggleMenuBarMetric(_ metric: MenuBarMetricID, for provider: ProviderID) {
         var list = preferences.menuBarMetricSelections[provider] ?? MenuBarMetricID.defaults(for: provider)
         if let idx = list.firstIndex(of: metric) {
@@ -1145,20 +1332,29 @@ public final class PulseAppState {
             ?? nonEmpty.first
     }
 
+    private func save(_ change: () async throws -> Void) async {
+        do {
+            try await change()
+            record(.save, nil)
+        } catch {
+            record(.save, error)
+        }
+    }
+
     public func saveProjectGroup(_ group: ProjectGroup) async {
-        try? await store.upsertProjectGroup(group)
+        await save { try await self.store.upsertProjectGroup(group) }
         projectGroups = (try? await store.fetchProjectGroups()) ?? []
         await reloadReports()
     }
 
     public func deleteProjectGroup(id: String) async {
-        try? await store.deleteProjectGroup(id: id)
+        await save { try await self.store.deleteProjectGroup(id: id) }
         projectGroups = (try? await store.fetchProjectGroups()) ?? []
         await reloadReports()
     }
 
     public func saveCustomPricing(_ rule: CustomPricingRecord) async {
-        try? await store.upsertCustomPricingRule(rule)
+        await save { try await self.store.upsertCustomPricingRule(rule) }
         customPricingRules = (try? await store.fetchCustomPricingRules()) ?? []
         var pe = PricingEngine.loadDefault()
         pe.customRules = customPricingRules
@@ -1168,7 +1364,7 @@ public final class PulseAppState {
     }
 
     public func deleteCustomPricing(id: String) async {
-        try? await store.deleteCustomPricingRule(id: id)
+        await save { try await self.store.deleteCustomPricingRule(id: id) }
         customPricingRules = (try? await store.fetchCustomPricingRules()) ?? []
         var pe = PricingEngine.loadDefault()
         pe.customRules = customPricingRules
@@ -1182,9 +1378,10 @@ public final class PulseAppState {
             try await store.upsertSubscription(sub)
             subscriptions = try await store.fetchSubscriptions()
             await reloadReports(refreshData: false)
+            record(.save, nil)
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            record(.save, error)
             return false
         }
     }
@@ -1192,16 +1389,36 @@ public final class PulseAppState {
     public func setLaunchAtLogin(_ enabled: Bool) {
         do {
             try LaunchAtLoginService.setEnabled(enabled)
+            record(.launchAtLogin, nil)
             syncLaunchAtLoginState()
         } catch {
-            lastErrorMessage = "开机自启设置失败：\(error.localizedDescription)"
+            record(.launchAtLogin, error)
             syncLaunchAtLoginState()
         }
     }
 
     public func requestNotificationPermission() async {
         _ = await NotificationService.requestPermissionIfNeeded()
-        notificationPermissionLabel = await NotificationService.authorizationStatus()
+        notificationPermission = await NotificationService.permission()
+    }
+
+    func openNotificationSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func refreshAlertStatus() async {
+        notificationPermission = await NotificationService.permission()
+        recentAlerts = (try? await store.fetchRecentAlerts(limit: 6)) ?? []
+    }
+
+    /// True when macOS accepted the notification. Whether it is visible also depends on Focus and the notification settings.
+    func sendTestNotification() async -> Bool {
+        _ = await NotificationService.requestPermissionIfNeeded()
+        notificationPermission = await NotificationService.permission()
+        return await NotificationService.deliver([AlertNotificationPayload(
+            id: "test-\(Int(Date().timeIntervalSince1970))", provider: .codex, accountHash: "", poolId: "", windowId: "", kind: "test",
+            title: L("Pulse 测试通知"), body: L("能看到这条消息，说明提醒可以正常显示。"))])
     }
 
     public func setSharingEnabled(_ enabled: Bool) {
@@ -1226,7 +1443,7 @@ public final class PulseAppState {
             let props = try url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey])
             guard props.isRegularFile == true, let date = props.contentModificationDate,
                   let size = props.fileSize, (1...2_097_152).contains(size), date <= Date().addingTimeInterval(60) else {
-                quotaFileStatus = "请使用 2 MB 以内且修改时间有效的 JSON 文件"
+                quotaFileStatus = L("请使用 2 MB 以内且修改时间有效的 JSON 文件")
                 return false
             }
             if automatic && quotaFileStamp == date { return true }
@@ -1239,7 +1456,7 @@ public final class PulseAppState {
             let cli = AntigravityQuotaMapper.fromOfficialCLIJSON(payload, capturedAt: date)
             let windows = cli.isEmpty ? AntigravityQuotaMapper.fromStatuslineJSON(payload, capturedAt: date) : cli
             guard !windows.isEmpty, payload.count == size else {
-                quotaFileStatus = "未读到有效的 Antigravity 额度，已保留原快照"
+                quotaFileStatus = L("未读到有效的 Antigravity 额度，已保留原快照")
                 return false
             }
             try await store.insertQuotaSnapshots(windows)
@@ -1251,7 +1468,7 @@ public final class PulseAppState {
                 try await store.upsertHealth(health)
                 quotaStates[.antigravity] = ProviderQuotaState(provider: .antigravity, health: health, windows: windows)
             }
-            quotaFileStatus = "已读取 \(windows.count) 个额度窗口 · 文件更新于 \(PulseDateHelpers.formatLocalClock(date))" + (newest > date ? " · 保留更新的快照" : "")
+            quotaFileStatus = [L("已读取 \(windows.count) 个额度窗口 · 文件更新于 \(PulseDateHelpers.formatLocalClock(date))"), newest > date ? L("保留更新的快照") : nil].compactMap { $0 }.joined(separator: " · ")
             if automatic { quotaFileStamp = date } else {
                 lastUpdatedAt = Date()
                 await refreshWidgetSnapshot()
@@ -1259,7 +1476,7 @@ public final class PulseAppState {
             }
             return true
         } catch {
-            quotaFileStatus = "读取失败 · " + error.localizedDescription
+            quotaFileStatus = L("读取失败 · \(error.localizedDescription)")
             return false
         }
     }
@@ -1323,18 +1540,27 @@ public final class PulseAppState {
         preferences.providerOrder.filter { $0 != .doubao && hasValidData(for: $0) }
     }
 
-    public func clearAllPulseData() async {
+    /// Returns false, with nothing changed, when the database refuses.
+    public func clearAllPulseData() async -> Bool {
+        do { try await store.clearAllPulseData() } catch {
+            record(.clearing, error)
+            return false
+        }
+        record(.clearing, nil)
         preferences.codexMenuPin = nil
         preferences.codexNotes = [:]
         codexStates.removeAll()
-        try? await store.clearAllPulseData()
         await loadCachedState()
         providersWithUsageEvents = []
         recent30dByProvider = [:]
         lifetimeStats = .empty
+        modelRanking = []
         unfilteredRangeReport = .empty
+        activeReport = .empty
+        previousPeriod = nil
         heatmapCells = []
         await refreshWidgetSnapshot()
+        return true
     }
 
     public func writeSharedUsageJSONIfEnabled() {
@@ -1355,7 +1581,8 @@ public final class PulseAppState {
                         runsOutAt: forecast(w),
                         creditsRemaining: w.creditsRemaining,
                         creditsUSD: w.creditsUSD,
-                        resetsAvailableCount: w.resetsAvailableCount
+                        resetsAvailableCount: w.resetsAvailableCount,
+                        capturedAt: w.capturedAt
                     )
                 }
                 return UsageShareDocument.SharedProvider(
@@ -1374,9 +1601,20 @@ public final class PulseAppState {
             todayTotalTokens: todaySummary.totalTokens,
             todayEstimatedAPIEquivalentUSD: todaySummary.estimatedAPIEquivalentUSD,
             todayCacheSavingsUSD: todaySummary.cacheSavingsUSD,
+            todayHasUnpricedUsage: todaySummary.hasUnpricedUsage,
             providers: sharedProviders
         )
         try? UsageSharingExporter.write(doc)
+    }
+
+    /// Reports, notices and the widget contain finished text, so they are made again in the new language.
+    func setLanguage(_ language: AppLanguage) {
+        guard language != preferences.language else { return }
+        preferences.setLanguage(language)
+        Task {
+            if isDashboardVisible { await reloadReports(refreshData: false) }
+            await refreshWidgetSnapshot()
+        }
     }
 
     public func triggerWidgetSnapshotRefresh() {
@@ -1418,13 +1656,15 @@ public final class PulseAppState {
                     providerId: pid.rawValue,
                     providerName: pid.displayName,
                     abbreviation: pid.menuBarAbbreviation,
+                    // The file keeps the stored Chinese names. The widget translates them.
                     poolName: w.displayPoolName,
                     windowLabel: w.windowMinutes == 300 ? "5 小时" : (w.windowMinutes == 10_080 ? "周额度" : w.windowLabel),
                     remainingPercent: remaining,
                     usedPercent: used,
                     resetsAt: w.resetsAt,
                     isStale: stale,
-                    isAtRisk: !stale && forecast(w, now: now) != nil
+                    isAtRisk: !stale && forecast(w, now: now) != nil,
+                    capturedAt: w.capturedAt
                 )
             }
             for (w, item) in zip(sortedWindows, entries) {
@@ -1441,6 +1681,8 @@ public final class PulseAppState {
         let rate = exchangeRates[preferences.currency] ?? 1.0
         let snap: PulseWidgetSnapshot
         if let m = metrics {
+            if !m.modelRanking.isEmpty, m.modelRanking != modelRanking { modelRanking = m.modelRanking }
+            let todaySlots = seriesSlots.assign(m.todayModels.map(\.modelId)), topSlots = seriesSlots.assign(m.topModels.map(\.modelId))
             snap = PulseWidgetSnapshot(
                 updatedAt: now,
                 currencySymbol: preferences.currency.symbol,
@@ -1457,20 +1699,23 @@ public final class PulseAppState {
                 last7dEstimatedUSD: m.last7dCostUSD,
                 last30dTokens: m.last30dTokens,
                 last30dEstimatedUSD: m.last30dCostUSD,
+                last7dHasUnpricedUsage: m.last7dHasUnpricedUsage,
+                last30dHasUnpricedUsage: m.last30dHasUnpricedUsage,
                 allTimeTokens: m.allTimeTokens,
                 dailyTrend: m.dailyTrend.map { PulseWidgetDailyPoint(day: $0.day, tokens: $0.tokens) },
                 todayProviders: m.todayProviders.map {
                     PulseWidgetProviderEntry(id: $0.provider.rawValue, name: $0.provider.displayName, tokens: $0.tokens, sharePercent: $0.sharePercent)
                 },
                 todayModels: m.todayModels.map {
-                    PulseWidgetModelEntry(id: "\($0.provider.rawValue):\($0.modelId)", name: $0.modelId, providerId: $0.provider.rawValue, tokens: $0.tokens, sharePercent: $0.sharePercent)
+                    PulseWidgetModelEntry(id: "\($0.provider.rawValue):\($0.modelId)", name: $0.modelId, providerId: $0.provider.rawValue, tokens: $0.tokens, sharePercent: $0.sharePercent, colorSlot: todaySlots[$0.modelId])
                 },
                 topModelsPeriodLabel: m.topModelsPeriodLabel,
                 topModels: m.topModels.map {
-                    PulseWidgetModelEntry(id: "\($0.provider.rawValue):\($0.modelId)", name: $0.modelId, providerId: $0.provider.rawValue, tokens: $0.tokens, sharePercent: $0.sharePercent)
+                    PulseWidgetModelEntry(id: "\($0.provider.rawValue):\($0.modelId)", name: $0.modelId, providerId: $0.provider.rawValue, tokens: $0.tokens, sharePercent: $0.sharePercent, colorSlot: topSlots[$0.modelId])
                 },
                 quotas: quotaEntries,
-                heatmap: PulseWidgetHeatmap(weeks: m.heatmapWeeks, activeDays: m.activeDays, streakDays: m.streakDays)
+                heatmap: PulseWidgetHeatmap(weeks: m.heatmapWeeks, activeDays: m.activeDays, streakDays: m.streakDays),
+                language: Localization.language.rawValue
             )
         } else {
             snap = PulseWidgetSnapshot(
@@ -1483,7 +1728,8 @@ public final class PulseAppState {
                 todayEstimatedAPIEquivalentUSD: todaySummary.estimatedAPIEquivalentUSD,
                 todayCacheSavingsUSD: todaySummary.cacheSavingsUSD,
                 todayHasUnpricedUsage: todaySummary.hasUnpricedUsage,
-                quotas: quotaEntries
+                quotas: quotaEntries,
+                language: Localization.language.rawValue
             )
         }
         if let key, let previous = lastWidgetWrite, previous.key == key, metrics != nil,
@@ -1492,6 +1738,7 @@ public final class PulseAppState {
            previous.snapshot.currencySymbol == snap.currencySymbol,
            previous.snapshot.tokenUnitStyle == snap.tokenUnitStyle,
            previous.snapshot.showRemainingMode == snap.showRemainingMode,
+           previous.snapshot.language == snap.language,
            now.timeIntervalSince(previous.snapshot.updatedAt) < 600 { return }
         guard PulseWidgetSnapshotStore.write(snap) else { return }
         if let key, metrics != nil { lastWidgetWrite = (key, snap) } else { lastWidgetWrite = nil }
@@ -1515,6 +1762,15 @@ extension PulseAppState {
         return codexDirectory.accounts.first { $0.id == selected }
     }
 
+    /// The accounts chosen for the menu bar that are still signed in, in the order of the account list.
+    var menuBarCodexAccounts: [CodexAccount] {
+        codexDirectory.accounts.filter { preferences.menuBarAccounts.contains($0.id) }
+    }
+
+    func setMenuBarAccount(_ id: String, shown: Bool) {
+        preferences.menuBarAccounts = codexDirectory.accounts.map(\.id).filter { $0 == id ? shown : preferences.menuBarAccounts.contains($0) }
+    }
+
     var codexFollowsDesktop: Bool { !codexDirectory.contains(preferences.codexMenuPin) }
 
     func codexName(_ account: CodexAccount) -> String {
@@ -1527,7 +1783,11 @@ extension PulseAppState {
 
     /// Use a short, unambiguous label. Never put a full address in the system menu bar.
     var codexStatusTag: String? {
-        guard codexDirectory.accounts.count > 1, let account = menuCodexAccount else { return nil }
+        menuCodexAccount.flatMap(codexTag)
+    }
+
+    func codexTag(_ account: CodexAccount) -> String? {
+        guard codexDirectory.accounts.count > 1 else { return nil }
         let short = String(codexName(account).prefix(2))
         if codexDirectory.accounts.contains(where: { $0.id != account.id && codexName($0).hasPrefix(short) }) {
             return account.shortID
@@ -1603,7 +1863,7 @@ extension PulseAppState {
             let date = candidates.map(\.capturedAt).max()
             let prior = candidates.filter { $0.capturedAt == date }
             let health = ProviderHealthRecord(provider: .codex, status: .stale, sourceLabel: "等待同步",
-                                              lastSuccessAt: date, errorMessage: prior.isEmpty ? "正在读取额度…" : "上次同步 · 等待更新")
+                                              lastSuccessAt: date, errorMessage: prior.isEmpty ? "正在读取额度…" : nil)
             codexStates[account.id] = ProviderQuotaState(provider: .codex, health: health, windows: prior)
         }
         updateCodexProjection(notify: false)

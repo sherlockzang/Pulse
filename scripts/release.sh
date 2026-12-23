@@ -131,7 +131,7 @@ fi
 # 3. Build Release Pulse.app
 echo "[2/7] Building Release Pulse.app..."
 "$ROOT/scripts/build-app.sh"
-BUILT_APP="$ROOT/build/Pulse.app"
+BUILT_APP="${PULSE_BUILD_DIR:-$ROOT/build}/Pulse.app"
 
 # 4. Verify bundle metadata & 3-second launch smoke test
 echo "[3/7] Verifying bundle metadata and launch smoke test..."

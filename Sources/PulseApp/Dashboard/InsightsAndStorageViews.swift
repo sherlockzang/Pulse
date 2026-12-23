@@ -14,6 +14,7 @@ struct EffortTableRow: Identifiable, Sendable {
     let p90Tokens: Int64
     let maxTokens: Int64
     let costPerSessionUSD: Double
+    let summary: ModelEffortSummary
 }
 
 struct StorageTableRow: Identifiable, Sendable {
@@ -37,7 +38,7 @@ struct InsightsDashboardView: View {
             ScrollView {
                 content.padding()
             }
-            .navigationTitle("深度洞察")
+            .navigationTitle(L("深度洞察"))
         } else {
             content
         }
@@ -56,7 +57,8 @@ struct InsightsDashboardView: View {
                     p50Tokens: row.p50Tokens,
                     p90Tokens: row.p90Tokens,
                     maxTokens: row.maxTokens,
-                    costPerSessionUSD: row.costPerSessionUSD
+                    costPerSessionUSD: row.costPerSessionUSD,
+                    summary: row
                 )
             }
             .sorted(using: ui.effortSortOrder)
@@ -66,21 +68,21 @@ struct InsightsDashboardView: View {
         LazyVStack(alignment: .leading, spacing: 14) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("生成速度与首字延迟（TTFT / tok/s）")
+                    Text(L("生成速度与等待时间"))
                         .font(.headline)
                     let perf = appState.activeReport.sessionPerf
                     if perf.timedEventCount == 0 {
-                        Text("当前时间范围暂无带精确流式计时的事件（DeepSeek Harness DSH 会话会自动记录 TTFT 与生成速率）。")
+                        Text(L("所选时段没有带计时的记录。目前只有 DeepSeek Harness 的日志会写入首 Token 等待时间和生成速度。"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
                     } else {
                         HStack(spacing: 10) {
-                            perfMetric("样本数", "\(perf.timedEventCount) 次", "仅含非中断完整输出", .primary)
-                            perfMetric("平均 TTFT", perf.avgTTFTMs.map { String(format: "%.0f ms", $0) } ?? "—", "首字响应时间", PulseTheme.sapphire)
-                            perfMetric("中位 TTFT", perf.medianTTFTMs.map { String(format: "%.0f ms", $0) } ?? "—", "P50 延迟", PulseTheme.oceanTeal)
-                            perfMetric("平均吞吐", perf.avgTokensPerSec.map { String(format: "%.1f tok/s", $0) } ?? "—", "输出+推理速率", PulseTheme.emerald)
-                            perfMetric("中位吞吐", perf.medianTokensPerSec.map { String(format: "%.1f tok/s", $0) } ?? "—", "P50 吞吐", PulseTheme.irisIndigo)
+                            perfMetric(L("样本数"), L("\(perf.timedEventCount.formatted()) 次"), L("只含完整结束的输出"), .primary)
+                            perfMetric(L("首 Token 等待"), perf.medianTTFTMs.map { String(format: L("%.2f 秒"), $0 / 1000) } ?? "—", L("中位数"), .primary)
+                            perfMetric(L("首 Token 等待"), perf.avgTTFTMs.map { String(format: L("%.2f 秒"), $0 / 1000) } ?? "—", L("平均值"), .primary)
+                            perfMetric(L("生成速度"), perf.medianTokensPerSec.map { String(format: L("%.0f Token/秒"), $0) } ?? "—", L("中位数，含推理"), .primary)
+                            perfMetric(L("生成速度"), perf.avgTokensPerSec.map { String(format: L("%.0f Token/秒"), $0) } ?? "—", L("平均值，含推理"), .primary)
                         }
                     }
                 }
@@ -89,48 +91,42 @@ struct InsightsDashboardView: View {
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("模型 × 推理强度排行（含 P50 / P90 / Max 分布）")
+                    Text(L("模型与推理强度")).help(L("每个会话的 Token 用量分布：一半的会话不超过中位数，九成不超过 P90"))
                         .font(.headline)
                     let rows = effortRows
                     if rows.isEmpty {
-                        ContentUnavailableView("当前时间范围暂无数据", systemImage: "chart.bar.doc.horizontal")
+                        ContentUnavailableView(L("当前时间范围暂无数据"), systemImage: "chart.bar.doc.horizontal")
                             .frame(maxWidth: .infinity, minHeight: 120)
                     } else {
                         Table(rows, selection: $ui.selectedEffortId, sortOrder: $ui.effortSortOrder) {
-                            TableColumn("模型", value: \.modelId) { row in
-                                Text(row.modelId)
-                                    .font(.caption.monospaced())
+                            TableColumn(L("模型"), value: \.modelId) { row in
+                                Text(TrendColumns.name(row.modelId))
+                                    .font(.callout)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
                             .width(min: 150, ideal: 210)
 
-                            TableColumn("推理强度", value: \.effortLabel) { row in
-                                let effTint = PulseTheme.effortTint(row.effort)
-                                Text(row.effortLabel)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(effTint)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(effTint.opacity(0.14), in: Capsule())
+                            TableColumn(L("推理强度"), value: \.effortLabel) { row in
+                                Text(row.effortLabel).font(.callout).foregroundStyle(.secondary)
                             }
                             .width(min: 68, ideal: 80)
 
-                            TableColumn("会话", value: \.sessions) { row in
+                            TableColumn(L("会话"), value: \.sessions) { row in
                                 Text("\(row.sessions)")
                                     .font(.caption.monospacedDigit())
                             }
                             .width(min: 48, ideal: 58)
                             .alignment(.trailing)
 
-                            TableColumn("总 Token", value: \.totalTokens) { row in
+                            TableColumn(L("总 Token"), value: \.totalTokens) { row in
                                 Text(PulseDateHelpers.formatCompactTokens(row.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
                                     .font(.caption.weight(.semibold).monospacedDigit())
                             }
                             .width(min: 76, ideal: 90)
                             .alignment(.trailing)
 
-                            TableColumn("P50", value: \.p50Tokens) { row in
+                            TableColumn(L("会话中位"), value: \.p50Tokens) { row in
                                 Text(PulseDateHelpers.formatCompactTokens(row.p50Tokens, unitStyle: appState.preferences.tokenUnitStyle))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -138,7 +134,7 @@ struct InsightsDashboardView: View {
                             .width(min: 64, ideal: 76)
                             .alignment(.trailing)
 
-                            TableColumn("P90", value: \.p90Tokens) { row in
+                            TableColumn(L("会话 P90"), value: \.p90Tokens) { row in
                                 Text(PulseDateHelpers.formatCompactTokens(row.p90Tokens, unitStyle: appState.preferences.tokenUnitStyle))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -146,7 +142,7 @@ struct InsightsDashboardView: View {
                             .width(min: 64, ideal: 76)
                             .alignment(.trailing)
 
-                            TableColumn("Max", value: \.maxTokens) { row in
+                            TableColumn(L("会话最大"), value: \.maxTokens) { row in
                                 Text(PulseDateHelpers.formatCompactTokens(row.maxTokens, unitStyle: appState.preferences.tokenUnitStyle))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -154,23 +150,22 @@ struct InsightsDashboardView: View {
                             .width(min: 64, ideal: 76)
                             .alignment(.trailing)
 
-                            TableColumn("估算/会话", value: \.costPerSessionUSD) { row in
-                                Text(PulseDateHelpers.formatCurrency(row.costPerSessionUSD, currency: appState.preferences.currency, rateFromUSD: appState.exchangeRates[appState.preferences.currency]))
-                                    .font(.caption.monospacedDigit())
+                            TableColumn(L("估算/会话"), value: \.costPerSessionUSD) { row in
+                                EstimateLabel(text: row.summary.costPerSessionLabel(currency: appState.preferences.currency, rate: appState.exchangeRates[appState.preferences.currency]))
                             }
                             .width(min: 74, ideal: 88)
                             .alignment(.trailing)
                         }
                         .contextMenu(forSelectionType: String.self) { ids in
                             if let id = ids.first, let row = rows.first(where: { $0.id == id }) {
-                                Button("拷贝模型名") {
+                                Button(L("拷贝模型名")) {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(row.modelId, forType: .string)
-                                    ui.statusBanner = "已拷贝模型名"
+                                    ui.statusBanner = StatusNote(L("已拷贝模型名"))
                                 }
                             }
                         }
-                        .frame(height: min(380, max(160, CGFloat(rows.count) * 28 + 36)))
+                        .frame(height: PulseTheme.tableHeight(rows: rows.count, limit: 380))
                     }
                 }
                 .padding(6)
@@ -178,40 +173,44 @@ struct InsightsDashboardView: View {
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("项目上下文习惯与压缩风险分析")
-                        .font(.headline)
-                    if appState.activeReport.projectHabits.isEmpty {
-                        Text("当前时间范围暂无项目习惯统计。")
-                            .font(.subheadline)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(L("项目的会话长度与上下文压缩")).font(.headline)
+                        Spacer()
+                        Text(L("只有 Codex 的日志记录压缩次数")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    let habits = appState.activeReport.projectHabits.sorted { $0.riskLevel.needsAttention && !$1.riskLevel.needsAttention }
+                    if habits.isEmpty {
+                        Text(L("所选时段没有可归类到项目的会话。"))
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(appState.activeReport.projectHabits) { h in
-                                let rColor = riskColor(h.riskLevel)
+                            ForEach(habits) { h in
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 10) {
-                                        Text(h.displayName)
-                                            .font(.subheadline.weight(.medium))
-                                        Text(h.riskLevel.localizedLabel)
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(rColor)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(rColor.opacity(0.14), in: Capsule())
-                                        Spacer()
-                                        Text("\(h.sessions) 会话 · \(h.turns) 轮 · 压缩 \(h.compactionCount) 次")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                                        Text(h.displayName).lineLimit(1).truncationMode(.middle)
+                                        if h.riskLevel.needsAttention {
+                                            Text(h.riskLevel.localizedLabel)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(PulseTheme.warmAmber)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(PulseTheme.warmAmber.opacity(0.14), in: Capsule())
+                                                .fixedSize()
+                                        }
+                                        Spacer(minLength: 8)
+                                        Text(habitFacts(h)).font(.caption).foregroundStyle(.secondary).fixedSize()
                                         Text(PulseDateHelpers.formatCompactTokens(h.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
-                                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                                            .fontWeight(.medium)
                                             .frame(width: 82, alignment: .trailing)
                                     }
-                                    Text(h.riskLevel.recommendation)
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                    .font(.callout).monospacedDigit()
+                                    if h.riskLevel.needsAttention {
+                                        Text(h.riskLevel.recommendation).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 7)
                                 Divider()
                             }
                         }
@@ -238,13 +237,12 @@ struct InsightsDashboardView: View {
         .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
     }
 
-    private func riskColor(_ risk: CompactionRiskLevel) -> Color {
-        switch risk {
-        case .frequent: PulseTheme.coralRose
-        case .longRunning: PulseTheme.warmAmber
-        case .wellSplit: PulseTheme.emerald
-        case .healthy: PulseTheme.oceanTeal
-        }
+    /// Only what the tools actually wrote down. A missing count is left out rather than shown as zero.
+    private func habitFacts(_ h: ProjectHabitSummary) -> String {
+        var parts = [L("\(h.sessions) 个会话")]
+        if h.turnSessions > 0, h.turns > 0 { parts.append(L("\(h.turns.formatted()) 轮")) }
+        parts.append(h.compactionSessions > 0 ? L("压缩 \(h.compactionCount) 次") : L("压缩未记录"))
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -258,7 +256,7 @@ struct LocalStorageView: View {
             ScrollView {
                 content.padding()
             }
-            .navigationTitle("本地存储")
+            .navigationTitle(L("本地存储"))
             .task {
                 if appState.diskSnapshot == nil {
                     await appState.scanLocalStorage()
@@ -277,16 +275,16 @@ struct LocalStorageView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("扫描各 AI 工具在本地磁盘上的日志与数据库占用（严格只读，绝不自动删除）。")
+                Text(L("扫描各 AI 工具在本地磁盘上的日志与数据库占用（严格只读，绝不自动删除）。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let snap = appState.diskSnapshot {
-                    Button("导出 Markdown 报告…") {
+                    Button(L("导出 Markdown 报告…")) {
                         exportMarkdown(snap)
                     }
                 }
-                Button(appState.isScanningDisk ? "扫描中…" : "重新扫描") {
+                Button(appState.isScanningDisk ? L("扫描中…") : L("重新扫描")) {
                     Task { await appState.scanLocalStorage() }
                 }
                 .disabled(appState.isScanningDisk)
@@ -319,13 +317,13 @@ struct LocalStorageView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .firstTextBaseline) {
-                            Text("本地 AI 数据总占用")
+                            Text(L("本地 AI 数据总占用"))
                                 .font(.headline)
                             Spacer()
                             Text(ByteCountFormatter.string(fromByteCount: snap.totalBytes, countStyle: .file))
                                 .font(.title2.weight(.bold).monospacedDigit())
                                 .fontDesign(.rounded)
-                            Text("· \(snap.totalFiles) 文件 · \(snap.categories.count) 目录")
+                            Text(L("· \(snap.totalFiles) 文件 · \(snap.categories.count) 目录"))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -335,7 +333,7 @@ struct LocalStorageView: View {
                                 ForEach(Array(grouped.enumerated()), id: \.element.tool) { idx, item in
                                     let frac = CGFloat(item.bytes) / CGFloat(totalDenom)
                                     Rectangle()
-                                        .fill(PulseTheme.chartPalette[idx % PulseTheme.chartPalette.count])
+                                        .fill(PulseTheme.seriesColor(idx < PulseTheme.seriesCount ? idx : nil))
                                         .frame(width: max(4, geo.size.width * frac))
                                 }
                             }
@@ -348,7 +346,7 @@ struct LocalStorageView: View {
                             ForEach(Array(grouped.enumerated()), id: \.element.tool) { idx, item in
                                 HStack(spacing: 5) {
                                     Circle()
-                                        .fill(PulseTheme.chartPalette[idx % PulseTheme.chartPalette.count])
+                                        .fill(PulseTheme.seriesColor(idx < PulseTheme.seriesCount ? idx : nil))
                                         .frame(width: 8, height: 8)
                                     Text(item.tool)
                                         .font(.caption.weight(.medium))
@@ -365,23 +363,23 @@ struct LocalStorageView: View {
 
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("各工具目录明细")
+                        Text(L("各工具目录明细"))
                             .font(.headline)
                         Table(tableRows, selection: $ui.selectedStorageId, sortOrder: $ui.storageSortOrder) {
-                            TableColumn("工具", value: \.toolName) { r in
+                            TableColumn(L("工具"), value: \.toolName) { r in
                                 Text(r.toolName)
                                     .font(.caption.weight(.semibold))
                             }
                             .width(min: 90, ideal: 110)
 
-                            TableColumn("类别", value: \.categoryName) { r in
+                            TableColumn(L("类别"), value: \.categoryName) { r in
                                 Text(r.categoryName)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             .width(min: 100, ideal: 130)
 
-                            TableColumn("风险", value: \.riskLabel) { r in
+                            TableColumn(L("风险"), value: \.riskLabel) { r in
                                 let rColor = riskColor(r.risk)
                                 Text(r.riskLabel)
                                     .font(.caption2.weight(.medium))
@@ -392,16 +390,16 @@ struct LocalStorageView: View {
                             }
                             .width(min: 76, ideal: 90)
 
-                            TableColumn("路径", value: \.path) { r in
+                            TableColumn(L("路径"), value: \.path) { r in
                                 Text(r.path)
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
-                            .width(min: 180, ideal: 280)
+                            .width(min: 180, ideal: 230)
 
-                            TableColumn("文件数", value: \.fileCount) { r in
+                            TableColumn(L("文件数"), value: \.fileCount) { r in
                                 Text("\(r.fileCount)")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -409,7 +407,7 @@ struct LocalStorageView: View {
                             .width(min: 56, ideal: 70)
                             .alignment(.trailing)
 
-                            TableColumn("占用", value: \.bytes) { r in
+                            TableColumn(L("占用"), value: \.bytes) { r in
                                 Text(ByteCountFormatter.string(fromByteCount: r.bytes, countStyle: .file))
                                     .font(.caption.monospacedDigit().weight(.medium))
                             }
@@ -418,13 +416,13 @@ struct LocalStorageView: View {
                         }
                         .contextMenu(forSelectionType: String.self) { ids in
                             if let id = ids.first, let r = tableRows.first(where: { $0.id == id }) {
-                                Button("在访达中显示") {
+                                Button(L("在访达中显示")) {
                                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: r.path)])
                                 }
-                                Button("拷贝路径") {
+                                Button(L("拷贝路径")) {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(r.path, forType: .string)
-                                    ui.storageBanner = "已拷贝目录路径"
+                                    ui.storageBanner = L("已拷贝目录路径")
                                 }
                             }
                         } primaryAction: { ids in
@@ -432,12 +430,12 @@ struct LocalStorageView: View {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: r.path)])
                             }
                         }
-                        .frame(height: min(420, max(180, CGFloat(tableRows.count) * 28 + 36)))
+                        .frame(height: PulseTheme.tableHeight(rows: tableRows.count, limit: 420))
                     }
                     .padding(6)
                 }
             } else {
-                ProgressView("正在扫描本地存储…")
+                ProgressView(L("正在扫描本地存储…"))
                     .frame(maxWidth: .infinity, minHeight: 180)
             }
         }
@@ -457,7 +455,7 @@ struct LocalStorageView: View {
         panel.allowedContentTypes = [.plainText]
         if panel.runModal() == .OK, let url = panel.url {
             try? snap.markdownReport().data(using: .utf8)?.write(to: url, options: .atomic)
-            ui.storageBanner = "已导出存储报告至 \(url.lastPathComponent)"
+            ui.storageBanner = L("已导出存储报告至 \(url.lastPathComponent)")
         }
     }
 }
