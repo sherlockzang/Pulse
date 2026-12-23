@@ -15,6 +15,8 @@ public struct CodexParsedBatch: Sendable {
     public let readFromStart: Bool
     public let foundTUR: Bool
     public let sessionId: String
+    /// Every session the file names: its own, the one in its file name and those it was forked from.
+    public let namedSessions: Set<String>
 }
 
 /// Constant-RAM streaming prefix-filtered scanner for both plain `.jsonl` and `.jsonl.zst`.
@@ -384,7 +386,8 @@ public struct CodexJSONLParser: Sendable {
             didResetFile: previousCursor != nil,
             readFromStart: true,
             foundTUR: finalHasTUR,
-            sessionId: state.sessionId ?? sessionIdFallback
+            sessionId: state.sessionId ?? sessionIdFallback,
+            namedSessions: state.namedSessions.union([sessionIdFallback])
         )
     }
 
@@ -524,7 +527,8 @@ public struct CodexJSONLParser: Sendable {
             didResetFile: didRotateOrTruncate,
             readFromStart: startOffset == 0,
             foundTUR: finalHasTUR,
-            sessionId: state.sessionId ?? sessionIdFallback
+            sessionId: state.sessionId ?? sessionIdFallback,
+            namedSessions: state.namedSessions.union([sessionIdFallback])
         )
     }
 
@@ -532,6 +536,7 @@ public struct CodexJSONLParser: Sendable {
         var sessionId: String?
         /// The first session_meta names the file's own session. Forked logs replay their parent's afterwards.
         var ownsSession: Bool
+        var namedSessions: Set<String> = []
         var accountHash: String
         var currentModel: String
         var currentCwd: String?
@@ -616,6 +621,7 @@ public struct CodexJSONLParser: Sendable {
                 || (payload["source"] as? [String: Any])?["subagent"] != nil
             let claimed = Self.text(payload["id"]) ?? (isSubagent ? nil : Self.text(payload["session_id"]))
             let account = Self.text(payload["creator_account_id"]).map(PulseCrypto.anonymousHash)
+            state.namedSessions.formUnion(["id", "session_id"].compactMap { Self.text(payload[$0]) })
             if state.ownsSession, let claimed, claimed != state.sessionId {
                 // The parent's record inside a fork: not this session, but the same sign-in.
                 if state.accountHash == "default", let account { state.accountHash = account }

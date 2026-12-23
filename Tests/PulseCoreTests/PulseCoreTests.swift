@@ -1018,7 +1018,7 @@ struct PulseCoreTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Contracts/schema.sql")
         let schema = try String(contentsOf: schemaURL, encoding: .utf8)
-            .replacingOccurrences(of: "'5'", with: "'3'")
+            .replacingOccurrences(of: "'\(PulseSQLiteStore.targetSchemaVersion)'", with: "'3'")
         #expect(sqlite3_exec(handle, schema, nil, nil, nil) == SQLITE_OK)
         let seed = """
         INSERT INTO usage_events (event_id, provider_id, account_hash, source_kind, session_id, model_id, timestamp_epoch, local_day, local_hour, input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, reasoning_output_tokens, total_tokens, reasoning_included_in_output, is_api_billed)

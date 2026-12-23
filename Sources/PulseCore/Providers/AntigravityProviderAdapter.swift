@@ -89,7 +89,7 @@ public actor AntigravityProviderAdapter: ProviderAdapter {
                     try scanner.parseFile(at: url, previousCursor: known[url.path], workspaceMap: workspaceMap)
                 }.value
                 guard let batch else { continue }
-                try await store.ingest(events: batch.events, quotas: [], cursor: batch.updatedCursor, restated: false)
+                try await store.ingest(events: batch.events, quotas: [], cursor: batch.updatedCursor)
                 parsed += 1
                 ingested += batch.events.count
             } catch {

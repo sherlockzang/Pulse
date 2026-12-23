@@ -76,7 +76,7 @@ public actor DeepSeekProviderAdapter: ProviderAdapter {
                 // Claims come first: if Pulse quits in between, a forked copy still cannot count the message again.
                 try await store.upsertDshMessageOwners(batch.claimedMessageOwners)
                 owners.merge(batch.claimedMessageOwners) { _, new in new }
-                try await store.ingest(events: batch.events, quotas: [], cursor: batch.updatedCursor, restated: false)
+                try await store.ingest(events: batch.events, quotas: [], cursor: batch.updatedCursor)
                 parsed += 1
                 ingested += batch.events.count
             } catch {

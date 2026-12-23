@@ -94,7 +94,7 @@ public actor PulseSQLiteStore {
         }
     }
 
-    public static let targetSchemaVersion = 5
+    public static let targetSchemaVersion = 6
 
     private static func openHandle(at url: URL, busyTimeoutMs: Int32) throws -> OpaquePointer {
         var handle: OpaquePointer?
@@ -236,10 +236,13 @@ public actor PulseSQLiteStore {
                 sqlite3_exec(db, "DELETE FROM file_cursors WHERE provider_id = 'codex';", nil, nil, nil)
             }
             if oldVersion < 5 {
-                // Up to 3.1.4, rereading one archived log erased the usage recorded from the other logs of
-                // that session. Forget only the read positions: the next scan restores what is still on disk,
-                // and rows whose log is gone stay.
                 sqlite3_exec(db, "ALTER TABLE file_cursors ADD COLUMN resume_state TEXT;", nil, nil, nil)
+            }
+            if oldVersion < 6 {
+                // Rereading a log could erase usage recorded from another one: up to 3.1.4 from the other logs
+                // of its session, in 3.2.0 a row of any session with the same time and token counts.
+                // Forget only the read positions: the next scan restores what is still on disk,
+                // and rows whose log is gone stay.
                 sqlite3_exec(db, "DELETE FROM file_cursors WHERE provider_id = 'codex';", nil, nil, nil)
             }
             try Self.applySchema(db: db, stripPragmas: true)
@@ -472,12 +475,13 @@ public actor PulseSQLiteStore {
     }
 
     /// Stores everything read from one log in a single transaction, so usage and its read position never disagree.
-    /// `restated` marks a read from the first byte, which may repeat rows stored under an older identifier.
-    public func ingest(events: [UsageEvent], quotas: [QuotaWindowSnapshot], cursor: FileCursor, restated: Bool) throws {
+    /// A log read from its first byte may repeat rows stored under an older identifier. `sessions` are those it names.
+    public func ingest(events: [UsageEvent], quotas: [QuotaWindowSnapshot], cursor: FileCursor,
+                       restating sessions: Set<String> = []) throws {
         guard db != nil else { return }
         if !events.isEmpty { usageRevision &+= 1 }
         try inTransaction {
-            if restated { try removeTwins(of: events) }
+            if !sessions.isEmpty { try removeTwins(of: events, in: sessions) }
             try writeUsageEvents(events)
             try writeQuotaSnapshots(quotas)
             try writeCursor(cursor)
@@ -485,14 +489,16 @@ public actor PulseSQLiteStore {
     }
 
     /// Rows without a request id are named after their position in the log. The same row can therefore come
-    /// back under another name; its exact time and token counts still identify it.
-    private func removeTwins(of events: [UsageEvent]) throws {
+    /// back under another name; its exact time and token counts still identify it, but only within the sessions
+    /// its log names. Up to 3.1.4 a fork's rows were filed under the parent, so its own session is not enough.
+    private func removeTwins(of events: [UsageEvent], in sessions: Set<String>) throws {
         let positional = events.filter { !$0.eventId.hasPrefix("codex:resp:") }
         guard let db, !positional.isEmpty else { return }
+        // The plus sign keeps SQLite on the time index, which is far narrower than a whole session.
         let sql = """
         DELETE FROM usage_events
         WHERE timestamp_epoch = ? AND provider_id = ? AND source_kind = ? AND total_tokens = ?
-          AND input_tokens = ? AND output_tokens = ? AND event_id <> ?;
+          AND input_tokens = ? AND output_tokens = ? AND event_id <> ? AND +session_id = ?;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -508,8 +514,12 @@ public actor PulseSQLiteStore {
             sqlite3_bind_int64(stmt, 5, ev.inputTokens)
             sqlite3_bind_int64(stmt, 6, ev.outputTokens)
             bindText(stmt, 7, ev.eventId)
-            guard sqlite3_step(stmt) == SQLITE_DONE else {
-                throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
+            for session in sessions {
+                sqlite3_reset(stmt)
+                bindText(stmt, 8, session)
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw PulseStorageError.executionFailed(String(cString: sqlite3_errmsg(db)))
+                }
             }
         }
     }

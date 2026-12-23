@@ -40,7 +40,7 @@ enum UsageLogSync {
             let url = URL(fileURLWithPath: cursor.filePath)
             do {
                 let events = try await Task.detached(priority: .utility) { try parse(url) }.value
-                try await store.ingest(events: events, quotas: [], cursor: cursor, restated: false)
+                try await store.ingest(events: events, quotas: [], cursor: cursor)
                 summary.parsed += 1
                 summary.events += events.count
             } catch {
