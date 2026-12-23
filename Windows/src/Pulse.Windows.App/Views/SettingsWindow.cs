@@ -111,6 +111,9 @@ public sealed class SettingsWindow : Window
             _isClosed = true;
             _opacitySaveTimer.Stop();
             _state.Updater.StatusChanged -= _onUpdateStatusChanged;
+            _host.Content = null;
+            SystemBackdrop = null;
+            Content = null;
         };
         Render();
     }

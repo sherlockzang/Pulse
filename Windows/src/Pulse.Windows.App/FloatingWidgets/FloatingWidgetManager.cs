@@ -266,6 +266,9 @@ public sealed class FloatingWidgetWindow : Window
         {
             _isClosed = true;
             _boundsSaveTimer.Stop();
+            _host.Content = null;
+            SystemBackdrop = null;
+            Content = null;
         };
         AppWindow.Changed += (_, args) =>
         {

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Pulse.Core.Aggregation;
 using Pulse.Core.Alerts;
 using Pulse.Core.Domain;
@@ -13,6 +14,7 @@ using Pulse.Windows.App.State;
 using Pulse.Windows.App.Tray;
 using Pulse.Windows.App.Views;
 using Pulse.Windows.App.Views.Dashboard;
+using Pulse.Windows.Services.System;
 
 namespace Pulse.Windows.App.Diagnostics;
 
@@ -34,6 +36,7 @@ public static class UiSmokeRunner
         double PrivateMb,
         double ManagedHeapMb,
         string? ShareCardRenderSize,
+        IReadOnlyDictionary<string, string> MemoryStages,
         IReadOnlyList<string> Errors,
         IReadOnlyList<string> CheckNames);
 
@@ -52,7 +55,42 @@ public static class UiSmokeRunner
         var sw = Stopwatch.StartNew();
         var checks = new List<string>();
         var errors = capturedErrors;
+        var memStages = new Dictionary<string, string>();
         string? shareCardRender = null;
+
+        void SnapMem(string label)
+        {
+            var p = Process.GetCurrentProcess();
+            memStages[label] = $"ws={p.WorkingSet64 / 1_048_576.0:F1}MB priv={p.PrivateMemorySize64 / 1_048_576.0:F1}MB heap={GC.GetTotalMemory(false) / 1_048_576.0:F1}MB";
+        }
+
+        static T? FindDescendant<T>(DependencyObject? root, Func<T, bool>? predicate = null) where T : DependencyObject
+        {
+            if (root is null) return null;
+            var count = VisualTreeHelper.GetChildrenCount(root);
+            for (var i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match && (predicate is null || predicate(match))) return match;
+                var nested = FindDescendant(child, predicate);
+                if (nested is not null) return nested;
+            }
+            return null;
+        }
+
+        static int CountDescendants<T>(DependencyObject? root, Func<T, bool> predicate) where T : DependencyObject
+        {
+            if (root is null) return 0;
+            var total = 0;
+            var count = VisualTreeHelper.GetChildrenCount(root);
+            for (var i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match && predicate(match)) total++;
+                total += CountDescendants(child, predicate);
+            }
+            return total;
+        }
 
         void Assert(bool cond, string name, string? detail = null)
         {
@@ -128,6 +166,7 @@ public static class UiSmokeRunner
             floating.CloseAll();
             await PumpAsync(320); // past 250ms debounce timer to verify no crash on closed window!
             Assert(floating.ActiveWindowCount == 0, "empty.floating.closed_cleanly");
+            SnapMem("after_empty");
 
             // -----------------------------------------------------------------
             // PHASE 2: Rich multi-provider edge-case state
@@ -186,15 +225,25 @@ public static class UiSmokeRunner
                 state.MoveProviderOrder(ProviderId.Antigravity, 1);
                 Assert(true, $"c{cycle}.quotas.controls");
 
-                // Sessions: live search, all 4 sorts, all 4 flags, Inspector toggle
+                // Sessions: live TextBox search (real UI typing path), all 4 sorts, all 4 flags, Inspector toggle
                 mainWin.Navigate("sessions", null);
-                state.ProjectSearchQuery = "pulse";
                 mainWin.ForceRenderNow();
                 FlushLayout(mainWin);
-                state.ProjectSearchQuery = "nonexistent-session-xyz";
-                mainWin.ForceRenderNow();
-                FlushLayout(mainWin);
-                state.ProjectSearchQuery = "";
+                var searchBox = FindDescendant<TextBox>(mainWin.PageHostContent);
+                Assert(searchBox is not null, $"c{cycle}.sessions.searchbox_found");
+                if (searchBox is not null)
+                {
+                    searchBox.Text = "nonexistent-session-xyz";
+                    FlushLayout(mainWin);
+                    await PumpAsync(30);
+                    var emptyHits = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == PulseLocalization.L("暂无符合条件的会话"));
+                    Assert(emptyHits >= 1, $"c{cycle}.sessions.live_search_empty_state", $"emptyHits={emptyHits}");
+                    searchBox.Text = "";
+                    FlushLayout(mainWin);
+                    await PumpAsync(30);
+                    var stillEmpty = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == PulseLocalization.L("暂无符合条件的会话"));
+                    Assert(stillEmpty == 0, $"c{cycle}.sessions.live_search_restored", $"stillEmpty={stillEmpty}");
+                }
                 for (var sortIdx = 0; sortIdx < 4; sortIdx++)
                 {
                     vs.SessionSortIndex = sortIdx;
@@ -266,18 +315,21 @@ public static class UiSmokeRunner
                 }
                 if (cycle == 1 && vs.CurrentRecap is not null)
                 {
-                    var (card, _) = RecapPage.BuildShareCard(vs.CurrentRecap, vs, CurrencyCode.CNY, TokenUnitStyle.English, state.ExchangeRates);
-                    var host = mainWin.PageHostContent;
-                    try
+                    var mountedCard = FindDescendant<Border>(mainWin.PageHostContent, b => b.Name == "RecapShareCard");
+                    Assert(mountedCard is not null, "c1.recap.share_card_mounted");
+                    if (mountedCard is not null)
                     {
-                        var (pw, ph) = await RecapPage.RenderShareCardForTestAsync(card);
-                        shareCardRender = $"{pw}x{ph}";
+                        try
+                        {
+                            var (pw, ph) = await RecapPage.RenderShareCardForTestAsync(mountedCard);
+                            shareCardRender = $"{pw}x{ph}";
+                            Assert(pw > 0 && ph > 0, "c1.recap.png_rtb_rendered", $"size={pw}x{ph}");
+                        }
+                        catch (Exception ex)
+                        {
+                            shareCardRender = $"skipped:{ex.GetType().Name}:{ex.Message}";
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        shareCardRender = $"skipped:{ex.GetType().Name}";
-                    }
-                    _ = host;
                 }
                 Assert(vs.CurrentRecap is not null, $"c{cycle}.recap.populated");
 
@@ -318,6 +370,7 @@ public static class UiSmokeRunner
                 Assert(true, $"c{cycle}.settings.populated");
 
                 // Floating widgets populated
+                SnapMem($"c{cycle}_before_widgets");
                 foreach (var fw in state.Preferences.FloatingWidgets) fw.Enabled = true;
                 state.Preferences.FloatingWidgetsEnabled = true;
                 floating.SyncWithPreferences();
@@ -325,15 +378,15 @@ public static class UiSmokeRunner
                 Assert(floating.ActiveWindowCount == 6, $"c{cycle}.floating.populated_6");
 
                 // Live Language & Theme matrix
-                (AppLanguage Lang, AppAppearanceMode Theme, string ExpectedOverview)[] matrix =
+                (AppLanguage Lang, AppAppearanceMode Theme, string ExpectedOverview, string ExpectedSettingsTitle)[] matrix =
                 [
-                    (AppLanguage.English, AppAppearanceMode.Light, "Overview"),
-                    (AppLanguage.English, AppAppearanceMode.Dark, "Overview"),
-                    (AppLanguage.Chinese, AppAppearanceMode.Light, "总览"),
-                    (AppLanguage.Chinese, AppAppearanceMode.Dark, "总览"),
-                    (AppLanguage.System, AppAppearanceMode.System, PulseLocalization.L("总览"))
+                    (AppLanguage.English, AppAppearanceMode.Light, "Overview", "Pulse Settings"),
+                    (AppLanguage.English, AppAppearanceMode.Dark, "Overview", "Pulse Settings"),
+                    (AppLanguage.Chinese, AppAppearanceMode.Light, "总览", "Pulse 设置"),
+                    (AppLanguage.Chinese, AppAppearanceMode.Dark, "总览", "Pulse 设置"),
+                    (AppLanguage.System, AppAppearanceMode.System, PulseLocalization.L("总览"), PulseLocalization.L("Pulse 设置"))
                 ];
-                foreach (var (lang, theme, expected) in matrix)
+                foreach (var (lang, theme, expected, expectedTitle) in matrix)
                 {
                     state.Preferences.AppearanceMode = theme switch { AppAppearanceMode.Light => "light", AppAppearanceMode.Dark => "dark", _ => "system" };
                     state.SetLanguage(lang);
@@ -347,16 +400,22 @@ public static class UiSmokeRunner
                     {
                         var actual = mainWin.GetNavLabel("overview");
                         Assert(actual == expected, $"c{cycle}.i18n.{lang}.{theme}", $"expected={expected}, actual={actual}");
+                        Assert(setWin.Title == expectedTitle, $"c{cycle}.settings_title.{lang}.{theme}", $"expected={expectedTitle}, actual={setWin.Title}");
                     }
                 }
 
                 floating.CloseAll();
-                await PumpAsync(40);
+                await PumpAsync(80);
+                MemoryReclaimer.ReleaseUnusedMemory();
+                SnapMem($"c{cycle}_after_widgets_gc");
             }
 
             mainWin.Close();
             setWin.Close();
-            await PumpAsync(40);
+            await PumpAsync(80);
+            await state.Store.ReleaseMemoryAsync(false);
+            MemoryReclaimer.ReleaseUnusedMemory();
+            SnapMem("after_shutdown_trim");
         }
         catch (Exception ex)
         {
@@ -375,6 +434,7 @@ public static class UiSmokeRunner
             PrivateMb: Math.Round(proc.PrivateMemorySize64 / 1_048_576.0, 2),
             ManagedHeapMb: Math.Round(GC.GetTotalMemory(false) / 1_048_576.0, 2),
             ShareCardRenderSize: shareCardRender,
+            MemoryStages: memStages,
             Errors: errors,
             CheckNames: checks);
 

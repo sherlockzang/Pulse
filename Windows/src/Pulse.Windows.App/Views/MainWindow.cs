@@ -237,6 +237,8 @@ public sealed class MainWindow : Window
             _suspendTimer?.Stop();
             _state.StateChanged -= _onStateChanged;
             _pageHost.Content = null;
+            SystemBackdrop = null;
+            Content = null;
             _state.SetDashboardVisible(false);
         };
         AppWindow.Changed += (_, e) =>

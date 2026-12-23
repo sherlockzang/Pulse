@@ -231,6 +231,7 @@ public static class RecapPage
 
         var border = new Border
         {
+            Name = "RecapShareCard",
             Width = 520,
             HorizontalAlignment = HorizontalAlignment.Left,
             CornerRadius = new CornerRadius(14),
