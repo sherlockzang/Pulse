@@ -16,6 +16,7 @@ struct MenuBarProviderGroup: Equatable, Sendable {
     let provider: ProviderID
     let items: [MenuBarMetricItem]
     var accountTag: String? = nil
+    var iconStyle = MenuBarIconStyle.logo
 }
 
 /// Pixel-accurate monochrome template `NSImage` compositor matching `ai-usage-menubar` (Image 1).
@@ -62,7 +63,9 @@ enum MenuBarStatusImageRenderer {
         )
         let separator = textRun("·", font: microFont)
 
-        let entries = groups.map { group -> (provider: ProviderID, runs: [MetricRun], sharedSuffix: TextRun?, tag: TextRun?, width: CGFloat) in
+        let letterFont = NSFont.systemFont(ofSize: max(9, font.pointSize * 0.8), weight: .bold)
+
+        let entries = groups.map { group -> (provider: ProviderID, runs: [MetricRun], sharedSuffix: TextRun?, letters: TextRun?, iconWidth: CGFloat, tag: TextRun?, width: CGFloat) in
             let allPercent = !group.items.isEmpty && group.items.allSatisfy { $0.suffix == "%" }
             let sharedSuffix: TextRun? = (!minimal && allPercent && group.items.count > 1) ? textRun("%", font: microFont) : nil
             let runs = group.items.map { item -> MetricRun in
@@ -86,9 +89,11 @@ enum MenuBarStatusImageRenderer {
                 + sepW
                 + (sharedSuffix == nil ? 0 : suffixSpacing + sharedSuffix!.width)
             let tag = group.accountTag.map { textRun($0, font: microFont) }
-            let tagWidth = tag.map { $0.width + iconTextSpacing } ?? 0
-            let totalW = iconSize + tagWidth + (runs.isEmpty ? 0 : iconTextSpacing + ceil(valuesW))
-            return (group.provider, runs, sharedSuffix, tag, totalW)
+            let letters = group.iconStyle == .letters ? textRun(group.provider.menuBarAbbreviation, font: letterFont) : nil
+            let iconWidth = group.iconStyle == .logo ? iconSize : letters?.width ?? 0
+            let parts = [iconWidth, tag?.width ?? 0, runs.isEmpty ? 0 : ceil(valuesW)].filter { $0 > 0 }
+            let totalW = parts.reduce(0, +) + iconTextSpacing * CGFloat(max(0, parts.count - 1))
+            return (group.provider, runs, sharedSuffix, letters, iconWidth, tag, totalW)
         }
 
         let trailingRun = trailingText.map { textRun($0, font: font) }
@@ -110,21 +115,24 @@ enum MenuBarStatusImageRenderer {
             let midY = dest.midY
 
             for (gIdx, entry) in entries.enumerated() {
-                let icon = ProviderIconLoader.templateImage(for: entry.provider, size: iconSize)
-                icon.draw(
-                    in: NSRect(x: x, y: midY - iconSize / 2, width: iconSize, height: iconSize),
-                    from: .zero,
-                    operation: .sourceOver,
-                    fraction: 1
-                )
-                x += iconSize
+                if let letters = entry.letters {
+                    (letters.text as NSString).draw(at: NSPoint(x: x, y: midY - letters.size.height / 2), withAttributes: [.font: letterFont, .foregroundColor: NSColor.black])
+                } else if entry.iconWidth > 0 {
+                    ProviderIconLoader.templateImage(for: entry.provider, size: iconSize).draw(
+                        in: NSRect(x: x, y: midY - iconSize / 2, width: iconSize, height: iconSize),
+                        from: .zero,
+                        operation: .sourceOver,
+                        fraction: 1
+                    )
+                }
+                x += entry.iconWidth
                 if let tag = entry.tag {
-                    x += iconTextSpacing
+                    if entry.iconWidth > 0 { x += iconTextSpacing }
                     (tag.text as NSString).draw(at: NSPoint(x: x, y: midY - tag.size.height / 2), withAttributes: microAttrs)
                     x += tag.width
                 }
 
-                if !entry.runs.isEmpty {
+                if !entry.runs.isEmpty, entry.iconWidth > 0 || entry.tag != nil {
                     x += iconTextSpacing
                 }
                 for (mIdx, run) in entry.runs.enumerated() {
@@ -293,20 +301,20 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     private func showContextMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
-        let overviewItem = NSMenuItem(title: "打开总览", action: #selector(menuOpenOverview), keyEquivalent: "0")
+        let overviewItem = NSMenuItem(title: L("打开总览"), action: #selector(menuOpenOverview), keyEquivalent: "0")
         overviewItem.target = self
         menu.addItem(overviewItem)
 
-        let quotasItem = NSMenuItem(title: "实时配额", action: #selector(menuOpenQuotas), keyEquivalent: "")
+        let quotasItem = NSMenuItem(title: L("实时配额"), action: #selector(menuOpenQuotas), keyEquivalent: "")
         quotasItem.target = self
         menu.addItem(quotasItem)
 
-        let sessionsItem = NSMenuItem(title: "会话与项目", action: #selector(menuOpenSessions), keyEquivalent: "")
+        let sessionsItem = NSMenuItem(title: L("会话与项目"), action: #selector(menuOpenSessions), keyEquivalent: "")
         sessionsItem.target = self
         menu.addItem(sessionsItem)
 
         if appState.preferences.trackedProviders.contains(.codex), !appState.codexDirectory.accounts.isEmpty {
-            let select = NSMenuItem(title: "菜单栏 Codex 账号", action: nil, keyEquivalent: "")
+            let select = NSMenuItem(title: L("菜单栏 Codex 账号"), action: nil, keyEquivalent: "")
             let choices = NSMenu()
             func choice(_ title: String, id: String?, checked: Bool) {
                 let item = NSMenuItem(title: title, action: #selector(menuSelectCodex(_:)), keyEquivalent: "")
@@ -315,10 +323,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 item.state = checked ? .on : .off
                 choices.addItem(item)
             }
-            choice("自动跟随", id: nil, checked: appState.codexFollowsDesktop)
+            choice(L("自动跟随"), id: nil, checked: appState.codexFollowsDesktop)
             choices.addItem(.separator())
             for account in appState.codexDirectory.accounts {
-                choice(appState.codexName(account) + (account.id == appState.activeCodexID ? " · 当前" : ""),
+                choice(appState.codexName(account) + (account.id == appState.activeCodexID ? " · " + L("当前") : ""),
                        id: account.id, checked: appState.preferences.codexMenuPin == account.id)
             }
             select.submenu = choices
@@ -326,33 +334,33 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         }
         menu.addItem(.separator())
 
-        let currentMode = appState.preferences.valueMode == .remaining ? "剩余" : "已用"
-        let toggleModeItem = NSMenuItem(title: "切换显示口径（当前：\(currentMode)）", action: #selector(menuToggleValueMode), keyEquivalent: "")
+        let currentMode = appState.preferences.valueMode == .remaining ? L("剩余") : L("已用")
+        let toggleModeItem = NSMenuItem(title: L("切换显示口径（当前：\(currentMode)）"), action: #selector(menuToggleValueMode), keyEquivalent: "")
         toggleModeItem.target = self
         menu.addItem(toggleModeItem)
 
-        let refreshItem = NSMenuItem(title: "立即刷新（⌥ 点击图标）", action: #selector(menuRefresh), keyEquivalent: "r")
+        let refreshItem = NSMenuItem(title: L("立即刷新（⌥ 点击图标）"), action: #selector(menuRefresh), keyEquivalent: "r")
         refreshItem.target = self
         menu.addItem(refreshItem)
 
         let updateTitle: String
         if let avail = appState.updater.availableVersion {
-            updateTitle = "发现新版本 v\(avail)…"
+            updateTitle = L("发现新版本 v\(avail)…")
         } else {
-            updateTitle = "检查更新…"
+            updateTitle = L("检查更新…")
         }
         let updateItem = NSMenuItem(title: updateTitle, action: #selector(menuCheckForUpdates), keyEquivalent: "")
         updateItem.target = self
         updateItem.isEnabled = appState.updater.isAvailableInCurrentBundle
         menu.addItem(updateItem)
 
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: L("设置…"), action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出 Pulse", action: #selector(menuQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L("退出 Pulse"), action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -423,11 +431,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         for today in [false, true] {
             var sample = view
             sample.measuringToday = today
-            let measured = NSHostingController(rootView: sample).sizeThatFits(in: proposal)
+            let measured = NSHostingController(rootView: sample.localized(appState)).sizeThatFits(in: proposal)
             height = min(heightLimit, max(height, measured.height))
             if height >= heightLimit { break }
         }
-        let host = NSHostingController(rootView: view)
+        let host = NSHostingController(rootView: view.localized(appState))
         host.sizingOptions = []
         pop.contentViewController = host
         pop.contentSize = NSSize(width: Self.panelWidth, height: ceil(height))
@@ -464,6 +472,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         guard isStarted else { return }
         withObservationTracking {
             guard let button = statusItem?.button else { return }
+            _ = appState.preferences.language
             let presentation = MenuBarPresentation(appState: appState)
             button.title = ""
             button.imagePosition = .imageOnly
@@ -494,40 +503,28 @@ struct MenuBarPresentation {
         let now = Date()
         var groups: [MenuBarProviderGroup] = []
         for pid in targetProviders {
-            let state = appState.quotaStates[pid]
-            let isStale = state?.requiresConfirmation(at: now) ?? true
-            let selected = prefs.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)
-            var items: [MenuBarMetricItem] = []
-
-            for metric in selected {
-                if let built = buildMetricItem(provider: pid, metric: metric, state: state, isStale: isStale, now: now) {
-                    items.append(built)
+            let accounts = pid == .codex ? appState.menuBarCodexAccounts : []
+            if accounts.isEmpty {
+                groups.append(group(pid, state: appState.quotaStates[pid], tag: pid == .codex && prefs.showMenuBarAccount ? appState.codexStatusTag : nil, now: now))
+            } else {
+                for (index, account) in accounts.enumerated() {
+                    // Usage is not recorded per account, so today's tokens appear once.
+                    groups.append(group(pid, state: appState.codexStates[account.id], tag: accounts.count > 1 || prefs.showMenuBarAccount ? appState.codexTag(account) : nil,
+                                        now: now, showsToday: index == 0))
                 }
             }
-            if items.isEmpty && selected.isEmpty {
-                // Only fall back to a valid quota percentage; otherwise keep the status bar clean with logo only.
-                if let w = appState.primaryWindow(for: pid),
-                   let pct = (prefs.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
-                    items.append(MenuBarMetricItem(
-                        label: nil,
-                        valueText: "\(PulseDateHelpers.percentNumber(pct))",
-                        suffix: "%",
-                        isStale: isStale,
-                        isAtRisk: !isStale && appState.forecast(w, now: now) != nil
-                    ))
-                }
-            }
-            if items.isEmpty && !selected.isEmpty {
-                items.append(MenuBarMetricItem(label: nil, valueText: "—", suffix: nil, isStale: false, isAtRisk: false))
-            }
-            groups.append(MenuBarProviderGroup(provider: pid, items: items, accountTag: pid == .codex && prefs.showMenuBarAccount ? appState.codexStatusTag : nil))
         }
+        groups.removeAll { $0.iconStyle == .none && $0.items.isEmpty }
 
         let trailing: String?
         if prefs.displayStyle == .withTodayStats {
             let tok = PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: prefs.tokenUnitStyle)
             let est = appState.todaySummary.estimateText(currency: prefs.currency, rate: appState.exchangeRates[prefs.currency])
-            trailing = "\(tok) \(est)"
+            trailing = switch prefs.menuBarTodayStats {
+            case .tokensAndCost: "\(tok) \(est)"
+            case .tokens: tok
+            case .cost: est
+            }
         } else {
             trailing = nil
         }
@@ -535,6 +532,36 @@ struct MenuBarPresentation {
         if groups.isEmpty && trailing == nil { return templatePulseSymbol() }
         return MenuBarStatusImageRenderer.render(groups: groups, trailingText: trailing,
             compact: prefs.compactMenuBar, density: prefs.menuBarDensity)
+    }
+
+    private func group(_ pid: ProviderID, state: ProviderQuotaState?, tag: String?, now: Date, showsToday: Bool = true) -> MenuBarProviderGroup {
+        let prefs = appState.preferences
+        let isStale = state?.requiresConfirmation(at: now) ?? true
+        let selected = prefs.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)
+        var items: [MenuBarMetricItem] = []
+
+        for metric in selected where showsToday || metric != .todayTokens {
+            if let built = buildMetricItem(provider: pid, metric: metric, state: state, isStale: isStale, now: now) {
+                items.append(built)
+            }
+        }
+        if items.isEmpty && selected.isEmpty {
+            // Only fall back to a valid quota percentage; otherwise keep the status bar clean with logo only.
+            if let w = appState.primaryWindow(for: pid),
+               let pct = (prefs.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
+                items.append(MenuBarMetricItem(
+                    label: nil,
+                    valueText: "\(PulseDateHelpers.percentNumber(pct))",
+                    suffix: "%",
+                    isStale: isStale,
+                    isAtRisk: !isStale && appState.forecast(w, now: now) != nil
+                ))
+            }
+        }
+        if items.isEmpty && !selected.isEmpty {
+            items.append(MenuBarMetricItem(label: nil, valueText: "—", suffix: nil, isStale: false, isAtRisk: false))
+        }
+        return MenuBarProviderGroup(provider: pid, items: items, accountTag: tag, iconStyle: prefs.menuBarIconStyle)
     }
 
     private func buildMetricItem(
@@ -592,50 +619,56 @@ struct MenuBarPresentation {
     func accessibilitySummary() -> String {
         let now = Date()
         func timing(_ w: QuotaWindowSnapshot, stale: Bool) -> String {
-            var text = w.resetsAt.map { " · 重置 " + PulseDateHelpers.formatLocalClock($0, now: now) } ?? ""
+            var text = w.resetsAt.map { " · " + L("重置 \(PulseDateHelpers.formatLocalClock($0, now: now))") } ?? ""
             if !stale, let end = appState.forecast(w, now: now) {
-                text += " · 预计 " + PulseDateHelpers.formatLocalClock(end, now: now) + " 用尽"
+                text += " · " + L("预计 \(PulseDateHelpers.formatLocalClock(end, now: now)) 用尽")
             }
             return text
         }
-        let modeText = appState.preferences.valueMode == .remaining ? "剩余" : "已用"
+        let modeText = appState.preferences.valueMode == .remaining ? L("剩余") : L("已用")
         var chunks: [String] = ["Pulse"]
         for pid in appState.preferences.providerOrder where appState.preferences.trackedProviders.contains(pid) && appState.preferences.menuBarVisibleProviders.contains(pid) {
-            if pid == .codex, let account = appState.menuCodexAccount, let state = appState.quotaStates[pid] {
-                var details = ["Codex · " + appState.codexName(account) + (appState.codexFollowsDesktop ? "（跟随）" : "（固定）")]
-                for w in state.displayWindows where w.poolId == "codex" || appState.preferences.menuBarMetricSelections[pid]?.contains(w.metricID) == true {
-                    guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
-                    details.append("\(w.metricID.localizedTitle)\(modeText) \(quotaPercentage(value))" + timing(w, stale: state.requiresConfirmation(at: now)))
+            let chosen = pid == .codex ? appState.menuBarCodexAccounts : []
+            let codex: [(CodexAccount, ProviderQuotaState)] = pid != .codex ? [] : chosen.isEmpty
+                ? [(appState.menuCodexAccount, appState.quotaStates[pid])].compactMap { account, state in account.flatMap { a in state.map { (a, $0) } } }
+                : chosen.compactMap { account in appState.codexStates[account.id].map { (account, $0) } }
+            if !codex.isEmpty {
+                for (account, state) in codex {
+                    var details = ["Codex · " + appState.codexName(account) + (!chosen.isEmpty ? "" : appState.codexFollowsDesktop ? L("（跟随）") : L("（固定）"))]
+                    for w in state.displayWindows where w.poolId == "codex" || appState.preferences.menuBarMetricSelections[pid]?.contains(w.metricID) == true {
+                        guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
+                        details.append("\(w.metricID.localizedTitle) \(modeText) \(quotaPercentage(value))" + timing(w, stale: state.requiresConfirmation(at: now)))
+                    }
+                    if let count = state.resetCardWindow?.activeResets(at: Date()).availableCount {
+                        details.append(L("重置卡 \(count) 张"))
+                    }
+                    if state.requiresConfirmation(at: Date()) { details.append(L("待确认")) }
+                    chunks.append(details.joined(separator: " · "))
                 }
-                if let count = state.resetCardWindow?.activeResets(at: Date()).availableCount {
-                    details.append("重置卡 \(count) 张")
-                }
-                if state.requiresConfirmation(at: Date()) { details.append("待确认") }
-                chunks.append(details.joined(separator: " · "))
             } else if pid == .antigravity, let state = appState.quotaStates[pid], !state.windows.isEmpty {
                 let selected = appState.preferences.menuBarMetricSelections[pid] ?? MenuBarMetricID.defaults(for: pid)
                 for w in state.displayWindows where w.poolId == appState.preferences.antigravityPinnedPoolId || selected.contains(w.metricID) {
                     guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
                     let stale = state.hasRefreshIssue || (w.resetsAt.map { $0 <= Date() } ?? false)
-                    let amount = stale ? "缓存待确认" : "\(modeText) \(PulseDateHelpers.percentNumber(value))%"
-                    chunks.append("\(pid.displayName) · \(w.displayPoolName) \(w.windowLabel) \(amount)" + timing(w, stale: stale))
+                    let amount = stale ? L("缓存待确认") : "\(modeText) \(PulseDateHelpers.percentNumber(value))%"
+                    chunks.append("\(pid.displayName) · \(w.poolText) \(w.windowText) \(amount)" + timing(w, stale: stale))
                 }
             } else if let w = appState.primaryWindow(for: pid),
                let pct = (appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
                 let stale = appState.quotaStates[pid]?.requiresConfirmation(at: now) == true
-                chunks.append("\(pid.displayName) \(modeText) \(quotaPercentage(pct))" + (stale ? "（缓存，待确认）" : "") + timing(w, stale: stale))
+                chunks.append("\(pid.displayName) \(modeText) \(quotaPercentage(pct))" + (stale ? L("（缓存，待确认）") : "") + timing(w, stale: stale))
             } else if let tok = appState.todaySummary.byProvider[pid]?.totalTokens, tok > 0 {
-                chunks.append("\(pid.displayName) 今日 \(PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle))")
+                chunks.append(L("\(pid.displayName) 今日 \(PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle))"))
             } else {
-                chunks.append("\(pid.displayName) 暂无数据")
+                chunks.append(L("\(pid.displayName) 暂无数据"))
             }
         }
-        chunks.append("今日合计 \(PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: appState.preferences.tokenUnitStyle)) Tokens")
+        chunks.append(L("今日合计 \(PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: appState.preferences.tokenUnitStyle)) Tokens"))
         return chunks.joined(separator: "\n")
     }
 
     private func templatePulseSymbol() -> NSImage? {
-        guard let img = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "Pulse")?
+        guard let img = NSImage(systemSymbolName: appState.preferences.menuBarSymbol.rawValue, accessibilityDescription: "Pulse")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)) else {
             return nil
         }

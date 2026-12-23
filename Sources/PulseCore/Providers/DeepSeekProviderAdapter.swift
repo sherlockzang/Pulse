@@ -4,6 +4,7 @@ public struct DshSyncSummary: Sendable {
     public let filesDiscovered: Int
     public let filesParsed: Int
     public let eventsIngested: Int
+    public var errors: [String] = []
 }
 
 /// Unified DeepSeek adapter:
@@ -47,41 +48,51 @@ public actor DeepSeekProviderAdapter: ProviderAdapter {
         }
 
         let parser = DeepSeekHarnessParser(zstd: zstd)
-        var owners = (try? await store.fetchDshMessageOwners()) ?? [:]
+        let known: [String: FileCursor]
+        var owners: [String: String] = [:]
+        do {
+            known = try await store.fetchCursors(for: .deepseek)
+        } catch {
+            return DshSyncSummary(filesDiscovered: files.count, filesParsed: 0, eventsIngested: 0, errors: [error.localizedDescription])
+        }
+        let changed = await Task.detached(priority: .utility) {
+            files.filter { !DeepSeekHarnessParser.isUnchanged($0, since: known[$0.path]) }
+        }.value
         var parsed = 0
         var ingested = 0
-        var newOwners: [String: String] = [:]
-
-        for url in files {
-            do {
-                let prev = try await store.fetchCursor(for: url.path)
-                let snapshotOwners = owners
-                let batch = try await Task.detached(priority: .utility) {
-                    try parser.parseFile(at: url, previousCursor: prev, existingMessageOwners: snapshotOwners)
-                }.value
-                guard let batch else { continue }
-                parsed += 1
-                if !batch.events.isEmpty {
-                    try await store.upsertUsageEvents(batch.events)
-                    ingested += batch.events.count
-                }
-                for (k, v) in batch.claimedMessageOwners {
-                    owners[k] = v
-                    newOwners[k] = v
-                }
-                try await store.upsertCursor(batch.updatedCursor)
-            } catch {
-                // Skip corrupt or unreadable session safely
+        var errors: [String] = []
+        if !changed.isEmpty {
+            do { owners = try await store.fetchDshMessageOwners() } catch {
+                return DshSyncSummary(filesDiscovered: files.count, filesParsed: 0, eventsIngested: 0, errors: [error.localizedDescription])
             }
         }
-        if !newOwners.isEmpty {
-            try? await store.upsertDshMessageOwners(newOwners)
+        for url in changed {
+            do {
+                let snapshotOwners = owners
+                let batch = try await Task.detached(priority: .utility) {
+                    try parser.parseFile(at: url, previousCursor: known[url.path], existingMessageOwners: snapshotOwners)
+                }.value
+                guard let batch else { continue }
+                // Claims come first: if Pulse quits in between, a forked copy still cannot count the message again.
+                try await store.upsertDshMessageOwners(batch.claimedMessageOwners)
+                owners.merge(batch.claimedMessageOwners) { _, new in new }
+                try await store.ingest(events: batch.events, quotas: [], cursor: batch.updatedCursor, restated: false)
+                parsed += 1
+                ingested += batch.events.count
+            } catch {
+                errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
         }
-        return DshSyncSummary(filesDiscovered: files.count, filesParsed: parsed, eventsIngested: ingested)
+        return DshSyncSummary(filesDiscovered: files.count, filesParsed: parsed, eventsIngested: ingested, errors: errors)
     }
 
     public func fetchQuota(now: Date) async -> ProviderFetchResult {
         let sync = await syncLocalDshSessions()
+        return await readBalance(now: now, sync: sync)
+            .noting(usageIssue: UsageLogSummary.issue(tool: "DeepSeek", errors: sync.errors))
+    }
+
+    private func readBalance(now: Date, sync: DshSyncSummary) async -> ProviderFetchResult {
         let syncNote = "DSH 本地会话 \(sync.filesDiscovered) 个，本次更新 \(sync.filesParsed) 个（新增 \(sync.eventsIngested) 条事件）。"
 
         let apiKey = credentials.readSecret(account: "deepseek.apiKey")

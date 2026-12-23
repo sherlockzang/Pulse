@@ -49,7 +49,7 @@ struct Pulse300Tests {
         #expect(report.projects.count == 1 && report.projects.first?.totalTokens == 24)
         #expect(report.days.map(\.day) == ["2026-01-31","2026-02-01"])
         #expect(report.hourly24[23] == 12 && report.hourly24[0] == 12)
-        for scale in TrendScale.allCases {
+        for scale in TrendScale.allCases where scale != .week { // both days fall in one week
             let series = TrendSeries(report: report, scale: scale, calendar: cal)
             #expect(series.bins.count == 2)
             #expect(series.total == report.cost.totalTokens)
@@ -250,7 +250,7 @@ extension Pulse300Tests {
             let trend = TrendSeries(report: report, scale: scale, calendar: cal)
             #expect(trend.total == 9600 && trend.total == report.cost.totalTokens)
             #expect(trend.bins.reduce(0) { $0 + $1.sample.count } == 800)
-            #expect(trend.bins.count == (scale == .month ? 27 : 800))
+            #expect(trend.bins.count == (scale == .month ? 27 : scale == .week ? 115 : 800))
         }
     }
 }

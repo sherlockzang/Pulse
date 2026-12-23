@@ -55,52 +55,64 @@ public actor CodexProviderAdapter: ProviderAdapter {
         self.onlineEnabled = onlineEnabled
     }
 
+    /// Reads new or changed logs. Each file is independent, so a few are read at once; storing stays serial.
     public func syncLocalSessions() async -> CodexSyncSummary {
         let parser = CodexJSONLParser(zstd: zstd)
         let roots = sessionRoots
-        let files = await Task.detached(priority: .utility) {
-            CodexJSONLParser.discoverRolloutFiles(in: roots)
-        }.value
         var parsedCount = 0
         var totalEvents = 0
         var totalQuotas = 0
         var errors: [String] = []
+        let known: [String: FileCursor]
+        do {
+            known = try await store.fetchCursors(for: .codex)
+        } catch {
+            return CodexSyncSummary(filesDiscovered: 0, filesParsed: 0, eventsIngested: 0, quotaSnapshotsFound: 0,
+                                    errors: [error.localizedDescription])
+        }
+        let (fileCount, changed) = await Task.detached(priority: .utility) {
+            let files = CodexJSONLParser.discoverRolloutFiles(in: roots)
+            return (files.count, files.filter { !CodexJSONLParser.isUnchanged($0, since: known[$0.path]) })
+        }.value
 
-        for url in files {
-            do {
-                let prevCursor = try await store.fetchCursor(for: url.path)
-                let batch = try await Task.detached(priority: .utility) {
-                    try parser.parseFile(at: url, previousCursor: prevCursor)
-                }.value
-                guard let batch else {
-                    continue
+        await withTaskGroup(of: (URL, Result<CodexParsedBatch?, any Error>).self) { group in
+            var pending = changed.makeIterator()
+            func readNext() {
+                guard !Task.isCancelled, let url = pending.next() else { return }
+                let cursor = known[url.path]
+                group.addTask(priority: .utility) {
+                    (url, Result { try parser.parseFile(at: url, previousCursor: cursor) })
                 }
-                parsedCount += 1
-                if batch.didResetFile {
-                    try await store.deleteEvents(forSession: batch.sessionId, provider: .codex)
+            }
+            for _ in 0..<Self.concurrentReads { readNext() }
+            while let (url, result) = await group.next() {
+                readNext()
+                do {
+                    guard let batch = try result.get() else { continue }
+                    try await store.ingest(events: batch.events, quotas: batch.quotaSnapshots,
+                                           cursor: batch.updatedCursor, restated: batch.readFromStart)
+                    parsedCount += 1
+                    totalEvents += batch.events.count
+                    totalQuotas += batch.quotaSnapshots.count
+                } catch {
+                    errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
-                try await store.upsertUsageEvents(batch.events)
-                if !batch.quotaSnapshots.isEmpty {
-                    try await store.insertQuotaSnapshots(batch.quotaSnapshots)
-                }
-                try await store.upsertCursor(batch.updatedCursor)
-                totalEvents += batch.events.count
-                totalQuotas += batch.quotaSnapshots.count
-            } catch {
-                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
         if parsedCount > 5 {
             await store.releaseMemory(checkpointWAL: true)
         }
         return CodexSyncSummary(
-            filesDiscovered: files.count,
+            filesDiscovered: fileCount,
             filesParsed: parsedCount,
             eventsIngested: totalEvents,
             quotaSnapshotsFound: totalQuotas,
             errors: errors
         )
     }
+
+    /// Leaves most cores free: a first scan can cover hundreds of archived logs.
+    private static let concurrentReads = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
 
     /// The usage response owns the balance. A missing date never hides a valid count.
     private func resetDetails(
@@ -252,7 +264,9 @@ public actor CodexProviderAdapter: ProviderAdapter {
         // Reconcile after suspension so a late response cannot re-add a signed-out profile.
         let current = logins()
         let directory = current.directory
-        let detail = "已扫描 \(sync.filesDiscovered) 个会话文件，本次增量更新 \(sync.filesParsed) 个。"
+        var detail = "已扫描 \(sync.filesDiscovered) 个会话文件，本次增量更新 \(sync.filesParsed) 个。"
+        let issue = UsageLogSummary.issue(tool: "Codex", errors: sync.errors)
+        if let issue { detail = issue + detail }
         let local = (try? await store.fetchLatestQuotaSnapshots(for: .codex, sourceKind: "codex_local_log")) ?? []
         if directory.accounts.isEmpty {
             // Explicit local-only mode keeps anonymous usage working. Managed profiles are
@@ -261,11 +275,11 @@ public actor CodexProviderAdapter: ProviderAdapter {
                 let latest = ProviderQuotaState(provider: .codex, health: .init(provider: .codex, status: .normal,
                                                sourceLabel: "本地 Codex 会话日志"), windows: local)
                 return ProviderFetchResult(provider: .codex, status: .normal, sourceLabel: "本地 Codex 会话日志",
-                                           windows: latest.windows, diagnosticsDetail: detail)
+                                           windows: latest.windows, diagnosticsDetail: detail, usageIssue: issue)
             }
             return ProviderFetchResult(provider: .codex, status: .disconnected, sourceLabel: "Codex 账号",
                                        errorMessage: "暂无已登录的 Codex 账号", diagnosticsDetail: detail,
-                                       codexAccounts: CodexAccountReport(directory: directory, states: [:]))
+                                       codexAccounts: CodexAccountReport(directory: directory, states: [:]), usageIssue: issue)
         }
         let needCache = directory.accounts.contains { reads[$0.id]?.windows.isEmpty != false }
         let cache = online && needCache
@@ -303,6 +317,6 @@ public actor CodexProviderAdapter: ProviderAdapter {
             sourceLabel: label, windows: updates, retryAfter: ok ? nil : states.values.compactMap(\.health.retryAfter).min(),
             errorMessage: ok ? nil : states.values.first?.health.errorMessage,
             diagnosticsDetail: "已同步 \(available)/\(directory.accounts.count) 个账号。\(detail)",
-            codexAccounts: CodexAccountReport(directory: directory, states: states))
+            codexAccounts: CodexAccountReport(directory: directory, states: states), usageIssue: issue)
     }
 }

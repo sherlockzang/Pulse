@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILT_APP="$ROOT/build/Pulse.app"
+BUILT_APP="${PULSE_BUILD_DIR:-$ROOT/build}/Pulse.app"
 TARGET_APP="${INSTALL_DIR%/}/Pulse.app"
 STAGING_APP="${INSTALL_DIR%/}/.Pulse.app.new.$$"
 BACKUP_ROOT="${PULSE_BACKUP_DIR:-$HOME/Library/Application Support/Pulse/backups}"

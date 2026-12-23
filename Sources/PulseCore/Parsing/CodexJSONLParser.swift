@@ -9,7 +9,10 @@ public struct CodexParsedBatch: Sendable {
     public let events: [UsageEvent]
     public let quotaSnapshots: [QuotaWindowSnapshot]
     public let updatedCursor: FileCursor
+    /// A known file was replaced or truncated and read again from its first byte.
     public let didResetFile: Bool
+    /// The batch covers the file from its first byte, so it may restate rows stored earlier.
+    public let readFromStart: Bool
     public let foundTUR: Bool
     public let sessionId: String
 }
@@ -40,7 +43,8 @@ private struct StreamingLineScanner {
     var consumedBytes: Int64 = 0
     var lineIndex: Int = 0
 
-    init() {
+    init(firstLineIndex: Int = 0) {
+        lineIndex = firstLineIndex
         lineBuffer.reserveCapacity(4096)
     }
 
@@ -195,6 +199,30 @@ private struct StreamingLineScanner {
     }
 }
 
+public enum CodexLogError: Error, LocalizedError, Sendable {
+    case decompressorUnavailable
+    public var errorDescription: String? { "没有可用的 zstd，无法读取归档日志" }
+}
+
+/// Parser context at the end of a read. An appended log continues exactly where it stopped.
+struct CodexResumeState: Codable, Equatable, Sendable {
+    var sessionId: String?
+    var effort: String?
+    var serviceTier: String?
+    var pendingTurns = 0
+    var pendingCompactions = 0
+    var pendingCompactionNotices: Int?
+    var lineIndex = 0
+
+    init() {}
+    init?(_ text: String?) {
+        guard let data = text?.data(using: .utf8),
+              let state = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        self = state
+    }
+    var text: String? { (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) } }
+}
+
 /// Incremental, zero-double-counting, constant-RAM parser for Codex CLI / Desktop rollout JSONL (and .jsonl.zst).
 ///
 /// Key verified invariants (2026-12-19):
@@ -262,6 +290,13 @@ public struct CodexJSONLParser: Sendable {
         return byLogicalPath.values.sorted { $0.path < $1.path }
     }
 
+    /// Cheap check on file metadata only. Nothing is opened or decompressed.
+    public static func isUnchanged(_ url: URL, since cursor: FileCursor?) -> Bool {
+        guard let cursor, let stat = statFile(at: url.path) else { return false }
+        return cursor.dev == stat.dev && cursor.ino == stat.ino
+            && cursor.fileSize == stat.size && cursor.mtimeNs == stat.mtimeNs
+    }
+
     public func parseFile(at url: URL, previousCursor: FileCursor?) throws -> CodexParsedBatch? {
         if url.pathExtension == "zst" {
             return try parseCompressedFile(at: url, previousCursor: previousCursor)
@@ -276,7 +311,7 @@ public struct CodexJSONLParser: Sendable {
            prev.fileSize == stat.size, prev.mtimeNs == stat.mtimeNs {
             return nil // unchanged
         }
-        guard let zstd else { return nil }
+        guard let zstd else { throw CodexLogError.decompressorUnavailable }
 
         let sessionIdFallback = Self.sessionIdFromFilename(url)
         var state = ParserState.empty
@@ -339,6 +374,7 @@ public struct CodexJSONLParser: Sendable {
             lastModel: state.currentModel,
             lastCwd: state.currentCwd,
             lastAccountHash: state.accountHash,
+            resumeState: state.resume(lineIndex: scanner.lineIndex).text,
             updatedAt: Date()
         )
         return CodexParsedBatch(
@@ -346,6 +382,7 @@ public struct CodexJSONLParser: Sendable {
             quotaSnapshots: Self.deduplicateQuotasPerFile(quotas),
             updatedCursor: cursor,
             didResetFile: previousCursor != nil,
+            readFromStart: true,
             foundTUR: finalHasTUR,
             sessionId: state.sessionId ?? sessionIdFallback
         )
@@ -367,6 +404,7 @@ public struct CodexJSONLParser: Sendable {
 
         let didRotateOrTruncate: Bool
         let startOffset: Int64
+        var firstLineIndex = 0
         var state: ParserState
 
         if let prev = previousCursor {
@@ -380,15 +418,19 @@ public struct CodexJSONLParser: Sendable {
                 }
                 didRotateOrTruncate = false
                 startOffset = prev.byteOffset
+                let resume = CodexResumeState(prev.resumeState) ?? CodexResumeState()
+                firstLineIndex = resume.lineIndex
                 state = ParserState(
-                    sessionId: Self.sessionIdFromFilename(url),
+                    sessionId: resume.sessionId ?? Self.sessionIdFromFilename(url),
+                    ownsSession: startOffset > 0,
                     accountHash: prev.lastAccountHash ?? "default",
                     currentModel: prev.lastModel ?? "unknown",
                     currentCwd: prev.lastCwd,
-                    currentEffort: nil,
-                    currentServiceTier: nil,
-                    pendingCompactions: 0,
-                    pendingTurns: 0,
+                    currentEffort: resume.effort,
+                    currentServiceTier: resume.serviceTier,
+                    pendingCompactions: resume.pendingCompactions,
+                    pendingCompactionNotices: resume.pendingCompactionNotices ?? 0,
+                    pendingTurns: resume.pendingTurns,
                     hasTUR: prev.hasTUR,
                     lastTotalIn: prev.lastTotalIn,
                     lastTotalCached: prev.lastTotalCached,
@@ -419,7 +461,7 @@ public struct CodexJSONLParser: Sendable {
         var fallbackTCEvents: [UsageEvent] = []
         var quotas: [QuotaWindowSnapshot] = []
         var sawTURInChunk = false
-        var scanner = StreamingLineScanner()
+        var scanner = StreamingLineScanner(firstLineIndex: firstLineIndex)
 
         var readBuf = [UInt8](repeating: 0, count: 65_536)
         readBuf.withUnsafeMutableBufferPointer { rawBuf in
@@ -472,6 +514,7 @@ public struct CodexJSONLParser: Sendable {
             lastModel: state.currentModel,
             lastCwd: state.currentCwd,
             lastAccountHash: state.accountHash,
+            resumeState: state.resume(lineIndex: scanner.lineIndex).text,
             updatedAt: Date()
         )
         return CodexParsedBatch(
@@ -479,6 +522,7 @@ public struct CodexJSONLParser: Sendable {
             quotaSnapshots: Self.deduplicateQuotasPerFile(quotas),
             updatedCursor: cursor,
             didResetFile: didRotateOrTruncate,
+            readFromStart: startOffset == 0,
             foundTUR: finalHasTUR,
             sessionId: state.sessionId ?? sessionIdFallback
         )
@@ -486,12 +530,16 @@ public struct CodexJSONLParser: Sendable {
 
     private struct ParserState {
         var sessionId: String?
+        /// The first session_meta names the file's own session. Forked logs replay their parent's afterwards.
+        var ownsSession: Bool
         var accountHash: String
         var currentModel: String
         var currentCwd: String?
         var currentEffort: String?
         var currentServiceTier: String?
+        /// `compacted` records, and the `context_compacted` notices some versions write for the same compaction.
         var pendingCompactions: Int
+        var pendingCompactionNotices: Int
         var pendingTurns: Int
         var hasTUR: Bool
         var lastTotalIn: Int64
@@ -500,14 +548,34 @@ public struct CodexJSONLParser: Sendable {
         var lastTotalReasoning: Int64
         var lastTotalAll: Int64
 
+        /// What happened since the last recorded request, handed over to the next one.
+        mutating func takePending() -> (turns: Int, compactions: Int) {
+            defer { pendingTurns = 0; pendingCompactions = 0; pendingCompactionNotices = 0 }
+            return (pendingTurns, max(pendingCompactions, pendingCompactionNotices))
+        }
+
+        func resume(lineIndex: Int) -> CodexResumeState {
+            var out = CodexResumeState()
+            out.sessionId = sessionId
+            out.effort = currentEffort
+            out.serviceTier = currentServiceTier
+            out.pendingTurns = pendingTurns
+            out.pendingCompactions = pendingCompactions
+            out.pendingCompactionNotices = pendingCompactionNotices
+            out.lineIndex = lineIndex
+            return out
+        }
+
         static let empty = ParserState(
             sessionId: nil,
+            ownsSession: false,
             accountHash: "default",
             currentModel: "unknown",
             currentCwd: nil,
             currentEffort: nil,
             currentServiceTier: nil,
             pendingCompactions: 0,
+            pendingCompactionNotices: 0,
             pendingTurns: 0,
             hasTUR: false,
             lastTotalIn: 0,
@@ -529,6 +597,11 @@ public struct CodexJSONLParser: Sendable {
         quotas: inout [QuotaWindowSnapshot],
         sawTURInChunk: inout Bool
     ) {
+        // A compaction carries the whole rewritten conversation. That it happened is all that counts, so leave it unread.
+        if Self.contains(Self.compactedType, in: UnsafeRawBufferPointer(start: bytes, count: min(length, 200))) {
+            state.pendingCompactions += 1
+            return
+        }
         let lineData = Data(bytesNoCopy: bytes, count: length, deallocator: .none)
         guard let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
               let type = obj["type"] as? String,
@@ -539,21 +612,21 @@ public struct CodexJSONLParser: Sendable {
 
         switch type {
         case "session_meta":
-            if let ownId = payload["id"] as? String, !ownId.isEmpty {
-                state.sessionId = ownId
-            } else {
-                let isSubagent = (payload["parent_thread_id"] as? String)?.isEmpty == false
-                    || (payload["source"] as? [String: Any])?["subagent"] != nil
-                if !isSubagent, let sid = payload["session_id"] as? String, !sid.isEmpty {
-                    state.sessionId = sid
-                }
+            let isSubagent = (payload["parent_thread_id"] as? String)?.isEmpty == false
+                || (payload["source"] as? [String: Any])?["subagent"] != nil
+            let claimed = Self.text(payload["id"]) ?? (isSubagent ? nil : Self.text(payload["session_id"]))
+            let account = Self.text(payload["creator_account_id"]).map(PulseCrypto.anonymousHash)
+            if state.ownsSession, let claimed, claimed != state.sessionId {
+                // The parent's record inside a fork: not this session, but the same sign-in.
+                if state.accountHash == "default", let account { state.accountHash = account }
+                return
             }
-            if let cwd = payload["cwd"] as? String, !cwd.isEmpty {
-                state.currentCwd = cwd
+            if let claimed {
+                state.sessionId = claimed
+                state.ownsSession = true
             }
-            if let acct = payload["creator_account_id"] as? String, !acct.isEmpty {
-                state.accountHash = PulseCrypto.anonymousHash(acct)
-            }
+            if let cwd = Self.text(payload["cwd"]) { state.currentCwd = cwd }
+            if let account { state.accountHash = account }
 
         case "turn_context":
             if let model = payload["model"] as? String, !model.isEmpty {
@@ -570,8 +643,11 @@ public struct CodexJSONLParser: Sendable {
             }
             state.pendingTurns += 1
 
-        case "context_compacted":
+        case "compacted":
             state.pendingCompactions += 1
+
+        case "context_compacted":
+            state.pendingCompactionNotices += 1
 
         case "token_usage_record":
             guard let usage = payload["usage"] as? [String: Any], let ts else { return }
@@ -594,10 +670,7 @@ public struct CodexJSONLParser: Sendable {
             let rsn = Self.int64(usage["reasoning_output_tokens"])
             let tot = Self.int64(usage["total_tokens"]) > 0 ? Self.int64(usage["total_tokens"]) : (inp + out)
 
-            let compactions = state.pendingCompactions
-            let turns = state.pendingTurns
-            state.pendingCompactions = 0
-            state.pendingTurns = 0
+            let pending = state.takePending()
 
             turEvents.append(UsageEvent(
                 eventId: eventId,
@@ -622,14 +695,14 @@ public struct CodexJSONLParser: Sendable {
                 isAPIBilled: false,
                 reasoningEffort: state.currentEffort,
                 serviceTier: state.currentServiceTier,
-                compactionCount: compactions,
-                turnCount: turns
+                compactionCount: pending.compactions,
+                turnCount: pending.turns
             ))
 
         case "event_msg":
             let msgType = payload["type"] as? String
             if msgType == "context_compacted" {
-                state.pendingCompactions += 1
+                state.pendingCompactionNotices += 1
                 return
             }
             guard msgType == "token_count" else { return }
@@ -686,6 +759,7 @@ public struct CodexJSONLParser: Sendable {
                 }
 
                 if let chosen {
+                    let pending = state.takePending()
                     let eventId = "codex:tc:\(sid):\(ordinal):\(Int64(ts.timeIntervalSince1970 * 1000))"
                     fallbackTCEvents.append(UsageEvent(
                         eventId: eventId,
@@ -707,7 +781,11 @@ public struct CodexJSONLParser: Sendable {
                         totalTokens: chosen.tot,
                         reasoningIncludedInOutput: true,
                         actualCostUSD: nil,
-                        isAPIBilled: false
+                        isAPIBilled: false,
+                        reasoningEffort: state.currentEffort,
+                        serviceTier: state.currentServiceTier,
+                        compactionCount: pending.compactions,
+                        turnCount: pending.turns
                     ))
                 }
             }
@@ -715,6 +793,11 @@ public struct CodexJSONLParser: Sendable {
         default:
             break
         }
+    }
+
+    private static func text(_ value: Any?) -> String? {
+        guard let value = value as? String, !value.isEmpty else { return nil }
+        return value
     }
 
     private static func deduplicateQuotasPerFile(_ quotas: [QuotaWindowSnapshot]) -> [QuotaWindowSnapshot] {
@@ -742,8 +825,18 @@ public struct CodexJSONLParser: Sendable {
         Array("token_count".utf8),
         Array("session_meta".utf8),
         Array("turn_context".utf8),
-        Array("context_compacted".utf8)
+        Array("context_compacted".utf8),
+        Array("\"compacted\"".utf8)
     ]
+
+    private static let compactedType = Array("\"type\":\"compacted\"".utf8)
+
+    private static func contains(_ pattern: [UInt8], in slice: UnsafeRawBufferPointer) -> Bool {
+        guard slice.count >= pattern.count else { return false }
+        return (0...(slice.count - pattern.count)).contains { start in
+            pattern.indices.allSatisfy { slice[start + $0] == pattern[$0] }
+        }
+    }
 
     fileprivate static func rawSliceMayMatter(_ slice: UnsafeRawBufferPointer) -> Bool {
         guard let base = slice.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }

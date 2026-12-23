@@ -9,9 +9,12 @@ public struct WidgetMetricsBundle: Sendable {
     public let todayHasUnpricedUsage: Bool
     public let last7dTokens: Int64
     public let last7dCostUSD: Double
+    public let last7dHasUnpricedUsage: Bool
     public let last30dTokens: Int64
     public let last30dCostUSD: Double
+    public let last30dHasUnpricedUsage: Bool
     public let allTimeTokens: Int64
+    public let modelRanking: [String]
     public let todayProviders: [(provider: ProviderID, tokens: Int64, sharePercent: Double)]
     public let todayModels: [(modelId: String, provider: ProviderID, tokens: Int64, sharePercent: Double)]
     public let topModelsPeriodLabel: String
@@ -36,18 +39,22 @@ public struct AnalyticsEngine: Sendable {
         startDate: Date,
         endDate: Date
     ) async throws -> TodayMenuSummary {
-        let pricing = self.pricing
+        var prices = PriceBook(pricing)
         var totalTokens: Int64 = 0
         var estimatedUSD = 0.0
         var cacheSavingsUSD = 0.0
         var unpricedModels = Set<String>()
         var eventCount = 0
+        var hourly = [Int64](repeating: 0, count: 24)
+        var models: [String: Int64] = [:]
         var byProv: [ProviderID: (total: Int64, usd: Double, cached: Int64, input: Int64, count: Int, missing: Int, models: [String: Int64])] = [:]
 
         try await store.streamUsageEvents(from: startDate, to: endDate) { ev in
-            let priced = pricing.estimateCost(for: ev)
+            let priced = prices.price(ev)
             totalTokens += ev.totalTokens
             eventCount += 1
+            hourly[calendar.component(.hour, from: ev.timestamp)] += ev.totalTokens
+            models[ev.modelId, default: 0] += ev.totalTokens
             var p = byProv[ev.provider] ?? (0, 0, 0, 0, 0, 0, [:])
             p.total += ev.totalTokens
             p.cached += ev.cachedInputTokens
@@ -83,7 +90,11 @@ public struct AnalyticsEngine: Sendable {
             unpricedModels: unpricedModels.sorted(),
             eventCount: eventCount,
             byProvider: mapped,
-            cacheSavingsUSD: cacheSavingsUSD
+            cacheSavingsUSD: cacheSavingsUSD,
+            hourly: hourly,
+            topModels: models.filter { $0.value > 0 }.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(5).map {
+                TopModelRank(modelId: $0.key, totalTokens: $0.value, share: Double($0.value) / Double(max(1, totalTokens)))
+            }
         )
     }
 
@@ -128,7 +139,7 @@ public struct AnalyticsEngine: Sendable {
             for (lo, hi) in [(cycle.start, min(startDate, cycle.end)), (max(endDate, cycle.start), cycle.end)] where lo < hi {
                 try Task.checkCancellation()
                 try await store.streamUsageEvents(from: lo, to: hi, providers: [provider]) { event in
-                    let price = pricing.estimateCost(for: event)
+                    let price = acc.prices.price(event)
                     if price.isPriced { acc.providerCycleSpend[provider, default: 0] += price.estimatedUSD }
                 }
             }
@@ -172,8 +183,65 @@ public struct AnalyticsEngine: Sendable {
         return acc.finalize()
     }
 
+    /// What a period consisted of, for comparing it with another one under the same filters.
+    public func profile(store: PulseSQLiteStore, in range: DateInterval, selection: UsageSelection,
+                        projectGroups: [ProjectGroup]) async throws -> UsageProfile {
+        var groups: [String: ProjectGroup] = [:]
+        for group in projectGroups { for path in group.paths { groups[path] = group } }
+        var prices = PriceBook(pricing), profile = UsageProfile()
+        try await store.streamUsageEvents(from: range.start, to: range.end, providers: selection.provider.map { [$0] }) { event in
+            let path = event.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let group = groups[path]
+            guard selection.includes(event, group: group) else { return }
+            let price = prices.price(event)
+            let project = group.map { (id: "group:\($0.id)", name: $0.displayName) }
+                ?? (path.isEmpty ? (id: "__unclassified__", name: L("未归类用量")) : (id: "path:\(path)", name: (path as NSString).lastPathComponent))
+            profile.add(event, price: price, surcharge: prices.longContextSurcharge(event, price: price), project: project)
+        }
+        return profile
+    }
+
+    /// Calendar facts shared by every event within one wall-clock hour.
+    private struct HourContext {
+        let interval: DateInterval
+        let dayStart: Date
+        let day: String
+        let hour: Int
+        let weekday: Int // 0=Mon..6=Sun
+        let zoneOffset: Double
+        let bucketKey: String
+        let bucketLabel: String
+        let bucketStart: Date
+
+        init(_ date: Date, calendar: Calendar, hourly: Bool) {
+            interval = calendar.dateInterval(of: .hour, for: date) ?? DateInterval(start: date, duration: 0)
+            dayStart = calendar.startOfDay(for: date)
+            day = PulseDateHelpers.localDayString(from: date, calendar: calendar)
+            hour = calendar.component(.hour, from: date)
+            weekday = (calendar.component(.weekday, from: date) + 5) % 7
+            zoneOffset = Double(calendar.timeZone.secondsFromGMT(for: date))
+            bucketStart = hourly ? interval.start : dayStart
+            bucketKey = hourly ? day + String(format: " %02d:00", hour) + "@" + String(Int(bucketStart.timeIntervalSince1970)) : day
+            bucketLabel = hourly ? String(format: L("%02d时"), hour) : String(day.suffix(5))
+        }
+
+        func contains(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
+        func halfHour(_ date: Date) -> Date {
+            Date(timeIntervalSince1970: floor((date.timeIntervalSince1970 + zoneOffset) / 1800) * 1800 - zoneOffset)
+        }
+    }
+
+    private struct ProjectIdentity {
+        let key: String
+        let name: String
+        let group: ProjectGroup?
+        let isUnclassified: Bool
+    }
+
     private struct Accumulator {
-        let pricing: PricingEngine
+        var prices: PriceBook
+        private var hourContext: HourContext?
+        private var identities: [String: ProjectIdentity] = [:]
         let calendar: Calendar
         let startDate: Date
         let endDate: Date
@@ -188,13 +256,12 @@ public struct AnalyticsEngine: Sendable {
         var activity = ActivityDays()
         var trendSamples: [Date: TrendSample] = [:]
         var bucketMap: [String: BucketAcc] = [:]
-        var bucketModelTokens: [String: [String: Int64]] = [:]
-        var modelMap: [String: ModelAcc] = [:]
+        var modelMap: [ModelKey: ModelAcc] = [:]
         var providerMap: [ProviderID: (total: Int64, usd: Double, count: Int)] = [:]
         var projectMap: [String: ProjectAcc] = [:]
         var projectOptions: [String: ProjectChoice] = [:]
         var sessionMap: [String: SessionAcc] = [:]
-        var effortMap: [String: EffortAcc] = [:]
+        var effortMap: [EffortKey: EffortAcc] = [:]
         var activeDaySet = Set<String>()
         var hourly24 = Array(repeating: Int64(0), count: 24)
         var weekday7 = Array(repeating: Int64(0), count: 7) // 0=Mon..6=Sun
@@ -233,7 +300,7 @@ public struct AnalyticsEngine: Sendable {
             company: ModelCompany?,
             currencyRatesFromUSD: [CurrencyCode: Double]
         ) {
-            self.pricing = pricing
+            self.prices = PriceBook(pricing)
             self.calendar = calendar
             self.startDate = startDate
             self.endDate = endDate
@@ -259,85 +326,77 @@ public struct AnalyticsEngine: Sendable {
             }
         }
 
+        private mutating func identity(of path: String?) -> ProjectIdentity {
+            let raw = path ?? ""
+            if let known = identities[raw] { return known }
+            let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let made: ProjectIdentity
+            if path.isEmpty {
+                made = ProjectIdentity(key: "__unclassified__", name: L("未归类用量"), group: nil, isUnclassified: true)
+            } else if let group = pathToGroup[path] {
+                made = ProjectIdentity(key: "group:\(group.id)", name: group.displayName, group: group, isUnclassified: false)
+            } else {
+                made = ProjectIdentity(key: "path:\(path)", name: (path as NSString).lastPathComponent, group: nil, isUnclassified: false)
+            }
+            identities[raw] = made
+            return made
+        }
+
+        private mutating func context(of date: Date) -> HourContext {
+            if let hourContext, hourContext.contains(date) { return hourContext }
+            let made = HourContext(date, calendar: calendar, hourly: isHourly)
+            hourContext = made
+            return made
+        }
+
+        /// Totals are changed in place: copying a summary out and back would copy its session set per event.
         mutating func ingest(_ ev: UsageEvent) {
-            let priced = pricing.estimateCost(for: ev)
+            let priced = prices.price(ev)
 
             if let cycle = cycleRanges[ev.provider], ev.timestamp >= cycle.start && ev.timestamp < cycle.end && priced.isPriced {
                 providerCycleSpend[ev.provider, default: 0] += priced.estimatedUSD
             }
 
-            let resolvedGroup: ProjectGroup?
-            let projectKey: String
-            let projectName: String
-            let isUnclassified: Bool
-            if let path = ev.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-                if let g = pathToGroup[path] {
-                    resolvedGroup = g
-                    projectKey = "group:\(g.id)"
-                    projectName = g.displayName
-                    isUnclassified = false
-                } else {
-                    resolvedGroup = nil
-                    projectKey = "path:\(path)"
-                    projectName = (path as NSString).lastPathComponent
-                    isUnclassified = false
-                }
-            } else {
-                resolvedGroup = nil
-                projectKey = "__unclassified__"
-                projectName = "未归类用量"
-                isUnclassified = true
-            }
-
             guard ev.timestamp >= startDate, ev.timestamp < endDate, selection.matchesScope(ev) else { return }
+            let project = identity(of: ev.projectPath)
             // Keep the menu current even when a selected project has no events in the new range.
-            if projectOptions[projectKey] == nil {
-                projectOptions[projectKey] = ProjectChoice(id: projectKey, displayName: projectName)
+            if projectOptions[project.key] == nil {
+                projectOptions[project.key] = ProjectChoice(id: project.key, displayName: project.name)
             }
-            guard selection.matchesProject(ev, group: resolvedGroup) else { return }
+            guard selection.matchesProject(ev, group: project.group) else { return }
             totalEventsSeen += 1
-            let day = PulseDateHelpers.localDayString(from: ev.timestamp, calendar: calendar)
-            let hour = calendar.component(.hour, from: ev.timestamp)
-            let bucketStart = isHourly ? calendar.dateInterval(of: .hour, for: ev.timestamp)?.start ?? ev.timestamp
-                                       : calendar.startOfDay(for: ev.timestamp)
-            let bucketKey = isHourly ? day + String(format: " %02d:00", hour) + "@" + String(Int(bucketStart.timeIntervalSince1970)) : day
-            let bucketLabel = isHourly ? String(format: "%02d时", hour) : String(day.suffix(5))
-            activity.add(day: calendar.startOfDay(for: ev.timestamp), provider: ev.provider, tokens: ev.totalTokens)
-            let slot = TrendSample.halfHour(ev.timestamp, calendar: calendar)
-            trendSamples[slot, default: TrendSample()].add(event: ev, price: priced.isPriced ? priced.estimatedUSD : nil)
+            let time = context(of: ev.timestamp)
+            let sessionKey = "\(ev.provider.rawValue):\(ev.sessionId)"
+            activity.add(day: time.dayStart, provider: ev.provider, tokens: ev.totalTokens)
+            trendSamples[time.halfHour(ev.timestamp), default: TrendSample()]
+                .add(event: ev, session: sessionKey, price: priced.isPriced ? priced.estimatedUSD : nil)
 
-            var b = bucketMap[bucketKey] ?? BucketAcc(id: bucketKey, label: bucketLabel, startDate: bucketStart)
-            b.total += ev.totalTokens
-            b.input += ev.inputTokens
-            b.cached += ev.cachedInputTokens
-            b.cacheWrite += ev.cacheWriteTokens
-            b.output += ev.outputTokens
-            b.reasoning += ev.reasoningOutputTokens
-            b.fresh += ev.freshInputTokens
-            b.count += 1
-            if priced.isPriced {
-                b.estimatedUSD += priced.estimatedUSD
-            } else {
-                b.unpriced += ev.totalTokens
+            update(&bucketMap[time.bucketKey, default: BucketAcc(id: time.bucketKey, label: time.bucketLabel, startDate: time.bucketStart)]) { b in
+                b.total += ev.totalTokens
+                b.input += ev.inputTokens
+                b.cached += ev.cachedInputTokens
+                b.cacheWrite += ev.cacheWriteTokens
+                b.output += ev.generatedTokens
+                b.reasoning += ev.reasoningOutputTokens
+                b.fresh += ev.freshInputTokens
+                b.count += 1
+                b.models[ev.modelId, default: 0] += ev.totalTokens
+                if priced.isPriced {
+                    b.estimatedUSD += priced.estimatedUSD
+                } else {
+                    b.unpriced += ev.totalTokens
+                }
             }
-            bucketMap[bucketKey] = b
-            bucketModelTokens[bucketKey, default: [:]][ev.modelId, default: 0] += ev.totalTokens
 
             overallTotal += ev.totalTokens
             overallIn += ev.inputTokens
             overallCached += ev.cachedInputTokens
             overallCacheWrite += ev.cacheWriteTokens
-            overallOut += ev.outputTokens
+            overallOut += ev.generatedTokens
             overallReasoning += ev.reasoningOutputTokens
-            activeDaySet.insert(day)
-            if hour >= 0 && hour < 24 {
-                hourly24[hour] += ev.totalTokens
-            }
-            let calWd = calendar.component(.weekday, from: ev.timestamp) // 1=Sun..7=Sat
-            let monIdx = (calWd + 5) % 7 // 0=Mon..6=Sun
-            if monIdx >= 0 && monIdx < 7 {
-                weekday7[monIdx] += ev.totalTokens
-            }
+            activeDaySet.insert(time.day)
+            hourly24[time.hour] += ev.totalTokens
+            weekday7[time.weekday] += ev.totalTokens
             if !ev.modelId.isEmpty && ev.modelId.lowercased() != "unknown" {
                 knownModelTokens += ev.totalTokens
             }
@@ -354,126 +413,106 @@ public struct AnalyticsEngine: Sendable {
                 unpricedModels.insert(ev.modelId)
             }
 
-            // Provider share
-            var ps = providerMap[ev.provider] ?? (0, 0, 0)
-            ps.total += ev.totalTokens
-            ps.count += 1
-            if priced.isPriced { ps.usd += priced.estimatedUSD }
-            providerMap[ev.provider] = ps
+            update(&providerMap[ev.provider, default: (0, 0, 0)]) { p in
+                p.total += ev.totalTokens
+                p.count += 1
+                if priced.isPriced { p.usd += priced.estimatedUSD }
+            }
 
             // Performance samples (TTFT & tokens/sec)
-            if let ttft = ev.ttftMs, ttftSamples.count < 2_000 {
-                ttftSamples.append(Double(ttft))
-            }
-            if let gen = ev.generationMs, gen > 0, tpsSamples.count < 2_000 {
-                let outCount = Double(ev.reasoningIncludedInOutput ? ev.outputTokens : (ev.outputTokens + ev.reasoningOutputTokens))
-                let tps = outCount / (Double(gen) / 1000.0)
-                if tps.isFinite && tps > 0 && tps < 10_000 {
-                    tpsSamples.append(tps)
+            let generated = Double(ev.generatedTokens)
+            let speed = ev.generationMs.flatMap { $0 > 0 ? generated / (Double($0) / 1000) : nil }
+            if let ttft = ev.ttftMs { ttftSamples.append(Double(ttft)) }
+            if let speed, speed.isFinite, speed > 0, speed < 10_000 { tpsSamples.append(speed) }
+
+            let modelKey = ModelKey(provider: ev.provider, model: ev.modelId)
+            update(&modelMap[modelKey, default: ModelAcc(provider: ev.provider, modelId: ev.modelId, isPriced: priced.isPriced, priceSource: priced.source)]) { m in
+                m.total += ev.totalTokens
+                m.input += ev.inputTokens
+                m.cached += ev.cachedInputTokens
+                m.cacheWrite += ev.cacheWriteTokens
+                m.output += ev.generatedTokens
+                m.reasoning += ev.reasoningOutputTokens
+                m.count += 1
+                m.sessions.insert(ev.sessionId)
+                if priced.isPriced {
+                    m.isPriced = true
+                    m.priceSource = priced.source
+                    m.estimatedUSD += priced.estimatedUSD
+                    m.cacheSavingsUSD += priced.cacheSavingsUSD
+                } else {
+                    m.unpriced += ev.totalTokens
                 }
             }
 
-            // Model summary
-            let mKey = "\(ev.provider.rawValue):\(ev.modelId)"
-            var m = modelMap[mKey] ?? ModelAcc(provider: ev.provider, modelId: ev.modelId, isPriced: priced.isPriced, priceSource: priced.source)
-            m.total += ev.totalTokens
-            m.input += ev.inputTokens
-            m.cached += ev.cachedInputTokens
-            m.cacheWrite += ev.cacheWriteTokens
-            m.output += ev.outputTokens
-            m.reasoning += ev.reasoningOutputTokens
-            m.count += 1
-            m.sessions.insert(ev.sessionId)
-            if priced.isPriced {
-                m.isPriced = true
-                m.priceSource = priced.source
-                m.estimatedUSD += priced.estimatedUSD
-                m.cacheSavingsUSD += priced.cacheSavingsUSD
+            update(&projectMap[project.key, default: ProjectAcc(id: project.key, displayName: project.name,
+                                                                isUnclassified: project.isUnclassified, isGrouped: project.group != nil)]) { p in
+                if let path = ev.projectPath, !path.isEmpty { p.paths.insert(path) }
+                p.total += ev.totalTokens
+                p.fresh += ev.freshInputTokens
+                p.cached += ev.cachedInputTokens
+                p.cacheWrite += ev.cacheWriteTokens
+                p.output += ev.generatedTokens
+                p.reasoning += ev.reasoningOutputTokens
+                p.count += 1
+                p.turns += ev.turnCount
+                p.compactions += ev.compactionCount
+                p.sessions.insert(sessionKey)
+                if ev.provider.recordsCompaction { p.compactionSessions.insert(sessionKey) }
+                if ev.provider.recordsTurns { p.turnSessions.insert(sessionKey) }
+                p.activeDays.insert(time.dayStart)
+                if priced.isPriced { p.estimatedUSD += priced.estimatedUSD } else { p.unpriced += 1 }
             }
-            modelMap[mKey] = m
 
-            // Project summary + habits
-            var p = projectMap[projectKey] ?? ProjectAcc(
-                id: projectKey,
-                displayName: projectName,
-                isUnclassified: isUnclassified,
-                isGrouped: resolvedGroup != nil
-            )
-            if let path = ev.projectPath, !path.isEmpty {
-                p.paths.insert(path)
+            update(&sessionMap[sessionKey, default: SessionAcc(
+                provider: ev.provider, sessionId: ev.sessionId, projectDisplayName: project.name, projectPath: ev.projectPath,
+                primaryModel: ev.modelId, firstActive: ev.timestamp, lastActive: ev.timestamp
+            )]) { s in
+                s.total += ev.totalTokens
+                s.fresh += ev.freshInputTokens
+                s.cached += ev.cachedInputTokens
+                s.cacheWrite += ev.cacheWriteTokens
+                s.output += ev.generatedTokens
+                s.reasoning += ev.reasoningOutputTokens
+                s.count += 1
+                s.turns += ev.turnCount
+                s.compactions += ev.compactionCount
+                update(&s.models[ev.modelId, default: ModelUse()]) { use in
+                    use.tokens += ev.totalTokens
+                    if priced.isPriced { use.usd += priced.estimatedUSD } else { use.unpricedTokens += ev.totalTokens }
+                }
+                if ev.timestamp < s.firstActive { s.firstActive = ev.timestamp }
+                if ev.timestamp >= s.lastActive {
+                    s.lastActive = ev.timestamp
+                    s.primaryModel = ev.modelId
+                }
+                if priced.isPriced {
+                    s.estimatedUSD += priced.estimatedUSD
+                    s.cacheSavingsUSD += priced.cacheSavingsUSD
+                } else {
+                    s.unpriced += ev.totalTokens
+                }
+                if let ttft = ev.ttftMs {
+                    s.ttftSum += Double(ttft)
+                    s.ttftCount += 1
+                }
+                if let speed {
+                    s.tpsSum += speed
+                    s.tpsCount += 1
+                }
             }
-            p.total += ev.totalTokens
-            p.fresh += ev.freshInputTokens
-            p.cached += ev.cachedInputTokens
-            p.cacheWrite += ev.cacheWriteTokens
-            p.output += ev.outputTokens
-            p.reasoning += ev.reasoningOutputTokens
-            p.count += 1
-            p.turns += ev.turnCount
-            p.compactions += ev.compactionCount
-            p.sessions.insert("\(ev.provider.rawValue):\(ev.sessionId)")
-            p.activeDays.insert(day)
-            if priced.isPriced {
-                p.estimatedUSD += priced.estimatedUSD
-            } else { p.unpriced += 1 }
-            projectMap[projectKey] = p
 
-            // Session summary
-            let sKey = "\(ev.provider.rawValue):\(ev.sessionId)"
-            var s = sessionMap[sKey] ?? SessionAcc(
-                provider: ev.provider,
-                sessionId: ev.sessionId,
-                projectDisplayName: projectName,
-                projectPath: ev.projectPath,
-                primaryModel: ev.modelId,
-                firstActive: ev.timestamp,
-                lastActive: ev.timestamp
-            )
-            s.total += ev.totalTokens
-            s.fresh += ev.freshInputTokens
-            s.cached += ev.cachedInputTokens
-            s.cacheWrite += ev.cacheWriteTokens
-            s.output += ev.outputTokens
-            s.reasoning += ev.reasoningOutputTokens
-            s.count += 1
-            s.turns += ev.turnCount
-            s.compactions += ev.compactionCount
-            s.modelTokens[ev.modelId, default: 0] += ev.totalTokens
-            if ev.timestamp < s.firstActive {
-                s.firstActive = ev.timestamp
+            let effort = ev.reasoningEffort.flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+            update(&effortMap[EffortKey(model: modelKey, effort: effort), default: EffortAcc(provider: ev.provider, modelId: ev.modelId, effort: effort)]) { e in
+                e.total += ev.totalTokens
+                e.fresh += ev.freshInputTokens
+                e.cached += ev.cachedInputTokens
+                e.output += ev.generatedTokens
+                e.reasoning += ev.reasoningOutputTokens
+                e.projects.insert(project.key)
+                e.sessionTokens[ev.sessionId, default: 0] += ev.totalTokens
+                if priced.isPriced { e.usd += priced.estimatedUSD } else { e.unpriced += ev.totalTokens }
             }
-            if ev.timestamp >= s.lastActive {
-                s.lastActive = ev.timestamp
-                s.primaryModel = ev.modelId
-            }
-            if priced.isPriced {
-                s.estimatedUSD += priced.estimatedUSD
-                s.cacheSavingsUSD += priced.cacheSavingsUSD
-            } else { s.unpriced += ev.totalTokens }
-            if let ttft = ev.ttftMs {
-                s.ttftSum += Double(ttft)
-                s.ttftCount += 1
-            }
-            if let gen = ev.generationMs, gen > 0 {
-                let outCount = Double(ev.reasoningIncludedInOutput ? ev.outputTokens : (ev.outputTokens + ev.reasoningOutputTokens))
-                s.tpsSum += outCount / (Double(gen) / 1000.0)
-                s.tpsCount += 1
-            }
-            sessionMap[sKey] = s
-
-            // Model × Reasoning Effort
-            let eff = ev.reasoningEffort?.isEmpty == false ? ev.reasoningEffort! : "default"
-            let eKey = "\(ev.provider.rawValue):\(ev.modelId):\(eff)"
-            var ea = effortMap[eKey] ?? EffortAcc(provider: ev.provider, modelId: ev.modelId, effort: eff)
-            ea.total += ev.totalTokens
-            ea.fresh += ev.freshInputTokens
-            ea.cached += ev.cachedInputTokens
-            ea.output += ev.outputTokens
-            ea.reasoning += ev.reasoningOutputTokens
-            ea.projects.insert(projectKey)
-            ea.sessionTokens[ev.sessionId, default: 0] += ev.totalTokens
-            if priced.isPriced { ea.usd += priced.estimatedUSD }
-            effortMap[eKey] = ea
         }
 
         func finalize() -> AnalyticsReport {
@@ -520,7 +559,8 @@ public struct AnalyticsEngine: Sendable {
                         priceSource: $0.priceSource,
                         sessionCount: $0.sessions.count,
                         cacheWriteTokens: $0.cacheWrite,
-                        cacheSavingsUSD: $0.cacheSavingsUSD
+                        cacheSavingsUSD: $0.cacheSavingsUSD,
+                        unpricedTokens: $0.unpriced
                     )
                 }
 
@@ -533,7 +573,7 @@ public struct AnalyticsEngine: Sendable {
             }.prefix(5)
             var stacked: [StackedBucketSegment] = []
             for b in buckets {
-                guard let mTokens = bucketModelTokens[b.id] else { continue }
+                guard let mTokens = bucketMap[b.id]?.models else { continue }
                 var otherTotal = b.totalTokens
                 for mid in topModelIds {
                     guard let tok = mTokens[mid], tok > 0 else { continue }
@@ -584,13 +624,12 @@ public struct AnalyticsEngine: Sendable {
             let projectHabits = projectMap.values
                 .filter { !$0.isUnclassified && !$0.sessions.isEmpty }
                 .map { p -> ProjectHabitSummary in
-                    let sc = max(1, p.sessions.count)
-                    let avgTurns = Double(p.turns) / Double(sc)
-                    let rate = Double(p.compactions) / Double(sc)
+                    let avgTurns = Double(p.turns) / Double(max(1, p.turnSessions.count))
+                    let rate = Double(p.compactions) / Double(max(1, p.compactionSessions.count))
                     let risk: CompactionRiskLevel
-                    if rate >= 0.5 || p.compactions >= 5 { risk = .frequent }
+                    if rate >= 0.5 && p.compactions >= 2 { risk = .frequent }
                     else if avgTurns >= 30 { risk = .longRunning }
-                    else if sc >= 3 && avgTurns <= 12 && p.compactions == 0 { risk = .wellSplit }
+                    else if p.compactionSessions.count == p.sessions.count && p.sessions.count >= 3 && avgTurns <= 12 && p.compactions == 0 { risk = .wellSplit }
                     else { risk = .healthy }
                     return ProjectHabitSummary(
                         id: p.id,
@@ -601,6 +640,8 @@ public struct AnalyticsEngine: Sendable {
                         avgTurnsPerSession: avgTurns,
                         compactionCount: p.compactions,
                         compactionRate: rate,
+                        compactionSessions: p.compactionSessions.count,
+                        turnSessions: p.turnSessions.count,
                         riskLevel: risk
                     )
                 }
@@ -613,11 +654,10 @@ public struct AnalyticsEngine: Sendable {
                 }
                 .map { s in
                     let denom = Double(max(Int64(1), s.total))
-                    let sortedModels = s.modelTokens
-                        .sorted { $0.value > $1.value }
+                    let sortedModels = s.models.sorted { ($0.value.tokens, $1.key) > ($1.value.tokens, $0.key) }
                     let primary = sortedModels.first?.key ?? s.primaryModel
                     let shares = sortedModels.map {
-                        SessionModelShare(modelId: $0.key, tokens: $0.value, share: Double($0.value) / denom)
+                        SessionModelShare(modelId: $0.key, use: $0.value, share: Double($0.value.tokens) / denom)
                     }
                     return SessionSummary(
                         provider: s.provider,
@@ -664,7 +704,8 @@ public struct AnalyticsEngine: Sendable {
                     outputTokens: ea.output,
                     reasoningTokens: ea.reasoning,
                     estimatedUSD: ea.usd,
-                    costPerSessionUSD: ea.usd / Double(sc)
+                    costPerSessionUSD: ea.usd / Double(sc),
+                    unpricedTokens: ea.unpriced
                 )
             }.sorted { $0.totalTokens > $1.totalTokens }
 
@@ -675,10 +716,10 @@ public struct AnalyticsEngine: Sendable {
             let night = hourly24[0..<6].reduce(0, +)
             let denom = max(1.0, Double(overallTotal))
             let periods = [
-                CircadianPeriodSummary(id: "morning", label: "上午", rangeText: "06:00–12:00", tokens: morning, share: Double(morning) / denom),
-                CircadianPeriodSummary(id: "afternoon", label: "下午", rangeText: "12:00–18:00", tokens: afternoon, share: Double(afternoon) / denom),
-                CircadianPeriodSummary(id: "evening", label: "晚上", rangeText: "18:00–24:00", tokens: evening, share: Double(evening) / denom),
-                CircadianPeriodSummary(id: "night", label: "深夜", rangeText: "00:00–06:00", tokens: night, share: Double(night) / denom)
+                CircadianPeriodSummary(id: "morning", label: L("上午"), rangeText: "06:00–12:00", tokens: morning, share: Double(morning) / denom),
+                CircadianPeriodSummary(id: "afternoon", label: L("下午"), rangeText: "12:00–18:00", tokens: afternoon, share: Double(afternoon) / denom),
+                CircadianPeriodSummary(id: "evening", label: L("晚上"), rangeText: "18:00–24:00", tokens: evening, share: Double(evening) / denom),
+                CircadianPeriodSummary(id: "night", label: L("深夜"), rangeText: "00:00–06:00", tokens: night, share: Double(night) / denom)
             ]
 
             let (currStreak, longStreak) = Self.computeStreaks(activeDaySet, calendar: calendar)
@@ -831,7 +872,11 @@ public struct AnalyticsEngine: Sendable {
         }
     }
 
+    private struct ModelKey: Hashable { let provider: ProviderID; let model: String }
+    private struct EffortKey: Hashable { let model: ModelKey; let effort: String }
+
     private struct BucketAcc {
+        var models: [String: Int64] = [:]
         let id: String
         let label: String
         let startDate: Date
@@ -851,6 +896,7 @@ public struct AnalyticsEngine: Sendable {
         let provider: ProviderID
         let modelId: String
         var isPriced: Bool
+        var unpriced: Int64 = 0
         var priceSource: String?
         var total: Int64 = 0
         var input: Int64 = 0
@@ -882,7 +928,9 @@ public struct AnalyticsEngine: Sendable {
         var turns: Int = 0
         var compactions: Int = 0
         var sessions = Set<String>()
-        var activeDays = Set<String>()
+        var compactionSessions = Set<String>()
+        var turnSessions = Set<String>()
+        var activeDays = Set<Date>()
     }
 
     private struct SessionAcc {
@@ -909,7 +957,7 @@ public struct AnalyticsEngine: Sendable {
         var ttftCount: Int = 0
         var tpsSum: Double = 0
         var tpsCount: Int = 0
-        var modelTokens: [String: Int64] = [:]
+        var models: [String: ModelUse] = [:]
     }
 
     private struct EffortAcc {
@@ -922,6 +970,7 @@ public struct AnalyticsEngine: Sendable {
         var output: Int64 = 0
         var reasoning: Int64 = 0
         var usd: Double = 0
+        var unpriced: Int64 = 0
         var projects = Set<String>()
         var sessionTokens: [String: Int64] = [:]
     }
@@ -933,15 +982,19 @@ public struct AnalyticsEngine: Sendable {
         now: Date = Date()
     ) async throws -> WidgetMetricsBundle {
         let cal = self.calendar
-        let pricing = self.pricing
+        var prices = PriceBook(pricing)
         let startOfToday = cal.startOfDay(for: now)
         let startOfYesterday = cal.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
         let startOf7d = cal.date(byAdding: .day, value: -6, to: startOfToday) ?? startOfToday
         let startOf30d = cal.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday
         let endOfToday = cal.date(byAdding: .day, value: 1, to: startOfToday) ?? now
+        let sameTimeYesterday = cal.date(byAdding: .day, value: -1, to: now) ?? startOfToday
 
         var todayTokens: Int64 = 0
         var yesterdayTokens: Int64 = 0
+        var yesterdaySoFar: Int64 = 0
+        var last7dUnpriced = false
+        var last30dUnpriced = false
         var todayCostUSD = 0.0
         var todayCacheSavingsUSD = 0.0
         var todayUnpriced = false
@@ -955,10 +1008,11 @@ public struct AnalyticsEngine: Sendable {
         var models30d: [String: (provider: ProviderID, modelId: String, tokens: Int64)] = [:]
 
         try await store.streamUsageEvents(from: startOf30d, to: endOfToday) { ev in
-            let priced = pricing.estimateCost(for: ev)
+            let priced = prices.price(ev)
             let cost = priced.isPriced ? priced.estimatedUSD : 0.0
             last30dTokens += ev.totalTokens
             last30dCostUSD += cost
+            if !priced.isPriced { last30dUnpriced = true }
 
             let mKey = "\(ev.provider.rawValue):\(ev.modelId)"
             var m30 = models30d[mKey] ?? (ev.provider, ev.modelId, 0)
@@ -968,6 +1022,7 @@ public struct AnalyticsEngine: Sendable {
             if ev.timestamp >= startOf7d {
                 last7dTokens += ev.totalTokens
                 last7dCostUSD += cost
+                if !priced.isPriced { last7dUnpriced = true }
                 var m7 = models7d[mKey] ?? (ev.provider, ev.modelId, 0)
                 m7.tokens += ev.totalTokens
                 models7d[mKey] = m7
@@ -987,11 +1042,13 @@ public struct AnalyticsEngine: Sendable {
                 todayProvTokens[ev.provider, default: 0] += ev.totalTokens
             } else if ev.timestamp >= startOfYesterday {
                 yesterdayTokens += ev.totalTokens
+                if ev.timestamp <= sameTimeYesterday { yesterdaySoFar += ev.totalTokens }
             }
         }
 
-        let todayDeltaPercent: Double? = yesterdayTokens > 0
-            ? Double(todayTokens - yesterdayTokens) / Double(yesterdayTokens) * 100.0
+        // An unfinished day is compared with the same stretch of yesterday, not with all of it.
+        let todayDeltaPercent: Double? = yesterdaySoFar > 0
+            ? Double(todayTokens - yesterdaySoFar) / Double(yesterdaySoFar) * 100.0
             : nil
 
         let todayProviders = todayProvTokens
@@ -1004,6 +1061,7 @@ public struct AnalyticsEngine: Sendable {
         let use7dModels = !models7d.isEmpty
         let modelSource = use7dModels ? models7d : models30d
         let modelDenom = max(use7dModels ? last7dTokens : last30dTokens, 1)
+        // Written to the widget file, so it stays Chinese.
         let topModelsPeriodLabel = use7dModels ? "近 7 天" : "近 30 天"
         func ranked(_ models: [String: (provider: ProviderID, modelId: String, tokens: Int64)], total: Int64)
             -> [(modelId: String, provider: ProviderID, tokens: Int64, sharePercent: Double)] {
@@ -1083,9 +1141,12 @@ public struct AnalyticsEngine: Sendable {
             todayHasUnpricedUsage: todayUnpriced,
             last7dTokens: last7dTokens,
             last7dCostUSD: last7dCostUSD,
+            last7dHasUnpricedUsage: last7dUnpriced,
             last30dTokens: last30dTokens,
             last30dCostUSD: last30dCostUSD,
+            last30dHasUnpricedUsage: last30dUnpriced,
             allTimeTokens: lifetime.allTimeTokens,
+            modelRanking: lifetime.modelRanking,
             todayProviders: todayProviders,
             todayModels: ranked(modelsToday, total: todayTokens),
             topModelsPeriodLabel: topModelsPeriodLabel,
@@ -1147,7 +1208,11 @@ public struct UsageSelection: Sendable, Equatable {
         let key = group.map { "group:\($0.id)" } ?? (path.isEmpty ? "__unclassified__" : "path:\(path)")
         if let projectID, key != projectID { return false }
         if query.isEmpty { return true }
-        let name = group?.displayName ?? (path.isEmpty ? "未归类用量" : (path as NSString).lastPathComponent)
+        let name = group?.displayName ?? (path.isEmpty ? L("未归类用量") : (path as NSString).lastPathComponent)
         return "\(name) \(path) \(event.modelId)".lowercased().contains(query)
     }
 }
+
+/// Changes a stored value in place, without the copy that `var x = map[key]; map[key] = x` makes.
+@inline(__always)
+private func update<Value>(_ value: inout Value, _ change: (inout Value) -> Void) { change(&value) }

@@ -539,15 +539,26 @@ public enum LaunchAtLoginService {
 
 // MARK: - Native Notifications (UNUserNotificationCenter)
 
+public enum NotificationPermission: Sendable {
+    case allowed, denied, notAsked, unknown
+    public var title: String {
+        switch self {
+        case .allowed: L("已授权")
+        case .denied: L("已拒绝")
+        case .notAsked: L("未请求")
+        case .unknown: L("未知")
+        }
+    }
+}
+
 public enum NotificationService {
-    public static func authorizationStatus() async -> String {
-        guard Bundle.main.bundleIdentifier != nil else { return "unavailable" }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional: return "已授权"
-        case .denied: return "已拒绝"
-        case .notDetermined: return "未请求"
-        default: return "未知"
+    public static func permission() async -> NotificationPermission {
+        guard Bundle.main.bundleIdentifier != nil else { return .unknown }
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .authorized, .provisional: return .allowed
+        case .denied: return .denied
+        case .notDetermined: return .notAsked
+        default: return .unknown
         }
     }
 
@@ -562,20 +573,40 @@ public enum NotificationService {
         return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
     }
 
-    public static func deliver(_ alerts: [AlertNotificationPayload]) async {
-        guard !alerts.isEmpty, Bundle.main.bundleIdentifier != nil else { return }
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
-            return
-        }
+    /// True when macOS accepted every notification.
+    @discardableResult
+    public static func deliver(_ alerts: [AlertNotificationPayload]) async -> Bool {
+        guard !alerts.isEmpty, await permission() == .allowed else { return false }
+        var accepted = true
         for alert in alerts {
             let content = UNMutableNotificationContent()
             content.title = alert.title
             content.body = alert.body
             content.sound = .default
-            let req = UNNotificationRequest(identifier: alert.id, content: content, trigger: nil)
-            try? await center.add(req)
+            content.userInfo = ["kind": alert.kind, "provider": alert.provider.rawValue]
+            do { try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: alert.id, content: content, trigger: nil)) }
+            catch { accepted = false }
         }
+        return accepted
+    }
+}
+
+/// Shows notifications while Pulse is in front, and opens the matching page when one is clicked.
+public final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
+    private let open: @MainActor @Sendable (_ kind: String, _ provider: ProviderID?) -> Void
+
+    public init(open: @escaping @MainActor @Sendable (_ kind: String, _ provider: ProviderID?) -> Void) {
+        self.open = open
+        super.init()
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
+    }
+
+    public func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        await open(info["kind"] as? String ?? "", (info["provider"] as? String).flatMap(ProviderID.init(rawValue:)))
     }
 }

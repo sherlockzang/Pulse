@@ -64,7 +64,7 @@ public actor RefreshCoordinator {
             let missed = (missedCounts[provider] ?? 0) + 1
             missedCounts[provider] = missed
             let delay = result.status == .unsupported ? 3600 : max(interval, 300)
-            nextAllowedAt[provider] = now.addingTimeInterval(delay)
+            nextAllowedAt[provider] = now.addingTimeInterval(result.pacesItself ? max(15, interval) : delay)
             return ProviderHealthRecord(
                 provider: provider,
                 status: result.status,
@@ -83,7 +83,7 @@ public actor RefreshCoordinator {
             let backoffIdx = min(max(missed - 1, 0), Self.backoffSchedule.count - 1)
             let fallbackNext = now.addingTimeInterval(Self.backoffSchedule[backoffIdx])
             let retryNext = result.retryAfter.map { max($0, now.addingTimeInterval(15)) } ?? fallbackNext
-            nextAllowedAt[provider] = retryNext
+            nextAllowedAt[provider] = result.pacesItself ? now.addingTimeInterval(max(15, interval)) : retryNext
             // Continuous 2 missed expected refreshes guarantees `.stale` marker.
             let effectiveStatus: ProviderHealthStatus = missed >= 2 ? .stale : (lastSuccess[provider] != nil ? .normal : .stale)
             return ProviderHealthRecord(
@@ -93,7 +93,7 @@ public actor RefreshCoordinator {
                 lastAttemptAt: now,
                 lastSuccessAt: lastSuccess[provider],
                 missedRefreshes: missed,
-                retryAfter: retryNext,
+                retryAfter: result.pacesItself ? result.retryAfter : retryNext,
                 errorMessage: result.errorMessage,
                 diagnosticsDetail: result.diagnosticsDetail
             )

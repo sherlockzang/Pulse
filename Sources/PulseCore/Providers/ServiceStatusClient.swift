@@ -90,18 +90,47 @@ public actor ServiceStatusClient {
               let text = String(data: resp.body, encoding: .utf8) else {
             return ProviderServiceStatus(serviceKey: "deepseek", displayName: "DeepSeek", status: .unknown, statusPageURL: pageURL, checkedAt: now)
         }
-        let lower = text.lowercased()
-        let health: UpstreamServiceHealth
-        if lower.contains("major_outage") || lower.contains("service outage") || lower.contains("major outage") {
-            health = .outage
-        } else if lower.contains("degraded") || lower.contains("partial_outage") || lower.contains("investigating") {
-            health = .degraded
-        } else if lower.contains("maintenance") {
-            health = .maintenance
-        } else {
-            health = .operational
+        let (health, incident) = Self.deepSeekHealth(page: text)
+        return ProviderServiceStatus(serviceKey: "deepseek", displayName: "DeepSeek", status: health, incidentTitle: incident, statusPageURL: pageURL, checkedAt: now)
+    }
+
+    /// DeepSeek's status page has no public API. Its embedded data lists what is going on right now under `active_changes`.
+    /// Words elsewhere on the page prove nothing: its own labels and past incidents always contain "degraded".
+    static func deepSeekHealth(page: String) -> (UpstreamServiceHealth, String?) {
+        let open = #"self.__next_f.push([1,""#, close = #""])</script>"#
+        let data = page.components(separatedBy: open).dropFirst().compactMap { piece -> String? in
+            guard let end = piece.range(of: close) else { return nil }
+            return try? JSONDecoder().decode(String.self, from: Data(("\"" + piece[..<end.lowerBound] + "\"").utf8))
+        }.joined()
+        guard let key = data.range(of: #""active_changes":["#),
+              let list = jsonArray(data[data.index(before: key.upperBound)...]) else { return (.unknown, nil) }
+        let current = list.filter { !["resolved", "completed", "cancelled", "scheduled"].contains($0["status"] as? String ?? "") }
+        if let incident = current.first(where: { $0["type"] as? String != "maintenance" }) {
+            let parts = incident["affected_components"] as? [[String: Any]] ?? []
+            return (parts.contains { $0["status"] as? String == "full_outage" } ? .outage : .degraded, incident["title"] as? String)
         }
-        return ProviderServiceStatus(serviceKey: "deepseek", displayName: "DeepSeek", status: health, statusPageURL: pageURL, checkedAt: now)
+        return (current.isEmpty ? .operational : .maintenance, current.first?["title"] as? String)
+    }
+
+    /// The array that starts the text, up to its matching bracket.
+    private static func jsonArray(_ text: Substring) -> [[String: Any]]? {
+        var depth = 0, inString = false, escaped = false
+        for index in text.indices {
+            let c = text[index]
+            if inString {
+                if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
+                continue
+            }
+            switch c {
+            case "\"": inString = true
+            case "[", "{": depth += 1
+            case "]", "}":
+                depth -= 1
+                if depth == 0 { return (try? JSONSerialization.jsonObject(with: Data(text[...index].utf8))) as? [[String: Any]] }
+            default: break
+            }
+        }
+        return nil
     }
 
     private func fetchGoogleCloudGeminiStatus(now: Date) async -> ProviderServiceStatus {

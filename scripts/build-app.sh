@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="$ROOT/build"
+# Signing also fails on an app assembled in a synced folder. PULSE_BUILD_DIR puts it somewhere else.
+BUILD_DIR="${PULSE_BUILD_DIR:-$ROOT/build}"
 APP="$BUILD_DIR/Pulse.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
@@ -36,9 +37,10 @@ fi
 
 echo "[2/5] Building native arm64 Release binary (SwiftPM + Sparkle 2)..."
 cd "$ROOT"
-swift build --disable-sandbox -c release --product Pulse
+# PULSE_SCRATCH_PATH moves intermediate files out of a synced folder.
+swift build --disable-sandbox ${PULSE_SCRATCH_PATH:+--scratch-path "$PULSE_SCRATCH_PATH"} -c release --product Pulse
 
-BIN_SRC="$(swift build --disable-sandbox -c release --show-bin-path)/Pulse"
+BIN_SRC="$(swift build --disable-sandbox ${PULSE_SCRATCH_PATH:+--scratch-path "$PULSE_SCRATCH_PATH"} -c release --show-bin-path)/Pulse"
 echo "Binary path: $BIN_SRC"
 
 echo "[3/5] Assembling $APP (v${MARKETING_VERSION}, build ${BUILD_NUMBER})..."
@@ -64,6 +66,7 @@ if [[ -d "$ROOT/Resources/ProviderIconsColor" ]]; then
   cp -R "$ROOT/Resources/ProviderIconsColor" "$RESOURCES/ProviderIconsColor"
 fi
 cp "$ROOT/Contracts/schema.sql" "$RESOURCES/schema.sql"
+cp -R "$ROOT/Resources/Localization/"*.lproj "$RESOURCES/"
 cp "$ROOT/Contracts/pricing-overrides.json" "$RESOURCES/pricing-overrides.json"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
@@ -91,8 +94,18 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <string>${MARKETING_VERSION}</string>
   <key>CFBundleVersion</key>
   <string>${BUILD_NUMBER}</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>MallocSpaceEfficient</key>
+    <string>1</string>
+  </dict>
   <key>LSMinimumSystemVersion</key>
   <string>26.0</string>
   <key>LSUIElement</key>
@@ -138,7 +151,8 @@ WIDGET_APPEX="$CONTENTS/PlugIns/PulseWidget.appex"
 WIDGET_CONTENTS="$WIDGET_APPEX/Contents"
 WIDGET_MACOS="$WIDGET_CONTENTS/MacOS"
 WIDGET_ENTITLEMENTS="$ROOT/Resources/PulseWidget.entitlements"
-mkdir -p "$WIDGET_MACOS"
+mkdir -p "$WIDGET_MACOS" "$WIDGET_CONTENTS/Resources"
+cp -R "$ROOT/Resources/Localization/"*.lproj "$WIDGET_CONTENTS/Resources/"
 
 echo "[3.5/5] Building native WidgetKit extension (${WIDGET_BUNDLE_ID})..."
 swiftc -O -swift-version 6 -parse-as-library -application-extension \
@@ -146,6 +160,7 @@ swiftc -O -swift-version 6 -parse-as-library -application-extension \
   -Xlinker -e -Xlinker _NSExtensionMain \
   -framework SwiftUI -framework WidgetKit -framework Foundation \
   "$ROOT/Sources/PulseWidgetShared/PulseWidgetSnapshot.swift" \
+  "$ROOT/Sources/PulseCore/Localization/Localization.swift" \
   "$ROOT/Sources/PulseWidgetExtension"/*.swift \
   -o "$WIDGET_MACOS/PulseWidget"
 chmod +x "$WIDGET_MACOS/PulseWidget"

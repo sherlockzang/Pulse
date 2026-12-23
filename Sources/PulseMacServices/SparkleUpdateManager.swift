@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import PulseCore
 import Sparkle
 
 public enum UpdateChannel: String, CaseIterable, Identifiable, Sendable {
@@ -10,14 +11,14 @@ public enum UpdateChannel: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
-        case .stable: "稳定版（Stable）"
-        case .beta: "测试版（Beta）"
+        case .stable: L("稳定版（Stable）")
+        case .beta: L("测试版（Beta）")
         }
     }
     public var summary: String {
         switch self {
-        case .stable: "仅接收正式稳定版本"
-        case .beta: "包含提前体验的 Beta 预发布版本"
+        case .stable: L("仅接收正式稳定版本")
+        case .beta: L("包含提前体验的 Beta 预发布版本")
         }
     }
 }
@@ -31,10 +32,10 @@ public enum UpdateCheckInterval: Double, CaseIterable, Identifiable, Sendable {
     public var id: Double { rawValue }
     public var displayName: String {
         switch self {
-        case .twelveHours: "每 12 小时"
-        case .daily: "每 24 小时（默认）"
-        case .threeDays: "每 3 天"
-        case .weekly: "每周"
+        case .twelveHours: L("每 12 小时")
+        case .daily: L("每 24 小时（默认）")
+        case .threeDays: L("每 3 天")
+        case .weekly: L("每周")
         }
     }
 }
@@ -116,7 +117,7 @@ public final class PulseUpdateManager: NSObject, SPUUpdaterDelegate {
         if let override = ProcessInfo.processInfo.environment["PULSE_UPDATE_FEED_URL"], !override.isEmpty {
             return override
         }
-        return Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String ?? "未配置"
+        return Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String ?? L("未配置")
     }
 
     public var hasEdDSAPublicKey: Bool {
@@ -205,7 +206,7 @@ public final class PulseUpdateManager: NSObject, SPUUpdaterDelegate {
         completion: @escaping @MainActor (_ found: Bool, _ version: String?, _ build: String?, _ error: String?) -> Void
     ) {
         guard isAvailableInCurrentBundle, let updater = updaterController?.updater else {
-            completion(false, nil, nil, "当前不是 .app 包，无法启动 Sparkle")
+            completion(false, nil, nil, L("当前不是 .app 包，无法启动 Sparkle"))
             return
         }
         self.channel = channel
@@ -219,7 +220,7 @@ public final class PulseUpdateManager: NSObject, SPUUpdaterDelegate {
             } catch {
                 self.isChecking = false
                 self.probeCompletion = nil
-                completion(false, nil, nil, "Sparkle 启动失败：\(error.localizedDescription)")
+                completion(false, nil, nil, L("Sparkle 启动失败：\(error.localizedDescription)"))
                 return
             }
         }

@@ -206,6 +206,8 @@ public enum ClaudeSourceDiscovery {
 public enum ClaudeQuotaOutcome: Sendable, Equatable {
     case disabled
     case noCredential
+    /// The stored login has run out. Only Claude Code itself renews it.
+    case expired(at: Date)
     case throttled(until: Date)
     case rateLimited(until: Date)
     case unauthorized(status: Int)
@@ -218,9 +220,11 @@ public enum ClaudeQuotaOutcome: Sendable, Equatable {
     public var message: String {
         switch self {
         case .disabled:
-            "仅使用本地额度，等待 Claude 更新"
+            "在线查询未开启，只能等 Claude 写入新的本地记录"
         case .noCredential:
             "未找到 Claude Code CLI 登录。桌面版会话日志不含订阅额度，可在设置中启用额度缓存或登录 CLI。"
+        case .expired(let date):
+            "Claude Code 登录凭据已于 \(PulseDateHelpers.formatLocalClock(date)) 过期，在终端使用一次 Claude Code 即可续期"
         case .throttled(let until):
             "在线额度 1 分钟内已查询过，下次 \(PulseDateHelpers.formatLocalClock(until))"
         case .rateLimited(let until):
@@ -272,6 +276,45 @@ public enum ClaudeStatusResolver {
     }
 }
 
+/// Picks the best reading for each window out of everything that is known.
+enum ClaudeQuotaMerge {
+    /// The newest valid reading per window, whichever source it came from. How old it is decides only how it is labelled.
+    /// Sources name the one signed-in account differently, so all results share a single account id.
+    static func newest(_ readings: [QuotaWindowSnapshot], now: Date) -> [QuotaWindowSnapshot] {
+        let groups = Dictionary(grouping: readings.filter { isCurrent($0, now: now) }) { $0.poolId + ":" + $0.windowId }
+        return groups.values.compactMap { group -> QuotaWindowSnapshot? in
+            let sorted = group.sorted { $0.capturedAt > $1.capturedAt }
+            guard let best = sorted.first, best.resetsAt == nil else { return sorted.first }
+            return sorted.dropFirst().lazy.compactMap { borrowReset(from: $0, for: best) }.first ?? best
+        }
+        .map { $0.accountHash == "default" ? $0 : copy($0, resetsAt: $0.resetsAt, startsAt: $0.startsAt, plan: $0.planName) }
+        .sorted { ($0.poolId != "claude" ? 1 : 0, $0.windowMinutes ?? 0, $0.poolId) < ($1.poolId != "claude" ? 1 : 0, $1.windowMinutes ?? 0, $1.poolId) }
+    }
+
+    /// False once the window must have reset since the reading was taken.
+    private static func isCurrent(_ window: QuotaWindowSnapshot, now: Date) -> Bool {
+        guard window.usedPercent != nil, window.capturedAt <= now else { return false }
+        if let reset = window.resetsAt { return reset > now }
+        return now.timeIntervalSince(window.capturedAt) < Double(window.windowMinutes ?? 0) * 60
+    }
+
+    /// The desktop app records percentages without reset times. An earlier reading supplies the time when both
+    /// fall in the same window: that window is still running, and use only grew in between.
+    private static func borrowReset(from earlier: QuotaWindowSnapshot, for window: QuotaWindowSnapshot) -> QuotaWindowSnapshot? {
+        guard let reset = earlier.resetsAt, let minutes = window.windowMinutes, let used = window.usedPercent, let before = earlier.usedPercent,
+              case let start = reset.addingTimeInterval(-Double(minutes) * 60),
+              start <= window.capturedAt, used >= before - 1 else { return nil }
+        return copy(window, resetsAt: reset, startsAt: start, plan: window.planName ?? earlier.planName)
+    }
+
+    private static func copy(_ w: QuotaWindowSnapshot, resetsAt: Date?, startsAt: Date?, plan: String?) -> QuotaWindowSnapshot {
+        QuotaWindowSnapshot(provider: w.provider, accountHash: "default", poolId: w.poolId, poolName: w.poolName, windowId: w.windowId,
+            windowLabel: w.windowLabel, windowMinutes: w.windowMinutes, usedPercent: w.usedPercent, resetsAt: resetsAt, planName: plan,
+            sourceKind: w.sourceKind, capturedAt: w.capturedAt, startsAt: startsAt, billingKind: w.billingKind, billingUsed: w.billingUsed,
+            billingLimit: w.billingLimit, billingCurrency: w.billingCurrency)
+    }
+}
+
 /// Never persist this optional cache as a live API observation. Revalidate it on every refresh.
 enum ClaudeUsageCache {
     static func windows(data: Data, now: Date) -> [QuotaWindowSnapshot] {
@@ -284,7 +327,7 @@ enum ClaudeUsageCache {
               let body = cache["utilization"] as? [String: Any],
               let payload = try? JSONSerialization.data(withJSONObject: body) else { return [] }
         let captured = Date(timeIntervalSince1970: milliseconds / 1000)
-        guard (0...ClaudeStatusResolver.cacheFreshness).contains(now.timeIntervalSince(captured)) else { return [] }
+        guard captured <= now else { return [] }
         return AdditionalQuotaMappers.fromClaudeOAuthUsage(payload, capturedAt: captured, sourceKind: "claude_usage_cache")
             .filter { window in
                 guard let reset = window.resetsAt, let used = window.usedPercent else { return false }
@@ -337,7 +380,7 @@ public enum ClaudeStatusLine {
     public static func windows(home: URL, now: Date) -> [QuotaWindowSnapshot] {
         guard let data = try? Data(contentsOf: file(home)), data.count < 4096,
               let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
-              (0...1800).contains(now.timeIntervalSince1970 - snapshot.captured) else { return [] }
+              snapshot.captured <= now.timeIntervalSince1970 else { return [] }
         func map(_ value: Window?, id: String, label: String, minutes: Int) -> QuotaWindowSnapshot? {
             guard let value, (0...100).contains(value.used), value.reset > now.timeIntervalSince1970 else { return nil }
             let reset = Date(timeIntervalSince1970: value.reset)
@@ -379,9 +422,8 @@ enum ClaudeDesktopUsage {
               let sample = history.samples.filter({ $0.org == org && $0.t <= now.timeIntervalSince1970 * 1000 })
                 .max(by: { $0.t < $1.t }) else { return [] }
         let captured = Date(timeIntervalSince1970: sample.t / 1000)
-        guard (0...ClaudeStatusResolver.cacheFreshness).contains(now.timeIntervalSince(captured)) else { return [] }
         func window(_ used: Double?, _ id: String, _ label: String, _ minutes: Int) -> QuotaWindowSnapshot? {
-            guard let used, (0...100).contains(used) else { return nil }
+            guard let used, (0...100).contains(used), now.timeIntervalSince(captured) < Double(minutes) * 60 else { return nil }
             return QuotaWindowSnapshot(provider: .claude, accountHash: "desktop", poolId: "claude",
                 poolName: "Claude", windowId: id, windowLabel: label, windowMinutes: minutes,
                 usedPercent: used, sourceKind: "claude_desktop_history", capturedAt: captured)

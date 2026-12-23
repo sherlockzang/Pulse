@@ -10,12 +10,12 @@ public struct CodexAccount: Identifiable, Equatable, Sendable {
 
     public var shortID: String { String(id.suffix(4)).uppercased() }
     public var fallbackName: String {
-        if !name.isEmpty { return name }
+        if !name.isEmpty { return name == CodexAccountSource.manualName ? L("手动配置") : name }
         if let email, let local = email.split(separator: "@").first {
             if email.lowercased().hasSuffix("@privaterelay.appleid.com") { return "Apple · \(shortID)" }
             return String(local.prefix(22))
         }
-        return "账号 \(shortID)"
+        return L("账号 \(shortID)")
     }
 
     public func displayName(notes: [String: String]) -> String {
@@ -86,6 +86,9 @@ struct CodexLogins: Sendable {
 /// Discover actual signed-in profiles only. The Switcher profile registry is an allow-list,
 /// never evidence of a login by itself. Historical quotas and stale process environments are not logins.
 public struct CodexAccountSource: Sendable {
+    /// Stored with the account, so it stays in the source language; `displayName` translates it.
+    static let manualName = "手动配置"
+
     public let home: URL
     public let customHome: URL?
     public var switcher: URL { home.appendingPathComponent("Library/Application Support/AI Switcher") }
@@ -195,7 +198,7 @@ public struct CodexAccountSource: Sendable {
             let claims = Self.identity(token)
             let id = Self.text(credentials?.readSecret(account: "codex.oauth.accountId")) ?? claims.id
             let login = CodexLogin(token: token, accountID: id)
-            result.add(login, email: claims.id == id ? claims.email : nil, name: "手动配置", prefer: true)
+            result.add(login, email: claims.id == id ? claims.email : nil, name: Self.manualName, prefer: true)
             if result.directory.customID == nil { result.directory.customID = login.id }
         }
         return result
