@@ -30,16 +30,17 @@ public static class SessionsPage
         var scrollList = new ScrollViewer { Content = listPanel };
         var inspHost = new ContentPresenter();
         var inspScroll = new ScrollViewer { Content = inspHost };
-        var searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        searchDebounce.Tick += (_, _) =>
-        {
-            searchDebounce.Stop();
-            _ = state.ReloadReportsAsync();
-        };
 
         void RenderListAndInspector()
         {
-            var filtered = state.ActiveReport.Sessions
+            var sourceSessions = state.UnfilteredRangeReport.Sessions.Count > 0
+                ? state.UnfilteredRangeReport.Sessions
+                : state.ActiveReport.Sessions;
+            var filtered = sourceSessions
+                .Where(s => !state.SelectedProviderFilter.HasValue || s.Provider == state.SelectedProviderFilter.Value)
+                .Where(s => string.IsNullOrEmpty(state.SelectedProjectId)
+                    || string.Equals(s.ProjectKey, state.SelectedProjectId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(s.ProjectDisplayName, state.SelectedProjectId, StringComparison.OrdinalIgnoreCase))
                 .Where(s => s.Matches(state.SelectedModelFilter, state.SelectedCompanyFilter, state.ProjectSearchQuery))
                 .Where(s => !view.ActiveSessionFlag.HasValue || scan.Contains(s, view.ActiveSessionFlag.Value));
             filtered = view.SessionSortIndex switch
@@ -113,8 +114,6 @@ public static class SessionsPage
         {
             state.ProjectSearchQuery = searchBox.Text;
             RenderListAndInspector();
-            searchDebounce.Stop();
-            searchDebounce.Start();
         };
         bar.Children.Add(searchBox);
 
@@ -170,7 +169,6 @@ public static class SessionsPage
         }
 
         RenderListAndInspector();
-        root.Unloaded += (_, _) => searchDebounce.Stop();
         return root;
     }
 

@@ -234,15 +234,20 @@ public static class UiSmokeRunner
                 if (searchBox is not null)
                 {
                     searchBox.Text = "nonexistent-session-xyz";
+                    await PumpAsync(40);
                     FlushLayout(mainWin);
-                    await PumpAsync(30);
                     var emptyHits = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == PulseLocalization.L("暂无符合条件的会话"));
-                    Assert(emptyHits >= 1, $"c{cycle}.sessions.live_search_empty_state", $"emptyHits={emptyHits}");
+                    Assert(state.ProjectSearchQuery == "nonexistent-session-xyz" && emptyHits >= 1,
+                        $"c{cycle}.sessions.live_search_empty_state",
+                        $"query={state.ProjectSearchQuery}, emptyHits={emptyHits}");
                     searchBox.Text = "";
+                    await PumpAsync(40);
                     FlushLayout(mainWin);
-                    await PumpAsync(30);
                     var stillEmpty = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == PulseLocalization.L("暂无符合条件的会话"));
-                    Assert(stillEmpty == 0, $"c{cycle}.sessions.live_search_restored", $"stillEmpty={stillEmpty}");
+                    var restoredCards = CountDescendants<TextBlock>(mainWin.PageHostContent, tb => tb.Text == "Pulse" || tb.Text == "Notes");
+                    Assert(stillEmpty == 0 && restoredCards > 0,
+                        $"c{cycle}.sessions.live_search_restored",
+                        $"stillEmpty={stillEmpty}, restoredCards={restoredCards}");
                 }
                 for (var sortIdx = 0; sortIdx < 4; sortIdx++)
                 {
