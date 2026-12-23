@@ -280,12 +280,23 @@ private struct SettingsSceneBridge: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        SettingsView(appState: runtime.appState, ui: runtime.settingsUI)
-            .localized(runtime.appState)
-            .onAppear {
-                runtime.openDashboardScene = { openWindow(id: "dashboard") }
-                runtime.openSettingsScene = { openSettings() }
+        // Taken out for the same reason as the dashboard. A closed settings window also kept following every refresh,
+        // and SwiftUI kept a little more memory each time.
+        Group {
+            if runtime.isSettingsVisible {
+                SettingsView(appState: runtime.appState, ui: runtime.settingsUI)
+                    .localized(runtime.appState)
+            } else {
+                Color.clear
             }
+        }
+        .frame(minWidth: 660, idealWidth: 720, minHeight: 500, idealHeight: 580)
+        .onAppear {
+            runtime.openDashboardScene = { openWindow(id: "dashboard") }
+            runtime.openSettingsScene = { openSettings() }
+            runtime.isSettingsVisible = true
+        }
+        .onDisappear { runtime.isSettingsVisible = false }
     }
 }
 
