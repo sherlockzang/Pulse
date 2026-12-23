@@ -66,6 +66,13 @@ final class SettingsUIState {
     }
 }
 
+/// Follows only the values that its own page shows. With all pages in one body, each refresh built the whole window
+/// again, and SwiftUI kept a little more memory every time.
+private struct SettingsPage<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 struct SettingsView: View {
     @Bindable var appState: PulseAppState
     @Bindable var ui: SettingsUIState
@@ -73,28 +80,27 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $ui.selectedSection) {
             Tab(SettingsSection.general.title, systemImage: SettingsSection.general.symbolName, value: .general) {
-                generalTab
+                SettingsPage { generalTab }
             }
             Tab(SettingsSection.menuBar.title, systemImage: SettingsSection.menuBar.symbolName, value: .menuBar) {
-                menuBarTab
+                SettingsPage { menuBarTab }
             }
             Tab(SettingsSection.sources.title, systemImage: SettingsSection.sources.symbolName, value: .sources) {
-                sourcesTab
+                SettingsPage { sourcesTab }
             }
             Tab(SettingsSection.pricing.title, systemImage: SettingsSection.pricing.symbolName, value: .pricing) {
-                pricingTab
+                SettingsPage { pricingTab }
             }
             Tab(SettingsSection.alerts.title, systemImage: SettingsSection.alerts.symbolName, value: .alerts) {
-                alertsTab
+                SettingsPage { alertsTab }
             }
             Tab(SettingsSection.updates.title, systemImage: SettingsSection.updates.symbolName, value: .updates) {
-                updatesTab
+                SettingsPage { updatesTab }
             }
             Tab(SettingsSection.about.title, systemImage: SettingsSection.about.symbolName, value: .about) {
-                aboutTab
+                SettingsPage { aboutTab }
             }
         }
-        .frame(minWidth: 660, idealWidth: 720, minHeight: 500, idealHeight: 580)
     }
 
     // MARK: - 通用

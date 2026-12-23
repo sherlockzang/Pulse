@@ -16,6 +16,9 @@ final class PulseRuntime {
     var openDashboardScene: (() -> Void)?
     var openSettingsScene: (() -> Void)?
 
+    /// Whether the settings window has its content. SwiftUI keeps a closed window, so the content is taken out instead.
+    var isSettingsVisible = false
+
     private var initialized = false
 
     private init() {
@@ -98,6 +101,7 @@ final class PulseRuntime {
             settingsUI.newCacheRead = ""
             appState.pricingDraft = nil
         }
+        isSettingsVisible = true
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -140,6 +144,7 @@ final class PulseRuntime {
             let anyStandardVisible = NSApp.windows.contains { win in
                 win.isVisible && win.canBecomeMain && !(win is NSPanel)
             }
+            if self.settingsWindow?.isVisible != true { self.isSettingsVisible = false }
             if !anyStandardVisible {
                 self.appState.setDashboardVisible(false)
                 NSApp.setActivationPolicy(.accessory)
