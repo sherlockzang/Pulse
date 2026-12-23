@@ -116,6 +116,43 @@ struct CodexIngestionTests {
         #expect(try await events(store).map(\.totalTokens) == [100, 150, 50])
     }
 
+    @Test("Sessions that report the same tokens at the same moment both count")
+    func unrelatedSessionsKeepMatchingRows() async throws {
+        let dir = try workspace()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logs = dir.appendingPathComponent("logs")
+        for id in [Self.parent, Self.child] {
+            try write([meta(id, at: 0), tokenCount(100, last: 100, at: 1)],
+                      to: logs.appendingPathComponent("rollout-2026-11-03T10-00-00-\(id).jsonl"))
+        }
+        let store = try PulseSQLiteStore(databaseURL: dir.appendingPathComponent("pulse.sqlite"))
+        _ = await CodexProviderAdapter(store: store, sessionRoots: [logs]).syncLocalSessions()
+        #expect(Set(try await events(store).map(\.sessionId)) == [Self.parent, Self.child])
+    }
+
+    /// Up to 3.1.4, appended rows were numbered from the start again and named after the file, and a fork's rows
+    /// were filed under the parent it mentions.
+    @Test("Rereading a log replaces the rows an earlier version filed under another name",
+          arguments: [("own", 7), ("file", 7), ("parent", 2)])
+    func rereadReplacesRenamedRows(owner: String, line: Int) async throws {
+        let dir = try workspace()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logs = dir.appendingPathComponent("logs")
+        let fileID = "33333333-aaaa-bbbb-cccc-000000000003"
+        try write([meta(Self.child, at: 0, forkedFrom: Self.parent), meta(Self.parent, at: 0), tokenCount(100, last: 100, at: 1)],
+                  to: logs.appendingPathComponent("rollout-2026-11-03T10-00-00-\(fileID).jsonl"))
+        let store = try PulseSQLiteStore(databaseURL: dir.appendingPathComponent("pulse.sqlite"))
+        let session = try #require(["own": Self.child, "file": fileID, "parent": Self.parent][owner])
+        let time = try #require(PulseDateHelpers.parseISO8601("2026-11-03T02:00:01Z"))
+        try await store.upsertUsageEvents([UsageEvent(
+            eventId: "codex:tc:\(session):\(line):\(Int64(time.timeIntervalSince1970 * 1000))", provider: .codex, accountHash: "default",
+            sourceKind: "codex_token_count", sessionId: session, turnId: nil, projectPath: nil, modelId: "unknown", timestamp: time,
+            localDay: "2026-11-03", localHour: 10, inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
+            reasoningOutputTokens: 0, totalTokens: 100, reasoningIncludedInOutput: true, actualCostUSD: nil, isAPIBilled: false)])
+        _ = await CodexProviderAdapter(store: store, sessionRoots: [logs]).syncLocalSessions()
+        #expect(try await events(store).map(\.sessionId) == [Self.child])
+    }
+
     @Test("Reading a log in two steps gives the same rows as reading it once")
     func incrementalReadMatchesFullRead() async throws {
         let dir = try workspace()
@@ -167,8 +204,8 @@ struct CodexIngestionTests {
         #expect(batch.events.map(\.reasoningEffort) == ["high", "high"])
     }
 
-    @Test("Upgrading from v4 keeps recorded usage and rereads Codex logs to recover what is missing")
-    func upgradeRecoversMissingUsage() async throws {
+    @Test("Upgrading keeps recorded usage and rereads Codex logs to recover what is missing", arguments: [4, 5])
+    func upgradeRecoversMissingUsage(from version: Int) async throws {
         let dir = try workspace()
         defer { try? FileManager.default.removeItem(at: dir) }
         let logs = dir.appendingPathComponent("logs")
@@ -179,14 +216,14 @@ struct CodexIngestionTests {
             let store = try PulseSQLiteStore(databaseURL: dbURL)
             _ = await CodexProviderAdapter(store: store, sessionRoots: [logs]).syncLocalSessions()
         }
-        // The state an affected 3.1.4 database is in: the file is marked as read, but a row is gone.
+        // The state an affected 3.1.4 (v4) or 3.2.0 (v5) database is in: the file is marked as read, but a row is gone.
         var handle: OpaquePointer?
         #expect(sqlite3_open(dbURL.path, &handle) == SQLITE_OK)
         let damage = """
         DELETE FROM usage_events WHERE event_id = 'codex:resp:p1';
         INSERT INTO usage_events (event_id, provider_id, account_hash, source_kind, session_id, model_id, timestamp_epoch, local_day, local_hour, input_tokens, cached_input_tokens, output_tokens, total_tokens)
         VALUES ('codex:resp:gone', 'codex', 'h', 'codex_tur', 's', 'm', 1793671200, '2026-11-02', 1, 5, 0, 5, 10);
-        UPDATE schema_meta SET value = '4' WHERE key = 'schema_version';
+        UPDATE schema_meta SET value = '\(version)' WHERE key = 'schema_version';
         """
         #expect(sqlite3_exec(handle, damage, nil, nil, nil) == SQLITE_OK)
         sqlite3_close(handle)
@@ -198,7 +235,7 @@ struct CodexIngestionTests {
         _ = await CodexProviderAdapter(store: store, sessionRoots: [logs]).syncLocalSessions()
         #expect(Set(try await events(store).map(\.eventId)) == ["codex:resp:gone", "codex:resp:p1", "codex:resp:p2"])
         let backups = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("backups").path)
-        #expect(backups.contains { $0.hasPrefix("pulse-v4-") })
+        #expect(backups.contains { $0.hasPrefix("pulse-v\(version)-") })
     }
 
     @Test("Unreadable logs are reported instead of skipped silently")

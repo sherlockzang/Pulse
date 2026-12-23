@@ -90,7 +90,8 @@ public actor CodexProviderAdapter: ProviderAdapter {
                 do {
                     guard let batch = try result.get() else { continue }
                     try await store.ingest(events: batch.events, quotas: batch.quotaSnapshots,
-                                           cursor: batch.updatedCursor, restated: batch.readFromStart)
+                                           cursor: batch.updatedCursor,
+                                           restating: batch.readFromStart ? batch.namedSessions : [])
                     parsedCount += 1
                     totalEvents += batch.events.count
                     totalQuotas += batch.quotaSnapshots.count
