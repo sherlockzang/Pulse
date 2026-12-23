@@ -221,14 +221,14 @@ public sealed class Pulse321Tests
             {
                 snaps.Add(new QuotaWindowSnapshot(
                     ProviderId.Codex, "a", "codex", "Codex", "session", "5 小时", 300,
-                    90 - i, 10 + i, t0.AddHours(5), null, null, null, null, null, "test", t0.AddMinutes(i * 5)));
+                    90, 10, t0.AddHours(5), null, null, null, null, null, "test", t0.AddMinutes(i * 5)));
             }
             await store.InsertQuotaSnapshotsAsync(snaps);
             Assert.Equal(6, await store.QuotaSnapshotCountAsync());
 
             var removed = await store.CompactQuotaHistoryAsync(t0.AddDays(10));
-            Assert.True(removed > 0);
-            Assert.True(await store.QuotaSnapshotCountAsync() < 6);
+            Assert.Equal(4, removed);
+            Assert.Equal(2, await store.QuotaSnapshotCountAsync());
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -296,7 +296,11 @@ public sealed class Pulse321Tests
             Assert.Contains("5h 57.5%", line);
             var slWins = ClaudeStatusLine.Windows(now, dir);
             Assert.Equal(2, slWins.Count);
-            Assert.Empty(ClaudeStatusLine.Windows(now.AddHours(6), dir)); // expired
+            // At +6h only the 5h window has expired; the 7d window (+5d) stays valid.
+            var after6h = ClaudeStatusLine.Windows(now.AddHours(6), dir);
+            Assert.Single(after6h);
+            Assert.Equal("weekly", after6h[0].WindowId);
+            Assert.Empty(ClaudeStatusLine.Windows(now.AddDays(6), dir)); // both expired
 
             // Desktop CLI session id extraction
             var desktopFile = Path.Combine(dir, "local_abc-123.json");
