@@ -767,8 +767,10 @@ public sealed class MainWindow : Window
             _filterBanner.Visibility = Visibility.Collapsed;
         }
 
-        // Only skip rebuilding the inner page body while user is typing in a TextBox / PasswordBox
-        if (Content?.XamlRoot is not null
+        // Only skip rebuilding the SAME page while user is typing in a TextBox / PasswordBox.
+        // Never block page navigation (Ctrl+1..7, pulse:// deep links, sidebar switches).
+        if (_lastRenderedPage == _activePage
+            && Content?.XamlRoot is not null
             && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox or PasswordBox)
         {
             return;
