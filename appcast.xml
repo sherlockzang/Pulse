@@ -6,6 +6,29 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.2.1</title>
+      <pubDate>Wed, 23 Dec 2026 06:36:22 +0000</pubDate>
+      <sparkle:version>29</sparkle:version>
+      <sparkle:shortVersionString>3.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.1</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.2.1 · Codex 用量修复</strong></p>
+        <ul>
+          <li><strong>修复</strong>：两个不相关的 Codex 会话在同一时刻记录了相同的 Token 数时，重读日志会误删其中一条。这种情况很少见。</li>
+          <li>更新后第一次启动会重读 Codex 日志，补回可能漏掉的用量。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li><strong>Fixed</strong>: when two unrelated Codex sessions recorded the same token counts at the same moment, rereading the logs removed one of them. This is rare.</li>
+          <li>The first launch after updating rereads the Codex logs and restores usage that was left out.</li>
+        </ul>
+        <p>从 3.1.4 或更早版本更新时，还包括 3.2.0 的提醒、使用回顾、成本模拟、自定义总览和菜单栏，以及英文界面。<br>Coming from 3.1.4 or earlier, you also get the alerts, recaps, cost simulator, custom overview and menu bar, and English interface of 3.2.0.</p>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.2.1/Pulse-3.2.1.zip" length="4943381" type="application/octet-stream" sparkle:edSignature="8pJuAo6kLRRv9X6FjIykRA58afUBBhtVK/CJLFF5BQw6Y3NGcu2Tc/Z1of7ej4GUUx/F5TmUcZxUp9VHxwG5BQ=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.2.0</title>
       <pubDate>Wed, 23 Dec 2026 06:04:16 +0000</pubDate>
       <sparkle:version>28</sparkle:version>
@@ -274,6 +297,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: kC9tX4F4s1Vlxjrm7s1chbotpTNyzUVBFIvg9w7PS+SyRKzmLmeYo3uDRkuTK2YnXRuefGFAR6CGLaMJh3gxBw==
-length: 22113
+edSignature: bj18IAyyEqnsgS51AU23FgLPLPSSm+Q13OuBaIqIYqMIg9cL1PPZOrnsKxkT+k+5krKvQl8fMtRJJxVqnuEuAg==
+length: 23967
 -->
