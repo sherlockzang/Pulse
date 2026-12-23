@@ -6,6 +6,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.2.2</title>
+      <pubDate>Wed, 23 Dec 2026 14:05:07 +0000</pubDate>
+      <sparkle:version>30</sparkle:version>
+      <sparkle:shortVersionString>3.2.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.2</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.2.2 · 设置窗口内存修复</strong></p>
+        <ul>
+          <li><strong>修复</strong>：打开过设置窗口后，Pulse 占用的内存会随运行时间不断增加。现在关闭设置窗口就会释放内容。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li><strong>Fixed</strong>: once the settings window had been opened, Pulse used more and more memory the longer it ran. Closing the window now frees its content.</li>
+        </ul>
+        <p>从 3.1.4 或更早版本更新时，还包括 3.2.0 的提醒、使用回顾、成本模拟、自定义总览和菜单栏，以及英文界面。<br>Coming from 3.1.4 or earlier, you also get the alerts, recaps, cost simulator, custom overview and menu bar, and English interface of 3.2.0.</p>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.2.2/Pulse-3.2.2.zip" length="4943857" type="application/octet-stream" sparkle:edSignature="cIfO70sDpsF1D7ubVGLY+SWSd0wYVhkUvdLZiY+ek6tJKeUq5mnsQy08902LJBwlk+NwhKBFVT5tX2iF82GHCg=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.2.1</title>
       <pubDate>Wed, 23 Dec 2026 06:36:22 +0000</pubDate>
       <sparkle:version>29</sparkle:version>
@@ -297,6 +318,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: bj18IAyyEqnsgS51AU23FgLPLPSSm+Q13OuBaIqIYqMIg9cL1PPZOrnsKxkT+k+5krKvQl8fMtRJJxVqnuEuAg==
-length: 23967
+edSignature: SlJFJDxXaxeyzzG4XemfJTfxn6+ZSVjc/Yuxb9Gd4mQhn0M8NfnDzbPl7R8h5HAnbe99lgueaPUFVqkWj91LCQ==
+length: 25598
 -->
