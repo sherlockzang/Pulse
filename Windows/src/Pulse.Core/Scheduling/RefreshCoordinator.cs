@@ -45,6 +45,13 @@ public sealed class RefreshCoordinator
                 return new ProviderHealthRecord(provider, result.Status, result.SourceLabel, now, _lastSuccess.TryGetValue(provider, out var ls) ? ls : null, _missed.GetValueOrDefault(provider), _nextAllowed[provider], result.ErrorMessage, result.DiagnosticsJson);
             }
 
+            if (result.PacesItself && result.Status == ProviderHealthStatus.Stale)
+            {
+                // Adapters that pace their own online requests must not delay local usage log scanning by 15m.
+                _nextAllowed[provider] = now.AddSeconds(interval);
+                return new ProviderHealthRecord(provider, ProviderHealthStatus.Stale, result.SourceLabel, now, _lastSuccess.TryGetValue(provider, out var lastS) ? lastS : null, 0, result.RetryAfter.HasValue ? now + result.RetryAfter.Value : null, result.ErrorMessage, result.DiagnosticsJson);
+            }
+
             if (result.Status == ProviderHealthStatus.Unsupported)
             {
                 _nextAllowed[provider] = now.AddSeconds(3600);

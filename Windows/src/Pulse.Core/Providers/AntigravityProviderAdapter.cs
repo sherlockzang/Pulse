@@ -60,33 +60,39 @@ public sealed class AntigravityProviderAdapter : IProviderAdapter
         var workspaces = AntigravityScanner.LoadWorkspaceMap(_paths.GetAntigravitySummaryDbs(), _paths);
         var parsed = 0;
         var eventsCount = 0;
+        var errors = new List<string>();
+        Dictionary<string, FileCursor> known;
+        try { known = await _store.FetchCursorsAsync(ProviderId.Antigravity, ct).ConfigureAwait(false); }
+        catch (Exception ex) { return new ProviderSyncResult(ProviderId.Antigravity, transcripts.Count, 0, 0, [], ex.Message); }
 
         foreach (var (sessionId, filePath) in transcripts)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                var prev = await _store.FetchCursorAsync(filePath, ct).ConfigureAwait(false);
+                var prev = known.GetValueOrDefault(filePath);
                 workspaces.TryGetValue(sessionId, out var ws);
                 var result = AntigravityScanner.ParseTranscript(sessionId, filePath, ws, prev);
                 if (result is null) continue;
+                await _store.IngestAsync(result.Value.Events, [], result.Value.NewCursor, ct: ct).ConfigureAwait(false);
                 parsed++;
-                if (result.Value.Events.Count > 0)
-                {
-                    await _store.UpsertUsageEventsAsync(result.Value.Events, ct).ConfigureAwait(false);
-                    eventsCount += result.Value.Events.Count;
-                }
-                await _store.UpsertCursorAsync(result.Value.NewCursor, ct).ConfigureAwait(false);
+                eventsCount += result.Value.Events.Count;
             }
-            catch { }
+            catch (Exception ex) { errors.Add($"{Path.GetFileName(filePath)}：{ex.Message}"); }
         }
 
-        return new ProviderSyncResult(ProviderId.Antigravity, transcripts.Count, parsed, eventsCount, []);
+        return new ProviderSyncResult(ProviderId.Antigravity, transcripts.Count, parsed, eventsCount, [], UsageLogSummary.Issue("Antigravity", errors));
     }
 
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
     {
-        await SyncLocalTranscriptsAsync(ct).ConfigureAwait(false);
+        var sync = await SyncLocalTranscriptsAsync(ct).ConfigureAwait(false);
+        var res = await FetchQuotaInternalAsync(now, ct).ConfigureAwait(false);
+        return string.IsNullOrEmpty(sync.ErrorMessage) ? res : res with { UsageIssue = sync.ErrorMessage };
+    }
+
+    private async Task<ProviderFetchResult> FetchQuotaInternalAsync(DateTimeOffset now, CancellationToken ct)
+    {
 
         // Priority 1: Official `agy usage --json` CLI (if user enabled local auth & binary present)
         if (_autoAuthEnabled())

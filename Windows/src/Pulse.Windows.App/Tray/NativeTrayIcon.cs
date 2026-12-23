@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using Pulse.Core.Localization;
 
 namespace Pulse.Windows.App.Tray;
 
@@ -219,31 +220,31 @@ public sealed class NativeTrayIcon : IDisposable
         _menuCodexAccountIds = st.CodexAccounts.Take(MaxCodexMenuAccounts).Select(a => a.Id).ToList();
 
         var menu = CreatePopupMenu();
-        AppendMenuW(menu, 0, (UIntPtr)CmdOverview, "打开总览\tCtrl+0");
-        AppendMenuW(menu, 0, (UIntPtr)CmdQuotas, "实时配额");
-        AppendMenuW(menu, 0, (UIntPtr)CmdSessions, "会话与项目");
+        AppendMenuW(menu, 0, (UIntPtr)CmdOverview, $"{PulseLocalization.L("打开总览")}\tCtrl+0");
+        AppendMenuW(menu, 0, (UIntPtr)CmdQuotas, PulseLocalization.L("实时配额"));
+        AppendMenuW(menu, 0, (UIntPtr)CmdSessions, PulseLocalization.L("会话与项目"));
 
         if (st.CodexAccounts.Count > 0)
         {
             var sub = CreatePopupMenu();
-            AppendMenuW(sub, st.CodexAutoFollow ? MfChecked : 0u, (UIntPtr)CmdCodexAutoFollow, "自动跟随");
+            AppendMenuW(sub, st.CodexAutoFollow ? MfChecked : 0u, (UIntPtr)CmdCodexAutoFollow, PulseLocalization.L("自动跟随"));
             AppendMenuW(sub, MfSeparator, UIntPtr.Zero, null);
             for (var i = 0; i < _menuCodexAccountIds.Count; i++)
             {
                 var acct = st.CodexAccounts[i];
                 AppendMenuW(sub, acct.IsPinned ? MfChecked : 0u, (UIntPtr)(CmdCodexAccountBase + i), acct.Label);
             }
-            AppendMenuW(menu, MfPopup, new UIntPtr(unchecked((ulong)sub.ToInt64())), "托盘 Codex 账号");
+            AppendMenuW(menu, MfPopup, new UIntPtr(unchecked((ulong)sub.ToInt64())), PulseLocalization.L("托盘 Codex 账号"));
         }
 
         AppendMenuW(menu, MfSeparator, UIntPtr.Zero, null);
-        AppendMenuW(menu, 0, (UIntPtr)CmdToggleMode, $"切换口径（当前：{(st.ShowRemaining ? "剩余" : "已用")}）");
-        AppendMenuW(menu, 0, (UIntPtr)CmdRefresh, "立即刷新\tAlt+点击");
-        AppendMenuW(menu, st.FloatingEnabled ? MfChecked : 0u, (UIntPtr)CmdToggleFloating, "桌面悬浮小组件");
-        AppendMenuW(menu, 0, (UIntPtr)CmdCheckUpdates, st.AvailableUpdate is not null ? $"发现新版本 v{st.AvailableUpdate}…" : "检查更新…");
-        AppendMenuW(menu, 0, (UIntPtr)CmdSettings, "设置…\tCtrl+,");
+        AppendMenuW(menu, 0, (UIntPtr)CmdToggleMode, PulseLocalization.L("切换口径（当前：%@）", st.ShowRemaining ? PulseLocalization.L("剩余") : PulseLocalization.L("已用")));
+        AppendMenuW(menu, 0, (UIntPtr)CmdRefresh, $"{PulseLocalization.L("立即刷新")}\tAlt+Click");
+        AppendMenuW(menu, st.FloatingEnabled ? MfChecked : 0u, (UIntPtr)CmdToggleFloating, PulseLocalization.L("桌面悬浮小组件"));
+        AppendMenuW(menu, 0, (UIntPtr)CmdCheckUpdates, st.AvailableUpdate is not null ? PulseLocalization.L("发现新版本 v%@…", st.AvailableUpdate) : PulseLocalization.L("检查更新…"));
+        AppendMenuW(menu, 0, (UIntPtr)CmdSettings, $"{PulseLocalization.L("设置…")}\tCtrl+,");
         AppendMenuW(menu, MfSeparator, UIntPtr.Zero, null);
-        AppendMenuW(menu, 0, (UIntPtr)CmdQuit, "退出 Pulse");
+        AppendMenuW(menu, 0, (UIntPtr)CmdQuit, PulseLocalization.L("退出 Pulse"));
 
         GetCursorPos(out var pt);
         SetForegroundWindow(_hwnd);

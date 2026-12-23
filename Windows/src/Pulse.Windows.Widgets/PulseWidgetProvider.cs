@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Windows.Widgets;
 using Microsoft.Windows.Widgets.Providers;
 using Pulse.Core.Abstractions;
+using Pulse.Core.Localization;
 using Pulse.Core.Widgets;
 
 namespace Pulse.Windows.Widgets;
@@ -24,6 +25,7 @@ public sealed class PulseWidgetProvider : IWidgetProvider
     private FileSystemWatcher? _watcher;
     private Timer? _debounceTimer;
     private readonly object _watchLock = new();
+    private PulseWidgetSnapshot? _lastValidSnapshot;
     private bool _started;
 
     public PulseWidgetProvider()
@@ -175,9 +177,12 @@ public sealed class PulseWidgetProvider : IWidgetProvider
         _ => "medium"
     };
 
-    private static void PushUpdate(string widgetId, PulseWidgetKind kind, string size)
+    private void PushUpdate(string widgetId, PulseWidgetKind kind, string size)
     {
-        var snap = PulseWidgetSnapshotStore.Read() ?? PulseWidgetSnapshot.Empty;
+        var fresh = PulseWidgetSnapshotStore.Read();
+        if (fresh is not null) _lastValidSnapshot = fresh;
+        var snap = fresh ?? _lastValidSnapshot ?? PulseWidgetSnapshot.Empty;
+        PulseLocalization.Select(AppLanguageExtensions.Saved(snap.Language, hasEarlierData: true));
         var templateJson = AdaptiveCardTemplateBuilder.BuildCardJson(kind, snap, size);
         var opts = new WidgetUpdateRequestOptions(widgetId)
         {

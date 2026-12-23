@@ -24,7 +24,13 @@ public sealed record WidgetMetricsBundle(
     IReadOnlyList<(string Day, long Tokens)> DailyTrend,
     IReadOnlyList<int[]> HeatmapWeeks,
     int ActiveDays,
-    int StreakDays);
+    int StreakDays,
+    bool Last7dHasUnpricedUsage = false,
+    bool Last30dHasUnpricedUsage = false,
+    IReadOnlyList<string>? ModelRanking = null)
+{
+    public IReadOnlyList<string> ResolvedModelRanking => ModelRanking ?? [];
+}
 
 public sealed class AnalyticsEngine
 {
@@ -41,17 +47,23 @@ public sealed class AnalyticsEngine
     public async Task<TodayMenuSummary> BuildTodaySummaryAsync(
         PulseSqliteStore store, DateTimeOffset start, DateTimeOffset end, CancellationToken ct = default)
     {
+        var prices = new PriceBook(Pricing);
         long total = 0;
         double estUsd = 0, cacheSaved = 0;
         var unpriced = new HashSet<string>(StringComparer.Ordinal);
         var count = 0;
+        var hourly = new long[24];
+        var modelsAll = new Dictionary<string, long>(StringComparer.Ordinal);
         var byProv = new Dictionary<ProviderId, (long Total, double Usd, long Cached, long Input, int Count, int UnpricedEvents, Dictionary<string, long> Models)>();
 
         await store.StreamUsageEventsAsync(start, end, null, ev =>
         {
-            var pr = Pricing.EstimateCost(ev);
+            var pr = prices.Price(ev);
             total += ev.TotalTokens;
             count++;
+            var hr = PulseDateHelpers.ToLocalHour(ev.Timestamp, TimeZone);
+            if (hr is >= 0 and < 24) hourly[hr] += ev.TotalTokens;
+            modelsAll[ev.ModelId] = modelsAll.GetValueOrDefault(ev.ModelId) + ev.TotalTokens;
             if (!byProv.TryGetValue(ev.Provider, out var p))
                 p = (0, 0, 0, 0, 0, 0, new Dictionary<string, long>(StringComparer.Ordinal));
             p.Total += ev.TotalTokens;
@@ -81,7 +93,14 @@ public sealed class AnalyticsEngine
                 var top = e.Models.Count > 0 ? e.Models.MaxBy(m => m.Value).Key : null;
                 return new ProviderTodaySummary(e.Total, e.Usd, e.Cached, e.Input, top, e.Count, e.UnpricedEvents);
             });
-        return new TodayMenuSummary(total, estUsd, unpriced.Count > 0, unpriced.OrderBy(s => s).ToList(), count, mapped, cacheSaved);
+        var topModels = modelsAll
+            .Where(kv => kv.Value > 0)
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+            .Take(5)
+            .Select(kv => new TopModelRank(kv.Key, kv.Value, total > 0 ? (double)kv.Value / total : 0))
+            .ToList();
+        return new TodayMenuSummary(total, estUsd, unpriced.Count > 0, unpriced.OrderBy(s => s).ToList(), count, mapped, cacheSaved, hourly, topModels);
     }
 
     public async Task<AnalyticsReport> BuildReportAsync(
@@ -154,19 +173,161 @@ public sealed class AnalyticsEngine
                 new DateTimeOffset(endLocal, tz.GetUtcOffset(endLocal)));
     }
 
+    public async Task<UsageProfile> BuildProfileAsync(
+        PulseSqliteStore store,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        UsageSelection? selection,
+        IReadOnlyList<ProjectGroup> projectGroups,
+        CancellationToken ct = default)
+    {
+        var prices = new PriceBook(Pricing);
+        var profile = new UsageProfile();
+        var provFilter = selection?.Provider.HasValue == true ? new HashSet<ProviderId> { selection.Provider.Value } : null;
+        await store.StreamUsageEventsAsync(start, end, provFilter, ev =>
+        {
+            if (!PulseSqliteStore.MatchesSelection(ev, selection, projectGroups)) return;
+            var pr = prices.Price(ev);
+            var (pk, pn) = PulseSqliteStore.ResolveProjectIdentity(ev.ProjectPath, projectGroups);
+            profile.Add(ev, pr, prices.LongContextSurcharge(ev, pr), pk, pn);
+        }, ct).ConfigureAwait(false);
+        return profile;
+    }
+
+    public async Task<CostSimulation> SimulateAsync(
+        PulseSqliteStore store,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        UsageSelection? selection,
+        IReadOnlyList<ProjectGroup> projectGroups,
+        IReadOnlySet<string>? replacingModels,
+        IReadOnlyList<string> targetModels,
+        DateTimeOffset? nowOverride = null,
+        CancellationToken ct = default)
+    {
+        var now = nowOverride ?? DateTimeOffset.Now;
+        var rules = targetModels.Select(m => Pricing.ResolveRule(m, null, now)).ToArray();
+        var sums = new double[targetModels.Count];
+        var prices = new PriceBook(Pricing);
+        var result = new CostSimulation();
+        var actual = new ModelUse();
+        var provFilter = selection?.Provider.HasValue == true ? new HashSet<ProviderId> { selection.Provider.Value } : null;
+
+        await store.StreamUsageEventsAsync(start, end, provFilter, ev =>
+        {
+            if (replacingModels is not null && !replacingModels.Contains(ev.ModelId)) return;
+            if (!PulseSqliteStore.MatchesSelection(ev, selection, projectGroups)) return;
+            var pr = prices.Price(ev);
+            result.Calls++;
+            actual.Tokens += ev.TotalTokens;
+            if (pr.IsPriced) actual.Usd += pr.EstimatedUsd;
+            else actual.UnpricedTokens += ev.TotalTokens;
+            for (var i = 0; i < rules.Length; i++)
+            {
+                if (rules[i] is null) continue;
+                sums[i] += PricingEngine.EstimateCost(ev, rules[i], asListed: true).EstimatedUsd;
+            }
+        }, ct).ConfigureAwait(false);
+
+        result.Actual = actual;
+        result.Rows = targetModels
+            .Select((m, i) => new CostSimulation.Row(m, rules[i], sums[i]))
+            .OrderBy(r => r.Rule is null ? 1 : 0)
+            .ThenBy(r => r.Usd)
+            .ThenBy(r => r.Model, StringComparer.Ordinal)
+            .ToList();
+        return result;
+    }
+
+    public async Task<(string Model, double Usd, string Other, double OtherUsd)?> CheaperAlternativeAsync(
+        PulseSqliteStore store,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        UsageSelection? selection,
+        IReadOnlyList<ProjectGroup> projectGroups,
+        AnalyticsReport report,
+        DateTimeOffset? nowOverride = null,
+        CancellationToken ct = default)
+    {
+        var costs = new Dictionary<string, ModelUse>(StringComparer.Ordinal);
+        foreach (var m in report.Models)
+        {
+            var cur = costs.GetValueOrDefault(m.ModelId);
+            cur.Usd += m.EstimatedUsd;
+            cur.UnpricedTokens += m.ResolvedUnpricedTokens;
+            costs[m.ModelId] = cur;
+        }
+        var top = costs
+            .Where(kv => kv.Value.UnpricedTokens == 0 && kv.Value.Usd > 0)
+            .OrderByDescending(kv => kv.Value.Usd)
+            .ThenByDescending(kv => kv.Key, StringComparer.Ordinal)
+            .FirstOrDefault();
+        if (string.IsNullOrEmpty(top.Key)) return null;
+
+        var company = ModelCompanyExtensions.Classify(top.Key, null);
+        if (company == ModelCompany.Other) return null;
+        var targets = costs
+            .Where(kv => kv.Key != top.Key && kv.Value.UnpricedTokens == 0 && kv.Value.Usd > 0
+                         && ModelCompanyExtensions.Classify(kv.Key, null) == company)
+            .Select(kv => kv.Key).ToList();
+        if (targets.Count == 0) return null;
+
+        var sim = await SimulateAsync(store, start, end, selection, projectGroups,
+            new HashSet<string>(StringComparer.Ordinal) { top.Key }, targets, nowOverride, ct).ConfigureAwait(false);
+        var best = sim.Rows.FirstOrDefault();
+        if (best is null || best.Rule is null) return null;
+        return (top.Key, sim.Actual.Usd, best.Model, best.Usd);
+    }
+
+    public async Task<UsageRecap?> BuildRecapAsync(
+        PulseSqliteStore store,
+        RecapPeriod period,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        string firstDay,
+        IReadOnlyList<ProjectGroup> projectGroups,
+        DateTimeOffset? nowOverride = null,
+        CancellationToken ct = default)
+    {
+        if (!DateTime.TryParseExact(firstDay, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var firstDt))
+            return null;
+        var first = PulseDateHelpers.LocalMidnight(firstDt, TimeZone);
+        var now = nowOverride ?? DateTimeOffset.Now;
+        var report = await BuildReportAsync(store, start, end, isHourly: false, projectGroups, [], ct: ct).ConfigureAwait(false);
+        var (prevStart, prevEnd) = period.Move(start, -1, TimeZone);
+        ModelUse? prevUse = null;
+        if (first <= prevStart)
+        {
+            var cmpEnd = prevEnd;
+            if (now < end)
+            {
+                var elapsed = now - start;
+                var candidate = prevStart + elapsed;
+                if (candidate < cmpEnd) cmpEnd = candidate;
+            }
+            if (cmpEnd > prevStart)
+                prevUse = (await BuildProfileAsync(store, prevStart, cmpEnd, null, projectGroups, ct).ConfigureAwait(false)).Use;
+        }
+        return UsageRecap.Build(period, start, end, report, first, prevUse, now, TimeZone);
+    }
+
     public async Task<WidgetMetricsBundle> BuildWidgetMetricsAsync(
         PulseSqliteStore store, DateTimeOffset? nowOverride = null, CancellationToken ct = default)
     {
         var now = TimeZoneInfo.ConvertTime(nowOverride ?? DateTimeOffset.Now, TimeZone);
         var startToday = PulseDateHelpers.LocalMidnight(now.Date, TimeZone);
         var startYesterday = PulseDateHelpers.LocalMidnight(now.Date.AddDays(-1), TimeZone);
+        var sameTimeYesterday = now.AddDays(-1);
         var start7d = PulseDateHelpers.LocalMidnight(now.Date.AddDays(-6), TimeZone);
         var start30d = PulseDateHelpers.LocalMidnight(now.Date.AddDays(-29), TimeZone);
         var endToday = PulseDateHelpers.LocalMidnight(now.Date.AddDays(1), TimeZone);
 
-        long todayTok = 0, yestTok = 0, l7Tok = 0, l30Tok = 0;
+        var prices = new PriceBook(Pricing);
+        long todayTok = 0, yestTok = 0, yestSoFar = 0, l7Tok = 0, l30Tok = 0;
         double todayUsd = 0, todaySaved = 0, l7Usd = 0, l30Usd = 0;
         var todayUnpriced = false;
+        var l7Unpriced = false;
+        var l30Unpriced = false;
         var todayProv = new Dictionary<ProviderId, long>();
         var todayModelsDict = new Dictionary<string, (ProviderId P, string M, long Tok)>(StringComparer.Ordinal);
         var m7Dict = new Dictionary<string, (ProviderId P, string M, long Tok)>(StringComparer.Ordinal);
@@ -174,10 +335,11 @@ public sealed class AnalyticsEngine
 
         await store.StreamUsageEventsAsync(start30d, endToday, null, ev =>
         {
-            var pr = Pricing.EstimateCost(ev);
+            var pr = prices.Price(ev);
             var cost = pr.IsPriced ? pr.EstimatedUsd : 0;
             l30Tok += ev.TotalTokens;
             l30Usd += cost;
+            if (!pr.IsPriced) l30Unpriced = true;
             var key = $"{ev.Provider.ToIdString()}:{ev.ModelId}";
             m30Dict[key] = m30Dict.TryGetValue(key, out var e30) ? (e30.P, e30.M, e30.Tok + ev.TotalTokens) : (ev.Provider, ev.ModelId, ev.TotalTokens);
 
@@ -185,6 +347,7 @@ public sealed class AnalyticsEngine
             {
                 l7Tok += ev.TotalTokens;
                 l7Usd += cost;
+                if (!pr.IsPriced) l7Unpriced = true;
                 m7Dict[key] = m7Dict.TryGetValue(key, out var e7) ? (e7.P, e7.M, e7.Tok + ev.TotalTokens) : (ev.Provider, ev.ModelId, ev.TotalTokens);
             }
             if (ev.Timestamp >= startToday)
@@ -199,10 +362,12 @@ public sealed class AnalyticsEngine
             else if (ev.Timestamp >= startYesterday)
             {
                 yestTok += ev.TotalTokens;
+                if (ev.Timestamp <= sameTimeYesterday) yestSoFar += ev.TotalTokens;
             }
         }, ct).ConfigureAwait(false);
 
-        double? delta = yestTok > 0 ? (double)(todayTok - yestTok) / yestTok * 100.0 : null;
+        // Compare an unfinished day against the same stretch of yesterday, never against all of yesterday.
+        double? delta = yestSoFar > 0 ? (double)(todayTok - yestSoFar) / yestSoFar * 100.0 : null;
         var todayProviders = todayProv
             .Select(kv => (kv.Key, kv.Value, todayTok > 0 ? (double)kv.Value / todayTok * 100.0 : 0.0))
             .OrderByDescending(x => x.Value)
@@ -269,11 +434,12 @@ public sealed class AnalyticsEngine
             todayTok, yestTok, delta, todayUsd, todaySaved, todayUnpriced,
             l7Tok, l7Usd, l30Tok, l30Usd, life.AllTimeTokens,
             todayProviders, todayModels, use7d ? "近 7 天" : "近 30 天", topModels,
-            trend, weeks, life.ActiveDays, streak);
+            trend, weeks, life.ActiveDays, streak, l7Unpriced, l30Unpriced, life.ResolvedModelRanking);
     }
 
     private sealed class Accumulator
     {
+        private readonly PriceBook _prices;
         private readonly AnalyticsEngine _engine;
         private readonly DateTimeOffset _start, _end;
         private readonly bool _isHourly;
@@ -311,6 +477,7 @@ public sealed class AnalyticsEngine
             UsageSelection? selection, IReadOnlyDictionary<CurrencyCode, double>? fx, DateTimeOffset now)
         {
             _engine = engine;
+            _prices = new PriceBook(engine.Pricing);
             _start = start;
             _end = end;
             _isHourly = isHourly;
@@ -329,7 +496,7 @@ public sealed class AnalyticsEngine
 
         public void Ingest(UsageEvent ev)
         {
-            var pr = _engine.Pricing.EstimateCost(ev);
+            var pr = _prices.Price(ev);
             if (_cycleBounds.TryGetValue(ev.Provider, out var cb) && ev.Timestamp >= cb.Start && ev.Timestamp < cb.End && pr.IsPriced)
             {
                 _cycleUsd[ev.Provider] = _cycleUsd.GetValueOrDefault(ev.Provider) + pr.EstimatedUsd;
@@ -355,7 +522,7 @@ public sealed class AnalyticsEngine
             if (!PulseSqliteStore.MatchesSelection(localizedEv, _selection, _groups)) return;
 
             var fresh = Math.Max(0, ev.InputTokens - ev.CachedInputTokens - ev.CacheWriteTokens);
-            var outTotal = ev.ReasoningIncludedInOutput ? ev.OutputTokens : ev.OutputTokens + ev.ReasoningOutputTokens;
+            var outTotal = ev.GeneratedTokens;
 
             _total += ev.TotalTokens;
             _fresh += fresh;
@@ -415,6 +582,10 @@ public sealed class AnalyticsEngine
                 ma.IsPriced = true; ma.Usd += pr.EstimatedUsd; ma.Saved += pr.CacheSavingsUsd;
                 ma.Source = pr.Source; ma.InRate = pr.InputRatePerMTok; ma.OutRate = pr.OutputRatePerMTok; ma.CrRate = pr.CacheReadRatePerMTok;
             }
+            else
+            {
+                ma.Unpriced += ev.TotalTokens;
+            }
 
             // Provider share
             if (!_providers.TryGetValue(ev.Provider, out var pv)) pv = (0, 0, 0, new(StringComparer.Ordinal), false);
@@ -439,6 +610,8 @@ public sealed class AnalyticsEngine
             if (!pr.IsPriced) pa.UnpricedEvents++;
             pa.Count++; pa.Turns += ev.TurnCount; pa.Compactions += ev.CompactionCount;
             pa.Sessions.Add($"{ev.Provider.ToIdString()}:{ev.SessionId}");
+            if (ev.Provider.RecordsCompaction()) pa.CompactionSessions.Add($"{ev.Provider.ToIdString()}:{ev.SessionId}");
+            if (ev.Provider.RecordsTurns()) pa.TurnSessions.Add($"{ev.Provider.ToIdString()}:{ev.SessionId}");
             pa.Days.Add(localDay);
 
             // Session
@@ -452,7 +625,11 @@ public sealed class AnalyticsEngine
             sa.Turns += ev.TurnCount; sa.Compactions += ev.CompactionCount;
             if (pr.IsPriced) { sa.Usd += pr.EstimatedUsd; sa.Saved += pr.CacheSavingsUsd; }
             else sa.Unpriced += ev.TotalTokens;
-            sa.ModelToks[ev.ModelId] = sa.ModelToks.GetValueOrDefault(ev.ModelId) + ev.TotalTokens;
+            var smu = sa.Models.GetValueOrDefault(ev.ModelId);
+            smu.Tokens += ev.TotalTokens;
+            if (pr.IsPriced) smu.Usd += pr.EstimatedUsd;
+            else smu.UnpricedTokens += ev.TotalTokens;
+            sa.Models[ev.ModelId] = smu;
 
             // Perf timings (capped at 2000 samples each)
             if (ev.TtftMs.HasValue && ev.TtftMs.Value >= 0)
@@ -477,6 +654,7 @@ public sealed class AnalyticsEngine
                 _efforts[eKey] = ea = new EffortAcc(ev.Provider, ev.ModelId, eff);
             ea.Total += ev.TotalTokens; ea.Fresh += fresh; ea.Cached += ev.CachedInputTokens;
             ea.Out += outTotal; ea.Reason += ev.ReasoningOutputTokens; ea.Usd += pr.IsPriced ? pr.EstimatedUsd : 0;
+            if (!pr.IsPriced) ea.Unpriced += ev.TotalTokens;
             ea.Projects.Add(projKey);
             ea.SessionToks[sKey] = ea.SessionToks.GetValueOrDefault(sKey) + ev.TotalTokens;
         }
@@ -501,7 +679,7 @@ public sealed class AnalyticsEngine
             var (curStreak, longStreak) = ComputeStreaks(_activeDays, now, _engine.TimeZone);
 
             var sortedModels = _models.Values.OrderByDescending(m => m.Total)
-                .Select(m => new ModelSummary(m.Provider, m.ModelId, m.Total, m.Fresh, m.Cached, m.Cw, m.Out, m.Reason, m.Usd, m.Saved, m.Count, m.IsPriced, m.Source, m.InRate, m.OutRate, m.CrRate))
+                .Select(m => new ModelSummary(m.Provider, m.ModelId, m.Total, m.Fresh, m.Cached, m.Cw, m.Out, m.Reason, m.Usd, m.Saved, m.Count, m.IsPriced, m.Source, m.InRate, m.OutRate, m.CrRate, m.Unpriced))
                 .ToList();
 
             var top5ModelKeys = sortedModels.Take(5).Select(m => m.ModelId).Distinct().ToList();
@@ -543,8 +721,8 @@ public sealed class AnalyticsEngine
                 .Take(MaxReturnedSessions)
                 .Select(s =>
                 {
-                    var ms = s.ModelToks.OrderByDescending(x => x.Value)
-                        .Select(x => new SessionModelShare(x.Key, x.Value, s.Total > 0 ? (double)x.Value / s.Total : 0)).ToList();
+                    var ms = s.Models.OrderByDescending(x => x.Value.Tokens)
+                        .Select(x => new SessionModelShare(x.Key, x.Value.Tokens, s.Total > 0 ? (double)x.Value.Tokens / s.Total : 0, x.Value.Usd, x.Value.UnpricedTokens)).ToList();
                     var primary = ms.Count > 0 ? ms[0].ModelId : "unknown";
                     return new SessionSummary(s.Provider, s.SessionId, s.ProjKey, s.ProjName, s.ProjPath, primary, s.First, s.Last, s.Total, s.Fresh, s.Cached, s.Cw, s.Out, s.Reason, s.Usd, s.Saved, s.Unpriced, s.Count, s.Turns, s.Compactions, s.TtftCnt > 0 ? s.TtftSum / s.TtftCnt : null, s.TpsCnt > 0 ? s.TpsSum / s.TpsCnt : null, ms);
                 }).ToList();
@@ -573,36 +751,37 @@ public sealed class AnalyticsEngine
                 {
                     var toks = e.SessionToks.Values.Select(v => (double)v).ToList();
                     var sc = Math.Max(e.SessionToks.Count, 1);
-                    return new ModelEffortSummary(e.Provider, e.ModelId, e.Effort, e.SessionToks.Count, e.Projects.Count, e.Total, e.Total / sc, (long)(Percentile(toks, 0.5) ?? 0), (long)(Percentile(toks, 0.9) ?? 0), (long)(toks.Count > 0 ? toks.Max() : 0), e.Fresh, e.Cached, e.Out, e.Reason, e.Usd, e.Usd / sc);
+                    return new ModelEffortSummary(e.Provider, e.ModelId, e.Effort, e.SessionToks.Count, e.Projects.Count, e.Total, e.Total / sc, (long)(Percentile(toks, 0.5) ?? 0), (long)(Percentile(toks, 0.9) ?? 0), (long)(toks.Count > 0 ? toks.Max() : 0), e.Fresh, e.Cached, e.Out, e.Reason, e.Usd, e.Usd / sc, e.Unpriced);
                 }).ToList();
 
-            var habits = projList.Where(p => !p.IsUnclassified && p.SessionCount > 0)
+            var habits = _projects.Values.Where(p => !p.IsUnclassified && p.Sessions.Count > 0)
+                .OrderByDescending(p => p.Total)
                 .Select(p =>
                 {
-                    var avgTurns = (double)p.TurnCount / p.SessionCount;
-                    var compRate = (double)p.CompactionCount / p.SessionCount;
+                    var avgTurns = p.TurnSessions.Count > 0 ? (double)p.Turns / p.TurnSessions.Count : 0;
+                    var compRate = p.CompactionSessions.Count > 0 ? (double)p.Compactions / p.CompactionSessions.Count : 0;
                     CompactionRiskLevel risk; string rec;
-                    if (compRate >= 0.5 || p.CompactionCount >= 5)
+                    if (p.CompactionSessions.Count > 0 && compRate >= 0.5)
                     {
                         risk = CompactionRiskLevel.Frequent;
-                        rec = "上下文压缩较频繁，建议按子任务拆分为短会话以减少重复输入。";
+                        rec = "平均每两个会话至少压缩一次上下文。把大任务拆成独立的短会话，可以减少重复发送上下文。";
                     }
-                    else if (avgTurns >= 30)
+                    else if (p.TurnSessions.Count > 0 && avgTurns >= 30)
                     {
                         risk = CompactionRiskLevel.LongRunning;
-                        rec = "单会话轮次偏长，完成阶段目标后新开会话可显著降低缓存成本。";
+                        rec = "平均每个会话 30 轮以上。在阶段结束时总结要点、另开会话，可以减少重复发送上下文。";
                     }
-                    else if (p.SessionCount >= 3 && avgTurns <= 12 && p.CompactionCount == 0)
+                    else if (p.CompactionSessions.Count >= 3 && avgTurns <= 12 && p.Compactions == 0)
                     {
                         risk = CompactionRiskLevel.WellSplit;
-                        rec = "会话拆分合理，上下文保持精简高效。";
+                        rec = "会话较短，没有触发上下文压缩。";
                     }
                     else
                     {
                         risk = CompactionRiskLevel.Healthy;
-                        rec = "上下文节奏正常。";
+                        rec = "没有发现频繁压缩或超长会话。";
                     }
-                    return new ProjectHabitSummary(p.Id, p.DisplayName, p.SessionCount, p.TurnCount, p.CompactionCount, avgTurns, compRate, p.TotalTokens, risk, rec);
+                    return new ProjectHabitSummary(p.Id, p.Name, p.Sessions.Count, p.Turns, p.Compactions, avgTurns, compRate, p.Total, risk, rec, p.CompactionSessions.Count, p.TurnSessions.Count);
                 }).ToList();
 
             var sortedProjectOptions = _projectOptions.Values
@@ -657,13 +836,15 @@ public sealed class AnalyticsEngine
         }
         private sealed record ModelAcc(ProviderId Provider, string ModelId)
         {
-            public long Total, Fresh, Cached, Cw, Out, Reason; public double Usd, Saved; public int Count; public bool IsPriced;
+            public long Total, Fresh, Cached, Cw, Out, Reason, Unpriced; public double Usd, Saved; public int Count; public bool IsPriced;
             public string? Source; public double? InRate, OutRate, CrRate;
         }
         private sealed record ProjectAcc(string Id, string Name, bool IsUnclassified, bool IsGrouped)
         {
             public readonly HashSet<string> Paths = new(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> Sessions = new(StringComparer.Ordinal);
+            public readonly HashSet<string> CompactionSessions = new(StringComparer.Ordinal);
+            public readonly HashSet<string> TurnSessions = new(StringComparer.Ordinal);
             public readonly HashSet<string> Days = new(StringComparer.Ordinal);
             public long Total, Fresh, Cached, Cw, Out, Reason; public double Usd; public int Count, Turns, Compactions, UnpricedEvents;
         }
@@ -674,13 +855,13 @@ public sealed class AnalyticsEngine
             public DateTimeOffset First = ts, Last = ts;
             public long Total, Fresh, Cached, Cw, Out, Reason, Unpriced; public double Usd, Saved, TtftSum, TpsSum;
             public int Count, Turns, Compactions, TtftCnt, TpsCnt;
-            public readonly Dictionary<string, long> ModelToks = new(StringComparer.Ordinal);
+            public readonly Dictionary<string, ModelUse> Models = new(StringComparer.Ordinal);
         }
         private sealed record EffortAcc(ProviderId Provider, string ModelId, string Effort)
         {
             public readonly HashSet<string> Projects = new(StringComparer.Ordinal);
             public readonly Dictionary<string, long> SessionToks = new(StringComparer.Ordinal);
-            public long Total, Fresh, Cached, Out, Reason; public double Usd;
+            public long Total, Fresh, Cached, Out, Reason, Unpriced; public double Usd;
         }
     }
 }

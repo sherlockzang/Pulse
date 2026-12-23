@@ -7,8 +7,11 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
+using Pulse.Core.Storage;
 using Pulse.Windows.App.Controls;
 using Pulse.Windows.App.State;
+using Pulse.Windows.App.Views.Dashboard;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -43,6 +46,8 @@ public sealed class MainWindow : Window
     private readonly Button _inspectorToggleBtn = new();
     private readonly Border _filterBanner = new();
     private readonly TextBlock _filterBannerText = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+    private readonly InfoBar _noticeBar = new() { IsOpen = false, IsClosable = true, Margin = new Thickness(20, 0, 20, 6) };
+    private readonly DashboardViewState _viewState = new();
     private readonly Button _currencyBtn = new();
     private readonly Button _refreshBtn = new();
     private readonly FontIcon _refreshIcon = new() { Glyph = "\uE72C", FontSize = 14 };
@@ -93,15 +98,16 @@ public sealed class MainWindow : Window
         };
 
         // 监测 group
-        _nav.MenuItems.Add(new NavigationViewItemHeader { Content = "监测" });
-        _nav.MenuItems.Add(MakeNavItem("overview", "总览", "\uE80F"));
-        _nav.MenuItems.Add(MakeNavItem("quotas", "实时配额", "\uE9D9"));
-        _nav.MenuItems.Add(MakeNavItem("sessions", "会话与项目", "\uE8BD"));
+        _nav.MenuItems.Add(new NavigationViewItemHeader { Content = PulseLocalization.L("监测") });
+        _nav.MenuItems.Add(MakeNavItem("overview", PulseLocalization.L("总览"), "\uE80F"));
+        _nav.MenuItems.Add(MakeNavItem("quotas", PulseLocalization.L("实时配额"), "\uE9D9"));
+        _nav.MenuItems.Add(MakeNavItem("sessions", PulseLocalization.L("会话与项目"), "\uE8BD"));
         // 分析 group
-        _nav.MenuItems.Add(new NavigationViewItemHeader { Content = "分析" });
-        _nav.MenuItems.Add(MakeNavItem("activity", "时段与热力图", "\uE787"));
-        _nav.MenuItems.Add(MakeNavItem("costs", "成本与订阅", "\uE8C7"));
-        _nav.MenuItems.Add(MakeNavItem("insights", "洞察与诊断", "\uE9D2"));
+        _nav.MenuItems.Add(new NavigationViewItemHeader { Content = PulseLocalization.L("分析") });
+        _nav.MenuItems.Add(MakeNavItem("activity", PulseLocalization.L("时段与热力图"), "\uE787"));
+        _nav.MenuItems.Add(MakeNavItem("costs", PulseLocalization.L("成本与订阅"), "\uE8C7"));
+        _nav.MenuItems.Add(MakeNavItem("insights", PulseLocalization.L("洞察与诊断"), "\uE9D2"));
+        _nav.MenuItems.Add(MakeNavItem("recap", PulseLocalization.L("使用回顾"), "\uE787"));
 
         // Sidebar footer: compact quota card + live status + version
         var footerPanel = new StackPanel { Spacing = 8, Padding = new Thickness(12, 8, 12, 12) };
@@ -132,12 +138,16 @@ public sealed class MainWindow : Window
         var rightRoot = new Grid();
         rightRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rightRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rightRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         rightRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var toolbar = BuildToolbar();
         rightRoot.Children.Add(toolbar);
 
-        var clearFilterBtn = new Button { Content = "清除全部筛选", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+        Grid.SetRow(_noticeBar, 1);
+        rightRoot.Children.Add(_noticeBar);
+
+        var clearFilterBtn = new Button { Content = PulseLocalization.L("清除全部筛选"), FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
         clearFilterBtn.Click += (_, _) => { _ = _state.ClearAllFiltersAsync(); };
         var bannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _filterBannerText, clearFilterBtn } };
         _filterBanner.Margin = new Thickness(20, 0, 20, 6);
@@ -148,10 +158,10 @@ public sealed class MainWindow : Window
         _filterBanner.BorderThickness = new Thickness(1);
         _filterBanner.Visibility = Visibility.Collapsed;
         _filterBanner.Child = bannerRow;
-        Grid.SetRow(_filterBanner, 1);
+        Grid.SetRow(_filterBanner, 2);
         rightRoot.Children.Add(_filterBanner);
 
-        Grid.SetRow(_pageHost, 2);
+        Grid.SetRow(_pageHost, 3);
         rightRoot.Children.Add(_pageHost);
         _nav.Content = rightRoot;
 
@@ -185,6 +195,7 @@ public sealed class MainWindow : Window
             else if (e.Key == VirtualKey.Number4) { Navigate("activity", null); e.Handled = true; }
             else if (e.Key == VirtualKey.Number5) { Navigate("costs", null); e.Handled = true; }
             else if (e.Key == VirtualKey.Number6) { Navigate("insights", null); e.Handled = true; }
+            else if (e.Key == VirtualKey.Number7) { Navigate("recap", null); e.Handled = true; }
         };
 
         var titleBar = new Grid
@@ -260,6 +271,29 @@ public sealed class MainWindow : Window
                 _ => ElementTheme.Default
             };
         }
+    }
+
+    public void ApplyLanguage()
+    {
+        if (_isClosed) return;
+        foreach (var obj in _nav.MenuItems)
+        {
+            if (obj is NavigationViewItem item && item.Tag is string tag)
+            {
+                item.Content = tag switch
+                {
+                    "overview" => PulseLocalization.L("总览"),
+                    "quotas" => PulseLocalization.L("实时配额"),
+                    "sessions" => PulseLocalization.L("会话与项目"),
+                    "activity" => PulseLocalization.L("时段与热力图"),
+                    "costs" => PulseLocalization.L("成本与订阅"),
+                    "insights" => PulseLocalization.L("洞察与诊断"),
+                    "recap" => PulseLocalization.L("使用回顾"),
+                    _ => item.Content
+                };
+            }
+        }
+        RenderCurrentPage();
     }
 
     public void Navigate(string pageKey, ProviderId? providerFilter)
@@ -552,7 +586,7 @@ public sealed class MainWindow : Window
         var file = await picker.PickSaveFileAsync();
         if (file is null) return;
         var range = PulseDateHelpers.DateRange(_state.SelectedRangePreset, customStart: _state.CustomStartDate, customEnd: _state.CustomEndDate, exclusiveEnd: _state.CustomRangeExclusiveEnd);
-        var sel = new UsageSelection(_state.SelectedProviderFilter, _state.SelectedBucketId, _state.SelectedProjectId, _state.ProjectSearchQuery);
+        var sel = new UsageSelection(_state.SelectedProviderFilter, _state.SelectedBucketId, _state.SelectedProjectId, _state.ProjectSearchQuery, null, _state.SelectedCompanyFilter, _state.SelectedModelFilter);
         var data = fmt == "json"
             ? await _state.Store.ExportJsonAsync(range.Start, range.End, sel, _state.ProjectGroups)
             : await _state.Store.ExportCsvAsync(range.Start, range.End, sel, _state.ProjectGroups);
@@ -562,15 +596,30 @@ public sealed class MainWindow : Window
     private void RenderCurrentPage()
     {
         if (_isClosed) return;
-        // Skip rebuilding any page while user is actively typing in a TextBox or PasswordBox
-        if (Content?.XamlRoot is not null
-            && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox or PasswordBox)
-        {
-            return;
-        }
 
+        // Always update toolbar, sidebar quota card, footer status, and notices even while typing in a TextBox.
         _refreshBtn.Content = _state.IsRefreshing ? _refreshSpinner : _refreshIcon;
         _refreshBtn.IsEnabled = !_state.IsRefreshing;
+
+        // Database recovery / usage log read issue InfoBar
+        if (_state.DbRecoveryMode != DatabaseRecoveryMode.None)
+        {
+            _noticeBar.Severity = InfoBarSeverity.Warning;
+            _noticeBar.Message = _state.DbRecoveryMode == DatabaseRecoveryMode.RestoredBackup
+                ? PulseLocalization.L("本地数据库已损坏，已从最近的备份恢复。备份之后的用量会从原始日志重新读取。")
+                : PulseLocalization.L("本地数据库已损坏且没有可用备份，已重新建立。仍保留在本机的日志会重新读取，更早的记录可能缺失。");
+            _noticeBar.IsOpen = true;
+        }
+        else if (!_state.UsageIssues.IsEmpty)
+        {
+            _noticeBar.Severity = InfoBarSeverity.Warning;
+            _noticeBar.Message = string.Join(" ", _state.UsageIssues.Values.Select(PulseLocalization.Display));
+            _noticeBar.IsOpen = true;
+        }
+        else
+        {
+            _noticeBar.IsOpen = false;
+        }
 
         // Compact sidebar quota summary (Codex + Antigravity Gemini/Claude-GPT)
         var lines = new List<string>();
@@ -667,13 +716,26 @@ public sealed class MainWindow : Window
             _filterBanner.Visibility = Visibility.Collapsed;
         }
 
+        // Only skip rebuilding the inner page body while user is typing in a TextBox / PasswordBox
+        if (Content?.XamlRoot is not null
+            && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox or PasswordBox)
+        {
+            return;
+        }
+
         var prevScroll = _lastRenderedPage == _activePage && _pageHost.Content is ScrollViewer existingSv
             ? existingSv.VerticalOffset
             : 0;
-        var nextContent = DashboardPageBuilder.BuildPage(
-            _activePage, _state, Navigate,
-            () => _openSettings(null),
-            modelId => _openSettings($"pricing:{modelId}"));
+        UIElement nextContent = _activePage switch
+        {
+            "quotas" => new ScrollViewer { Content = QuotasPage.Build(_state, Navigate, s => _openSettings(s)) },
+            "sessions" => SessionsPage.Build(_state, _viewState),
+            "activity" => new ScrollViewer { Content = ActivityPage.Build(_state, _viewState) },
+            "costs" => new ScrollViewer { Content = CostsPage.Build(_state, _viewState, s => _openSettings(s)) },
+            "insights" => new ScrollViewer { Content = InsightsPage.Build(_state, _viewState, Navigate, s => _openSettings(s)) },
+            "recap" => new ScrollViewer { Content = RecapPage.Build(_state, _viewState, () => WindowNative.GetWindowHandle(this)) },
+            _ => new ScrollViewer { Content = OverviewPage.Build(_state, _viewState, Navigate, s => _openSettings(s)) }
+        };
         if (prevScroll > 0 && nextContent is ScrollViewer nextSv)
         {
             var targetOffset = prevScroll;

@@ -10,15 +10,42 @@ public sealed record CodexParseResult(
     bool DidResetFile,
     IReadOnlyList<UsageEvent> Events,
     IReadOnlyList<QuotaWindowSnapshot> Quotas,
-    FileCursor NewCursor);
+    FileCursor NewCursor,
+    bool ReadFromStart = true,
+    IReadOnlySet<string>? NamedSessions = null)
+{
+    public IReadOnlySet<string> ResolvedNamedSessions =>
+        NamedSessions ?? new HashSet<string>(StringComparer.Ordinal) { SessionId };
+}
+
+/// <summary>Opaque parser context persisted inside file_cursors.resume_state so appended logs resume identically.</summary>
+public sealed class CodexResumeState
+{
+    public string? SessionId { get; set; }
+    public string? Effort { get; set; }
+    public string? ServiceTier { get; set; }
+    public int PendingTurns { get; set; }
+    public int PendingCompactions { get; set; }
+    public int PendingCompactionNotices { get; set; }
+    public long LineIndex { get; set; }
+
+    public static CodexResumeState Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return new CodexResumeState();
+        try { return JsonSerializer.Deserialize<CodexResumeState>(text) ?? new CodexResumeState(); }
+        catch { return new CodexResumeState(); }
+    }
+
+    public string ToJson() => JsonSerializer.Serialize(this);
+}
 
 /// <summary>
-/// Full port of macOS CodexJSONLParser.swift:
+/// Full port of macOS v3.2.1 CodexJSONLParser.swift:
 /// - TUR primary (`token_usage_record`) + mixed pre-TUR (`event_msg:token_count`) preservation
-/// - Subagent session_id isolation (never lets subagent `payload.session_id` collide with parent)
-/// - Duplicate heartbeat skip (`ttuTotal == lastTotalAll`)
-/// - Rollout rate_limits + rate_limit_reset_credits extraction
-/// - Prefers plain .jsonl over .jsonl.zst when both exist for the same logical stem.
+/// - Subagent/fork session ownership (`ownsSession` + `namedSessions`)
+/// - Fast `type:"compacted"` detection without JSON-decoding massive rewritten transcripts
+/// - Deduplicates `compacted` records vs `context_compacted` notices via Max(...)
+/// - Persists `CodexResumeState` in `file_cursors.resume_state` for exact incremental continuation
 /// </summary>
 public static class CodexJsonlParser
 {
@@ -28,8 +55,11 @@ public static class CodexJsonlParser
         StreamingLineScanner.Needle("token_count"),
         StreamingLineScanner.Needle("session_meta"),
         StreamingLineScanner.Needle("turn_context"),
-        StreamingLineScanner.Needle("context_compacted")
+        StreamingLineScanner.Needle("context_compacted"),
+        StreamingLineScanner.Needle("\"compacted\"")
     ];
+
+    private static readonly byte[] CompactedTypeBytes = StreamingLineScanner.Needle("\"type\":\"compacted\"");
 
     public static IReadOnlyList<string> DiscoverSessionFiles(IReadOnlyList<string> roots)
     {
@@ -52,16 +82,29 @@ public static class CodexJsonlParser
                         : file[..^".jsonl.zstd".Length];
 
                 if (!chosen.TryGetValue(stem, out var existing))
-                {
                     chosen[stem] = file;
-                }
                 else if (isJsonl && !existing.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
-                {
-                    chosen[stem] = file; // Plain .jsonl wins over compressed copy
-                }
+                    chosen[stem] = file;
             }
         }
         return chosen.Values.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static bool IsUnchanged(string filePath, FileCursor? cursor)
+    {
+        if (cursor is null) return false;
+        try
+        {
+            var fi = new FileInfo(filePath);
+            if (!fi.Exists) return true;
+            var isZst = filePath.EndsWith(".zst", StringComparison.OrdinalIgnoreCase)
+                        || filePath.EndsWith(".zstd", StringComparison.OrdinalIgnoreCase);
+            var mtimeNs = fi.LastWriteTimeUtc.Ticks * 100L;
+            return cursor.FileSize == fi.Length
+                   && cursor.MtimeNs == mtimeNs
+                   && cursor.ByteOffset >= (isZst ? 0 : fi.Length);
+        }
+        catch { return false; }
     }
 
     public static string SessionIdFromFilename(string path)
@@ -99,22 +142,35 @@ public static class CodexJsonlParser
             && previousCursor.MtimeNs == mtimeNs
             && previousCursor.ByteOffset >= (isZst ? 0 : fileSize))
         {
-            return null; // Unchanged fast-path
+            return null;
         }
 
+        var fallbackSessionId = SessionIdFromFilename(filePath);
         var didReset = false;
         long startOffset = 0;
+        long firstLineIndex = 0;
         var hasTur = false;
         long lastIn = 0, lastCached = 0, lastOut = 0, lastReason = 0, lastAll = 0;
         string? model = null;
         string? cwd = null;
         string? accountHash = null;
+        string sessionId = fallbackSessionId;
+        bool ownsSession = false;
+        string? effort = null;
+        string? serviceTier = null;
+        var pendingTurns = 0;
+        var pendingCompactions = 0;
+        var pendingCompactionNotices = 0;
 
         if (!isZst && previousCursor is not null)
         {
             if (fileSize >= previousCursor.ByteOffset && fileSize > 0)
             {
                 startOffset = previousCursor.ByteOffset;
+                var resume = CodexResumeState.Parse(previousCursor.ResumeState);
+                firstLineIndex = resume.LineIndex;
+                sessionId = !string.IsNullOrEmpty(resume.SessionId) ? resume.SessionId : fallbackSessionId;
+                ownsSession = startOffset > 0;
                 hasTur = previousCursor.HasTur;
                 lastIn = previousCursor.LastTotalIn;
                 lastCached = previousCursor.LastTotalCached;
@@ -124,6 +180,11 @@ public static class CodexJsonlParser
                 model = previousCursor.LastModel;
                 cwd = previousCursor.LastCwd;
                 accountHash = previousCursor.LastAccountHash;
+                effort = resume.Effort;
+                serviceTier = resume.ServiceTier;
+                pendingTurns = resume.PendingTurns;
+                pendingCompactions = resume.PendingCompactions;
+                pendingCompactionNotices = resume.PendingCompactionNotices;
             }
             else
             {
@@ -135,19 +196,37 @@ public static class CodexJsonlParser
             didReset = true;
         }
 
-        var sessionId = SessionIdFromFilename(filePath);
+        var namedSessions = new HashSet<string>(StringComparer.Ordinal) { fallbackSessionId };
         var defaultAccountHash = accountHash ?? PulseCrypto.AnonymousHash("codex-local");
         var turEvents = new Dictionary<string, UsageEvent>(StringComparer.Ordinal);
         var fallbackTcEvents = new List<UsageEvent>();
         var latestQuotas = new Dictionary<string, QuotaWindowSnapshot>(StringComparer.Ordinal);
-        string? effort = null;
-        string? serviceTier = null;
-        var pendingTurns = 0;
-        var pendingCompactions = 0;
         var ordinalCounter = 0;
+        long maxLineNo = firstLineIndex;
+
+        (int Turns, int Compactions) TakePending()
+        {
+            var res = (pendingTurns, Math.Max(pendingCompactions, pendingCompactionNotices));
+            pendingTurns = 0;
+            pendingCompactions = 0;
+            pendingCompactionNotices = 0;
+            return res;
+        }
 
         void ProcessLine(ReadOnlyMemory<byte> rawLine, long lineNo)
         {
+            var absLine = firstLineIndex + lineNo;
+            if (absLine > maxLineNo) maxLineNo = absLine;
+
+            // Fast path: compacted records carry the entire rewritten conversation; count without JSON parsing.
+            var span = rawLine.Span;
+            var probeLen = Math.Min(span.Length, 200);
+            if (probeLen >= CompactedTypeBytes.Length && span[..probeLen].IndexOf(CompactedTypeBytes) >= 0)
+            {
+                pendingCompactions++;
+                return;
+            }
+
             JsonDocument doc;
             try { doc = JsonDocument.Parse(rawLine); }
             catch { return; }
@@ -164,31 +243,40 @@ public static class CodexJsonlParser
                 if (type == "session_meta")
                 {
                     var idField = GetString(payload, "id");
-                    if (!string.IsNullOrEmpty(idField))
+                    var sidField = GetString(payload, "session_id");
+                    if (!string.IsNullOrEmpty(idField)) namedSessions.Add(idField);
+                    if (!string.IsNullOrEmpty(sidField)) namedSessions.Add(sidField);
+
+                    var hasParent = !string.IsNullOrEmpty(GetString(payload, "parent_thread_id"));
+                    var isSubagentObj = payload.TryGetProperty("source", out var src)
+                                        && src.ValueKind == JsonValueKind.Object
+                                        && src.TryGetProperty("subagent", out var sa)
+                                        && sa.ValueKind != JsonValueKind.Null;
+                    var claimed = !string.IsNullOrEmpty(idField) ? idField : (hasParent || isSubagentObj ? null : sidField);
+                    var creator = GetString(payload, "creator_account_id");
+                    var acctHash = !string.IsNullOrEmpty(creator) ? PulseCrypto.AnonymousHash(creator) : null;
+
+                    if (ownsSession && !string.IsNullOrEmpty(claimed) && !string.Equals(claimed, sessionId, StringComparison.Ordinal))
                     {
-                        sessionId = idField;
+                        // Parent session_meta replayed inside a forked log: do not overwrite this session id.
+                        if (defaultAccountHash == PulseCrypto.AnonymousHash("codex-local") && acctHash is not null)
+                            defaultAccountHash = acctHash;
+                        return;
                     }
-                    else
+
+                    if (!string.IsNullOrEmpty(claimed))
                     {
-                        var hasParent = !string.IsNullOrEmpty(GetString(payload, "parent_thread_id"));
-                        var isSubagentObj = payload.TryGetProperty("source", out var src)
-                                            && src.ValueKind == JsonValueKind.Object
-                                            && src.TryGetProperty("subagent", out var sa)
-                                            && sa.ValueKind != JsonValueKind.Null;
-                        if (!hasParent && !isSubagentObj)
-                        {
-                            var sidField = GetString(payload, "session_id");
-                            if (!string.IsNullOrEmpty(sidField)) sessionId = sidField;
-                        }
+                        sessionId = claimed;
+                        ownsSession = true;
+                        namedSessions.Add(claimed);
                     }
 
                     var metaCwd = GetString(payload, "cwd");
                     if (!string.IsNullOrEmpty(metaCwd))
                         cwd = pathResolver is not null ? pathResolver.NormalizeProjectPath(metaCwd, filePath) : metaCwd;
 
-                    var creator = GetString(payload, "creator_account_id");
-                    if (!string.IsNullOrEmpty(creator))
-                        defaultAccountHash = PulseCrypto.AnonymousHash(creator);
+                    if (acctHash is not null)
+                        defaultAccountHash = acctHash;
                     return;
                 }
 
@@ -204,6 +292,18 @@ public static class CodexJsonlParser
                     var st = GetString(payload, "service_tier");
                     if (!string.IsNullOrEmpty(st)) serviceTier = st;
                     pendingTurns++;
+                    return;
+                }
+
+                if (type == "compacted")
+                {
+                    pendingCompactions++;
+                    return;
+                }
+
+                if (type == "context_compacted")
+                {
+                    pendingCompactionNotices++;
                     return;
                 }
 
@@ -229,6 +329,7 @@ public static class CodexJsonlParser
                         ? $"codex:resp:{respId}"
                         : $"codex:tur:{sessionId}:{ord}:{ts.ToUnixTimeMilliseconds()}";
 
+                    var pending = TakePending();
                     var ev = new UsageEvent(
                         EventId: evId,
                         Provider: ProviderId.Codex,
@@ -250,11 +351,8 @@ public static class CodexJsonlParser
                         ReasoningIncludedInOutput: true,
                         ReasoningEffort: effort,
                         ServiceTier: serviceTier,
-                        CompactionCount: pendingCompactions,
-                        TurnCount: pendingTurns);
-
-                    pendingTurns = 0;
-                    pendingCompactions = 0;
+                        CompactionCount: pending.Compactions,
+                        TurnCount: pending.Turns);
 
                     if (!turEvents.TryGetValue(evId, out var prev) || ev.TotalTokens >= prev.TotalTokens)
                         turEvents[evId] = ev;
@@ -266,12 +364,11 @@ public static class CodexJsonlParser
                     var evType = GetString(payload, "type");
                     if (evType == "context_compacted")
                     {
-                        pendingCompactions++;
+                        pendingCompactionNotices++;
                         return;
                     }
                     if (evType != "token_count") return;
 
-                    // Extract rollout rate_limits regardless of TUR mode
                     if (payload.TryGetProperty("rate_limits", out var rl) && rl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var qw in CodexQuotaMapper.FromRolloutRateLimits(rl, defaultAccountHash, ts))
@@ -282,7 +379,6 @@ public static class CodexJsonlParser
                         }
                     }
 
-                    // Pre-TUR fallback only while !hasTur
                     if (hasTur) return;
                     if (!payload.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object) return;
 
@@ -296,7 +392,7 @@ public static class CodexJsonlParser
                         ttuReason = GetLong(ttu, "reasoning_output_tokens");
                         ttuTotal = GetLong(ttu, "total_tokens");
                         if (ttuTotal <= 0) ttuTotal = ttuIn + ttuOut;
-                        if (ttuTotal == lastAll && lastAll > 0) return; // Skip duplicate heartbeat
+                        if (ttuTotal == lastAll && lastAll > 0) return;
                     }
 
                     long deltaIn = 0, deltaCached = 0, deltaOut = 0, deltaReason = 0, deltaTotal = 0;
@@ -329,8 +425,9 @@ public static class CodexJsonlParser
 
                     if (deltaTotal <= 0) return;
                     var evModel = model ?? "gpt-6.3-astra";
+                    var pending = TakePending();
                     fallbackTcEvents.Add(new UsageEvent(
-                        EventId: $"codex:tc:{sessionId}:{lineNo}:{ts.ToUnixTimeMilliseconds()}",
+                        EventId: $"codex:tc:{sessionId}:{absLine}:{ts.ToUnixTimeMilliseconds()}",
                         Provider: ProviderId.Codex,
                         AccountHash: defaultAccountHash,
                         SourceKind: "codex_token_count",
@@ -350,10 +447,8 @@ public static class CodexJsonlParser
                         ReasoningIncludedInOutput: true,
                         ReasoningEffort: effort,
                         ServiceTier: serviceTier,
-                        CompactionCount: pendingCompactions,
-                        TurnCount: pendingTurns));
-                    pendingTurns = 0;
-                    pendingCompactions = 0;
+                        CompactionCount: pending.Compactions,
+                        TurnCount: pending.Turns));
                 }
             }
         }
@@ -373,11 +468,25 @@ public static class CodexJsonlParser
         combined.AddRange(fallbackTcEvents);
         combined.AddRange(turEvents.Values);
 
+        var resumeOut = new CodexResumeState
+        {
+            SessionId = sessionId,
+            Effort = effort,
+            ServiceTier = serviceTier,
+            PendingTurns = pendingTurns,
+            PendingCompactions = pendingCompactions,
+            PendingCompactionNotices = pendingCompactionNotices,
+            LineIndex = maxLineNo
+        };
+
         var newCursor = new FileCursor(
             filePath, ProviderId.Codex, 0, 0, finalOffset, fileSize, mtimeNs, hasTur,
-            lastIn, lastCached, lastOut, lastReason, lastAll, model, cwd, defaultAccountHash, DateTimeOffset.UtcNow);
+            lastIn, lastCached, lastOut, lastReason, lastAll, model, cwd, defaultAccountHash,
+            DateTimeOffset.UtcNow, resumeOut.ToJson());
 
-        return new CodexParseResult(sessionId, didReset, combined, latestQuotas.Values.ToList(), newCursor);
+        namedSessions.Add(sessionId);
+        var readFromStart = isZst || startOffset == 0;
+        return new CodexParseResult(sessionId, didReset, combined, latestQuotas.Values.ToList(), newCursor, readFromStart, namedSessions);
     }
 
     internal static string? GetString(JsonElement obj, string prop) =>

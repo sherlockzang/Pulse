@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
 
+using Pulse.Core.Localization;
+
 namespace Pulse.Core.Domain;
 
 public static class PulseCrypto
@@ -86,11 +88,11 @@ public static class ProviderIdExtensions
         ProviderId.OpenCode => "OpenCode",
         ProviderId.CommandCode => "Command Code",
         ProviderId.TokenHarbor => "Token Harbor",
-        ProviderId.CustomCredits => "自定义积分网关",
+        ProviderId.CustomCredits => PulseLocalization.L("自定义积分网关"),
         ProviderId.Muse => "Muse",
         ProviderId.Cursor => "Cursor",
         ProviderId.Copilot => "GitHub Copilot",
-        ProviderId.Doubao => "豆包",
+        ProviderId.Doubao => PulseLocalization.L("豆包"),
         _ => id.ToString()
     };
 
@@ -132,6 +134,13 @@ public static class ProviderIdExtensions
 
     /// <summary>DeepSeek is metered usage/cost only (never shows quotas); Doubao is unsupported.</summary>
     public static bool ShowsQuota(this ProviderId id) => id != ProviderId.DeepSeek && id != ProviderId.Doubao;
+
+    /// <summary>Whether the tool's logs say when a conversation was compacted. For others, 0 means "not recorded".</summary>
+    public static bool RecordsCompaction(this ProviderId id) => id == ProviderId.Codex;
+
+    /// <summary>Whether the tool's logs record turn counts. For others, 0 means "not recorded".</summary>
+    public static bool RecordsTurns(this ProviderId id) =>
+        id is ProviderId.Codex or ProviderId.Antigravity or ProviderId.DeepSeek;
 }
 
 public enum ModelCompany
@@ -157,7 +166,7 @@ public static class ModelCompanyExtensions
         ModelCompany.Xai => "xAI",
         ModelCompany.Meta => "Meta",
         ModelCompany.Zai => "Z.ai",
-        _ => "其他"
+        _ => PulseLocalization.L("其他")
     };
 
     public static ModelCompany Classify(string modelId, ProviderId? provider = null)
@@ -225,13 +234,13 @@ public static class ProviderHealthStatusExtensions
 
     public static string Label(this ProviderHealthStatus s) => s switch
     {
-        ProviderHealthStatus.Normal => "正常",
-        ProviderHealthStatus.Stale => "已过期",
-        ProviderHealthStatus.Disconnected => "未连接",
-        ProviderHealthStatus.PermissionDenied => "权限不足",
-        ProviderHealthStatus.Unsupported => "不支持",
-        ProviderHealthStatus.Error => "异常",
-        _ => "未连接"
+        ProviderHealthStatus.Normal => PulseLocalization.L("正常"),
+        ProviderHealthStatus.Stale => PulseLocalization.L("已过期"),
+        ProviderHealthStatus.Disconnected => PulseLocalization.L("未连接"),
+        ProviderHealthStatus.PermissionDenied => PulseLocalization.L("权限不足"),
+        ProviderHealthStatus.Unsupported => PulseLocalization.L("不支持"),
+        ProviderHealthStatus.Error => PulseLocalization.L("异常"),
+        _ => PulseLocalization.L("未连接")
     };
 }
 
@@ -652,7 +661,11 @@ public sealed record UsageEvent(
     int CompactionCount = 0,
     int TurnCount = 0,
     long? TtftMs = null,
-    long? GenerationMs = null);
+    long? GenerationMs = null)
+{
+    /// <summary>Everything the model produced. Tools differ on whether OutputTokens already includes reasoning.</summary>
+    public long GeneratedTokens => ReasoningIncludedInOutput ? OutputTokens : OutputTokens + ReasoningOutputTokens;
+}
 
 public sealed record FileCursor(
     string FilePath,
@@ -671,7 +684,8 @@ public sealed record FileCursor(
     string? LastModel,
     string? LastCwd,
     string? LastAccountHash,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? ResumeState = null);
 
 public sealed record PricingRule(
     [property: JsonPropertyName("model")] string Model,
@@ -716,14 +730,163 @@ public sealed record SubscriptionConfig(
     int BillingDay,
     bool Enabled);
 
-public sealed record AlertsConfig(
-    bool Enabled,
-    bool Low20Enabled,
-    bool Low5Enabled,
-    bool ResetRecoveryEnabled,
-    bool PredictiveBurnRateEnabled)
+public enum AlertKind
 {
-    public static readonly AlertsConfig DefaultOff = new(false, false, false, false, false);
+    Low20,
+    Low5,
+    Recovery,
+    BurnRate,
+    UnusualUsage
+}
+
+public static class AlertKindExtensions
+{
+    public static string ToIdString(this AlertKind k) => k switch
+    {
+        AlertKind.Low20 => "low20",
+        AlertKind.Low5 => "low5",
+        AlertKind.Recovery => "recovery",
+        AlertKind.BurnRate => "burn_rate",
+        AlertKind.UnusualUsage => "unusual_usage",
+        _ => "low20"
+    };
+
+    public static AlertKind? Parse(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    {
+        "low20" => AlertKind.Low20,
+        "low5" => AlertKind.Low5,
+        "recovery" => AlertKind.Recovery,
+        "burn_rate" => AlertKind.BurnRate,
+        "unusual_usage" => AlertKind.UnusualUsage,
+        _ => null
+    };
+
+    public static string Title(this AlertKind k) => k switch
+    {
+        AlertKind.Low20 => PulseLocalization.L("额度偏低"),
+        AlertKind.Low5 => PulseLocalization.L("额度告急"),
+        AlertKind.Recovery => PulseLocalization.L("额度恢复"),
+        AlertKind.BurnRate => PulseLocalization.L("预计提前用尽"),
+        AlertKind.UnusualUsage => PulseLocalization.L("用量异常"),
+        _ => PulseLocalization.L("额度偏低")
+    };
+}
+
+public sealed record SentAlert(
+    string Id,
+    ProviderId Provider,
+    AlertKind Kind,
+    DateTimeOffset Date);
+
+public enum ExhaustionLead
+{
+    Early,
+    Late
+}
+
+public static class ExhaustionLeadExtensions
+{
+    public static string Title(this ExhaustionLead l) => l switch
+    {
+        ExhaustionLead.Late => PulseLocalization.L("临近用尽时"),
+        _ => PulseLocalization.L("一旦预计会提前用尽")
+    };
+}
+
+public enum UnusualUsageLevel
+{
+    High,
+    Highest
+}
+
+public static class UnusualUsageLevelExtensions
+{
+    public static string Title(this UnusualUsageLevel l) => l switch
+    {
+        UnusualUsageLevel.Highest => PulseLocalization.L("超过近 28 天的最高值"),
+        _ => PulseLocalization.L("高于平时 95% 的时段")
+    };
+}
+
+public sealed record AlertsConfig(
+    bool Enabled = false,
+    bool Low20Enabled = false,
+    bool Low5Enabled = false,
+    bool ResetRecoveryEnabled = false,
+    bool PredictiveBurnRateEnabled = false,
+    bool RecoveryOnlyAfterLow = false,
+    ExhaustionLead ExhaustionLead = ExhaustionLead.Early,
+    bool UnusualUsageEnabled = false,
+    UnusualUsageLevel UnusualUsageLevel = UnusualUsageLevel.High)
+{
+    public static readonly AlertsConfig DefaultOff = new(
+        Enabled: false,
+        Low20Enabled: false,
+        Low5Enabled: false,
+        ResetRecoveryEnabled: false,
+        PredictiveBurnRateEnabled: false,
+        RecoveryOnlyAfterLow: true,
+        ExhaustionLead: ExhaustionLead.Late,
+        UnusualUsageEnabled: false,
+        UnusualUsageLevel: UnusualUsageLevel.High);
+}
+
+public enum TrayIconStyle
+{
+    Logo,
+    Letters,
+    None
+}
+
+public enum TrayTodayStatsMode
+{
+    TokensAndCost,
+    Tokens,
+    Cost
+}
+
+public enum TraySymbolStyle
+{
+    Bars,
+    Wave,
+    Gauge,
+    Ring
+}
+
+/// <summary>Single place converting an estimated cost into text (uses "≥" when some usage is unpriced).</summary>
+public static class EstimateText
+{
+    public static string Unpriced => PulseLocalization.L("未定价");
+
+    public static string Label(
+        double usd,
+        long unpricedTokens,
+        long totalTokens,
+        CurrencyCode currency = CurrencyCode.USD,
+        IReadOnlyDictionary<CurrencyCode, double>? rates = null)
+    {
+        if (totalTokens <= 0) return "—";
+        if (unpricedTokens > 0 && unpricedTokens >= totalTokens) return Unpriced;
+        return (unpricedTokens > 0 ? "≥" : "") + PulseDateHelpers.FormatCurrency(usd, currency, rates);
+    }
+}
+
+/// <summary>Token & cost accumulation for one model inside a bucket, session, or period profile.</summary>
+public struct ModelUse
+{
+    public long Tokens { get; set; }
+    public double Usd { get; set; }
+    public long UnpricedTokens { get; set; }
+
+    public ModelUse(long tokens, double usd = 0, long unpricedTokens = 0)
+    {
+        Tokens = tokens;
+        Usd = usd;
+        UnpricedTokens = unpricedTokens;
+    }
+
+    public readonly string CostLabel(CurrencyCode currency = CurrencyCode.USD, IReadOnlyDictionary<CurrencyCode, double>? rates = null) =>
+        EstimateText.Label(Usd, UnpricedTokens, Tokens, currency, rates);
 }
 
 public sealed record AlertNotificationPayload(
@@ -776,7 +939,7 @@ public sealed record CostBreakdown(
     public string FormatEstimateLabel(CurrencyCode currency, IReadOnlyDictionary<CurrencyCode, double>? rates = null)
     {
         if (TotalTokens <= 0) return "—";
-        if (PricedTokens <= 0) return "未定价";
+        if (PricedTokens <= 0) return PulseLocalization.L("未定价");
         var formatted = PulseDateHelpers.FormatCurrency(EstimatedApiEquivalentUsd, currency, rates);
         return HasUnpricedUsage ? $"≥ {formatted}" : formatted;
     }
@@ -801,9 +964,13 @@ public sealed record TodayMenuSummary(
     IReadOnlyList<string> UnpricedModels,
     int EventCount,
     IReadOnlyDictionary<ProviderId, ProviderTodaySummary> ByProvider,
-    double CacheSavingsUsd)
+    double CacheSavingsUsd,
+    IReadOnlyList<long>? Hourly = null,
+    IReadOnlyList<TopModelRank>? TopModels = null)
 {
-    public static readonly TodayMenuSummary Empty = new(0, 0, false, [], 0, new Dictionary<ProviderId, ProviderTodaySummary>(), 0);
+    public IReadOnlyList<long> ResolvedHourly => Hourly ?? [];
+    public IReadOnlyList<TopModelRank> ResolvedTopModels => TopModels ?? [];
+    public static readonly TodayMenuSummary Empty = new(0, 0, false, [], 0, new Dictionary<ProviderId, ProviderTodaySummary>(), 0, [], []);
 }
 
 public sealed record TimeBucketSummary(
@@ -836,8 +1003,12 @@ public sealed record ModelSummary(
     string? PricingSource,
     double? InputRatePerMTok,
     double? OutputRatePerMTok,
-    double? CacheReadRatePerMTok)
+    double? CacheReadRatePerMTok,
+    long? UnpricedTokens = null)
 {
+    public long ResolvedUnpricedTokens => UnpricedTokens ?? (IsPriced ? 0 : TotalTokens);
+    public string CostLabel(CurrencyCode currency = CurrencyCode.USD, IReadOnlyDictionary<CurrencyCode, double>? rates = null) =>
+        EstimateText.Label(EstimatedUsd, ResolvedUnpricedTokens, TotalTokens, currency, rates);
     public double CacheHitRate
     {
         get
@@ -903,7 +1074,7 @@ public sealed record ProjectSummary(
 
     public string CostLabel(CurrencyCode currency, IReadOnlyDictionary<CurrencyCode, double>? fxRates)
     {
-        if (EventCount > 0 && UnpricedEvents >= EventCount) return "未定价";
+        if (EventCount > 0 && UnpricedEvents >= EventCount) return PulseLocalization.L("未定价");
         return (UnpricedEvents > 0 ? "≥ " : "") + PulseDateHelpers.FormatCurrency(EstimatedUsd, currency, fxRates);
     }
     public double CacheHitRate
@@ -916,7 +1087,12 @@ public sealed record ProjectSummary(
     }
 }
 
-public sealed record SessionModelShare(string ModelId, long Tokens, double Share);
+public sealed record SessionModelShare(string ModelId, long Tokens, double Share, double Usd = 0, long UnpricedTokens = 0)
+{
+    public ModelUse Use => new(Tokens, Usd, UnpricedTokens);
+    public string CostLabel(CurrencyCode currency = CurrencyCode.USD, IReadOnlyDictionary<CurrencyCode, double>? rates = null) =>
+        EstimateText.Label(Usd, UnpricedTokens, Tokens, currency, rates);
+}
 
 public sealed record SessionSummary(
     ProviderId Provider,
@@ -998,9 +1174,11 @@ public sealed record LifetimeOverviewStats(
     int TotalSessions,
     string? FirstUsedDay,
     int ActiveDays,
-    IReadOnlyList<TopModelRank> TopModels)
+    IReadOnlyList<TopModelRank> TopModels,
+    IReadOnlyList<string>? ModelRanking = null)
 {
-    public static readonly LifetimeOverviewStats Empty = new(0, 0, 0, 0, 0, 0, null, 0, []);
+    public IReadOnlyList<string> ResolvedModelRanking => ModelRanking ?? [];
+    public static readonly LifetimeOverviewStats Empty = new(0, 0, 0, 0, 0, 0, null, 0, [], []);
 }
 
 public sealed record SubscriptionRoiSummary(
@@ -1046,7 +1224,12 @@ public sealed record ModelEffortSummary(
     long OutputTokens,
     long ReasoningTokens,
     double EstimatedUsd,
-    double CostPerSessionUsd);
+    double CostPerSessionUsd,
+    long UnpricedTokens = 0)
+{
+    public string CostPerSessionLabel(CurrencyCode currency = CurrencyCode.USD, IReadOnlyDictionary<CurrencyCode, double>? rates = null) =>
+        EstimateText.Label(CostPerSessionUsd, UnpricedTokens, TotalTokens, currency, rates);
+}
 
 public enum CompactionRiskLevel
 {
@@ -1066,7 +1249,9 @@ public sealed record ProjectHabitSummary(
     double CompactionRate,
     long TotalTokens,
     CompactionRiskLevel RiskLevel,
-    string Recommendation);
+    string Recommendation,
+    int CompactionSessions = 0,
+    int TurnSessions = 0);
 
 public sealed record CircadianBucket(string Label, string RangeLabel, long Tokens, double Share);
 
@@ -1141,7 +1326,9 @@ public sealed record ProviderFetchResult(
     TimeSpan? RetryAfter = null,
     string? ErrorMessage = null,
     string? DiagnosticsJson = null,
-    Pulse.Core.Providers.CodexAccountReport? CodexAccounts = null);
+    Pulse.Core.Providers.CodexAccountReport? CodexAccounts = null,
+    string? UsageIssue = null,
+    bool PacesItself = false);
 
 public sealed record ProviderServiceStatus(
     string Id,
@@ -1289,12 +1476,61 @@ public static class PulseDateHelpers
 
     public static string RelativeTimeLabel(DateTimeOffset? target, DateTimeOffset? now = null)
     {
-        if (target is null) return "未同步";
+        if (target is null) return PulseLocalization.L("未同步");
         var diff = (now ?? DateTimeOffset.UtcNow) - target.Value;
-        if (diff.TotalSeconds < 60) return "刚刚";
-        if (diff.TotalMinutes < 60) return $"{(int)diff.TotalMinutes} 分钟前";
-        if (diff.TotalHours < 24) return $"{(int)diff.TotalHours} 小时前";
-        return $"{(int)diff.TotalDays} 天前";
+        if (diff.TotalSeconds < 60) return PulseLocalization.L("刚刚");
+        if (diff.TotalMinutes < 60) return PulseLocalization.L("%@ 分钟前", (int)diff.TotalMinutes);
+        if (diff.TotalHours < 24) return PulseLocalization.L("%@ 小时前", (int)diff.TotalHours);
+        return PulseLocalization.L("%@ 天前", (int)diff.TotalDays);
+    }
+
+    /// <summary>"刚刚", "12 分钟前", "3 小时前", then local clock once older than 12 hours.</summary>
+    public static string Age(DateTimeOffset date, DateTimeOffset? now = null, TimeZoneInfo? tz = null)
+    {
+        var cur = now ?? DateTimeOffset.Now;
+        var minutes = (int)((cur - date).TotalMinutes);
+        if (minutes < 1) return PulseLocalization.L("刚刚");
+        if (minutes < 60) return PulseLocalization.L("%@ 分钟前", minutes);
+        if (minutes < 12 * 60) return PulseLocalization.L("%@ 小时前", minutes / 60);
+        return FormatLocalClock(date, cur, tz);
+    }
+
+    public static string FormatLocalClock(DateTimeOffset? date, DateTimeOffset? now = null, TimeZoneInfo? tz = null)
+    {
+        if (date is null) return PulseLocalization.L("未知");
+        var zone = tz ?? TimeZoneInfo.Local;
+        var local = TimeZoneInfo.ConvertTime(date.Value, zone);
+        var cur = TimeZoneInfo.ConvertTime(now ?? DateTimeOffset.Now, zone);
+        if (local.Date == cur.Date)
+            return local.ToString("HH:mm", PulseLocalization.Culture);
+        return local.ToString(PulseLocalization.IsEnglish ? "MMM d, HH:mm" : "MM-dd HH:mm", PulseLocalization.Culture);
+    }
+
+    /// <summary>
+    /// The stretch of equal length right before [start, end). An unfinished period is compared with the
+    /// same elapsed stretch of the previous period so a half-day is never compared against a full day.
+    /// </summary>
+    public static (DateTimeOffset Start, DateTimeOffset End)? PreviousPeriod(
+        DateTimeOffset start, DateTimeOffset end, DateTimeOffset? now = null, TimeZoneInfo? tz = null)
+    {
+        var cur = now ?? DateTimeOffset.Now;
+        var clampedEnd = end < cur ? end : (cur > start ? cur : start);
+        if (clampedEnd <= start) return null;
+        var zone = tz ?? TimeZoneInfo.Local;
+        var localStart = TimeZoneInfo.ConvertTime(start, zone);
+        var localEnd = TimeZoneInfo.ConvertTime(end, zone);
+        var wholeDays = (localEnd.Date - localStart.Date).Days;
+        if (wholeDays > 0 && localStart.TimeOfDay == TimeSpan.Zero && localEnd.TimeOfDay == TimeSpan.Zero)
+        {
+            var prevStart = LocalMidnight(localStart.Date.AddDays(-wholeDays), zone);
+            var localClamped = TimeZoneInfo.ConvertTime(clampedEnd, zone);
+            var prevEndLocal = localClamped.AddDays(-wholeDays);
+            var prevEnd = new DateTimeOffset(DateTime.SpecifyKind(prevEndLocal.DateTime, DateTimeKind.Unspecified),
+                zone.GetUtcOffset(prevEndLocal.DateTime));
+            return (prevStart, prevEnd > prevStart ? prevEnd : prevStart);
+        }
+        var span = end - start;
+        return (start - span, clampedEnd - span);
     }
 }
 

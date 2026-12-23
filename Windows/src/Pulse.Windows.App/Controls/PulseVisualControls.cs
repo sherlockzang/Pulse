@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
+using Pulse.Core.Aggregation;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
 using Windows.Foundation;
 using Windows.UI;
 
@@ -14,39 +16,85 @@ namespace Pulse.Windows.App.Controls;
 
 public static class PulseColors
 {
-    public static readonly Color Sapphire = Color.FromArgb(255, 0x4C, 0x8D, 0xF6);
-    public static readonly Color OceanTeal = Color.FromArgb(255, 0x22, 0xB8, 0xA6);
-    public static readonly Color IrisIndigo = Color.FromArgb(255, 0x7C, 0x6F, 0xF6);
-    public static readonly Color WarmAmber = Color.FromArgb(255, 0xF5, 0x9E, 0x0B);
-    public static readonly Color CoralRose = Color.FromArgb(255, 0xEC, 0x6B, 0x7E);
-    public static readonly Color Emerald = Color.FromArgb(255, 0x22, 0xC5, 0x5E);
-    public static readonly Color SoftViolet = Color.FromArgb(255, 0xA7, 0x8B, 0xFA);
+    public static readonly Color Sapphire = Color.FromArgb(255, 0x25, 0x7D, 0xE0);
+    public static readonly Color OceanTeal = Color.FromArgb(255, 0x00, 0xB8, 0x94);
+    public static readonly Color IrisIndigo = Color.FromArgb(255, 0x6A, 0x4C, 0xE2);
+    public static readonly Color WarmAmber = Color.FromArgb(255, 0xF4, 0x72, 0x30);
+    public static readonly Color CoralRose = Color.FromArgb(255, 0xEC, 0x46, 0x47);
+    public static readonly Color Emerald = Color.FromArgb(255, 0x00, 0x8A, 0x17);
+    public static readonly Color SoftViolet = Color.FromArgb(255, 0xEE, 0x7F, 0xAC);
     public static readonly Color CoolSlate = Color.FromArgb(255, 0x94, 0xA3, 0xB8);
 
-    public static readonly Color[] ChartPalette = [Sapphire, OceanTeal, IrisIndigo, WarmAmber, CoralRose, Emerald, SoftViolet, CoolSlate];
+    // Colorblind-checked 8-hue adaptive palette matching macOS v3.2.0 PulseTheme.swift
+    private static readonly Color[] LightSeriesHues =
+    [
+        Color.FromArgb(255, 0x25, 0x7D, 0xE0), // blue
+        Color.FromArgb(255, 0xF4, 0x72, 0x30), // orange
+        Color.FromArgb(255, 0x00, 0xB8, 0x94), // aqua
+        Color.FromArgb(255, 0xF2, 0xA6, 0x00), // yellow
+        Color.FromArgb(255, 0xEE, 0x7F, 0xAC), // magenta
+        Color.FromArgb(255, 0x00, 0x8A, 0x17), // green
+        Color.FromArgb(255, 0x6A, 0x4C, 0xE2), // violet
+        Color.FromArgb(255, 0xEC, 0x46, 0x47)  // red
+    ];
 
-    public static Color ForProvider(ProviderId p) => p switch
+    private static readonly Color[] DarkSeriesHues =
+    [
+        Color.FromArgb(255, 0x33, 0x8C, 0xED), // blue
+        Color.FromArgb(255, 0xE7, 0x66, 0x24), // orange
+        Color.FromArgb(255, 0x00, 0xA8, 0x88), // aqua
+        Color.FromArgb(255, 0xD2, 0x8E, 0x05), // yellow
+        Color.FromArgb(255, 0xE2, 0x4D, 0x8B), // magenta
+        Color.FromArgb(255, 0x0A, 0xAC, 0x23), // green
+        Color.FromArgb(255, 0x98, 0x87, 0xEF), // violet
+        Color.FromArgb(255, 0xEB, 0x62, 0x63)  // red
+    ];
+
+    public const int SeriesCount = 8;
+    public static readonly Color[] ChartPalette = LightSeriesHues;
+
+    public static Color SeriesColor(int? slot, bool isDark = true)
     {
-        ProviderId.Codex => Sapphire,
-        ProviderId.Antigravity => OceanTeal,
-        ProviderId.DeepSeek => IrisIndigo,
-        ProviderId.Claude => WarmAmber,
-        ProviderId.Gemini => SoftViolet,
-        ProviderId.OpenCode => Emerald,
+        if (!slot.HasValue) return CoolSlate;
+        var hues = isDark ? DarkSeriesHues : LightSeriesHues;
+        var idx = ((slot.Value % hues.Length) + hues.Length) % hues.Length;
+        return hues[idx];
+    }
+
+    public static Color ForModel(string modelId, SeriesSlots slots, bool isDark = true) =>
+        SeriesColor(slots.SlotFor(modelId), isDark);
+
+    public static Color ForProvider(ProviderId p, bool isDark = true) => p switch
+    {
+        ProviderId.Codex => SeriesColor(0, isDark),
+        ProviderId.Antigravity => SeriesColor(2, isDark),
+        ProviderId.DeepSeek => SeriesColor(6, isDark),
+        ProviderId.Claude => SeriesColor(1, isDark),
+        ProviderId.Gemini => SeriesColor(4, isDark),
+        ProviderId.OpenCode => SeriesColor(5, isDark),
         _ => CoolSlate
     };
 
-    public static Color ForCompany(ModelCompany c) => c switch
+    public static Color ForCompany(ModelCompany c, bool isDark = true) => c switch
     {
-        ModelCompany.OpenAI => Sapphire,
-        ModelCompany.Google => OceanTeal,
-        ModelCompany.Anthropic => WarmAmber,
-        ModelCompany.DeepSeek => IrisIndigo,
-        ModelCompany.Xai => CoolSlate,
-        ModelCompany.Meta => SoftViolet,
-        ModelCompany.Zai => Emerald,
+        ModelCompany.OpenAI => SeriesColor(0, isDark),
+        ModelCompany.Google => SeriesColor(2, isDark),
+        ModelCompany.Anthropic => SeriesColor(1, isDark),
+        ModelCompany.DeepSeek => SeriesColor(6, isDark),
+        ModelCompany.Xai => SeriesColor(7, isDark),
+        ModelCompany.Meta => SeriesColor(4, isDark),
+        ModelCompany.Zai => SeriesColor(5, isDark),
         _ => CoolSlate
     };
+
+    public static SolidColorBrush SurfaceCardBrush(bool isDark) =>
+        Brush(isDark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(210, 255, 255, 255));
+
+    public static SolidColorBrush SurfaceStrokeBrush(bool isDark) =>
+        Brush(isDark ? Color.FromArgb(38, 255, 255, 255) : Color.FromArgb(28, 0, 0, 0));
+
+    public static SolidColorBrush ControlFillBrush(bool isDark) =>
+        Brush(isDark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0));
 
     public static Color QuotaStatus(double usedPercent, bool isAtRisk = false, bool isStale = false)
     {
@@ -59,10 +107,10 @@ public static class PulseColors
     public static Color HeatmapLevel(int level, bool isDark) => Math.Clamp(level, 0, 4) switch
     {
         0 => isDark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(15, 0, 0, 0),
-        1 => Color.FromArgb(72, 0x22, 0xC5, 0x5E),
-        2 => Color.FromArgb(130, 0x22, 0xC5, 0x5E),
-        3 => Color.FromArgb(190, 0x22, 0xC5, 0x5E),
-        _ => Emerald
+        1 => Color.FromArgb(72, 0x0A, 0xAC, 0x23),
+        2 => Color.FromArgb(130, 0x0A, 0xAC, 0x23),
+        3 => Color.FromArgb(190, 0x0A, 0xAC, 0x23),
+        _ => isDark ? Color.FromArgb(255, 0x0A, 0xAC, 0x23) : Color.FromArgb(255, 0x00, 0x8A, 0x17)
     };
 
     private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
@@ -311,6 +359,96 @@ public sealed class PulseHeatmapGridControl : Grid
                 Children.Add(cell);
             }
         }
+    }
+}
+
+/// <summary>Native stacked column chart supporting deterministic model colors, hover breakdown tooltips, and click drilldown.</summary>
+public sealed class PulseStackedBarChartControl : Grid
+{
+    public PulseStackedBarChartControl(
+        IReadOnlyList<(string Id, string Label, double Total, IReadOnlyList<(string Series, double Value, Color Color)> Segments, string Tooltip, bool IsSelected)> columns,
+        Action<string>? onClick = null)
+    {
+        if (columns.Count == 0)
+        {
+            Children.Add(new TextBlock
+            {
+                Text = PulseLocalization.L("暂无数据"),
+                FontSize = 12,
+                Opacity = 0.55,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            return;
+        }
+
+        var maxVal = Math.Max(columns.Max(c => c.Total), 1);
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var colGrid = new Grid { ColumnSpacing = columns.Count > 50 ? 1 : 2 };
+        var labelGrid = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        var labelStep = Math.Max(1, columns.Count / 7);
+
+        for (var i = 0; i < columns.Count; i++)
+        {
+            colGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            labelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var col = columns[i];
+            var totalRatio = Math.Clamp(col.Total / maxVal, 0, 1);
+            var host = new Grid
+            {
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Background = new SolidColorBrush(col.IsSelected ? Color.FromArgb(26, 51, 140, 237) : Colors.Transparent),
+                CornerRadius = new CornerRadius(3)
+            };
+            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Spacing = 0 };
+            var segBorders = new List<(Border B, double Share)>();
+            foreach (var seg in col.Segments.Where(s => s.Value > 0).Reverse())
+            {
+                var share = col.Total > 0 ? seg.Value / col.Total : 0;
+                var b = new Border
+                {
+                    Background = PulseColors.Brush(seg.Color),
+                    CornerRadius = segBorders.Count == 0 ? new CornerRadius(0, 0, 1, 1) : new CornerRadius(0)
+                };
+                segBorders.Add((b, share));
+                stack.Children.Add(b);
+            }
+            if (segBorders.Count > 0)
+                segBorders[0].B.CornerRadius = segBorders.Count == 1 ? new CornerRadius(3, 3, 1, 1) : new CornerRadius(3, 3, 0, 0);
+
+            host.SizeChanged += (_, e) =>
+            {
+                var colHeight = col.Total > 0 ? Math.Max(3, e.NewSize.Height * totalRatio) : 0;
+                foreach (var (b, share) in segBorders)
+                    b.Height = Math.Max(1, colHeight * share);
+            };
+            ToolTipService.SetToolTip(host, col.Tooltip);
+            host.PointerEntered += (_, _) => stack.Opacity = 0.78;
+            host.PointerExited += (_, _) => stack.Opacity = 1.0;
+            if (onClick is not null)
+            {
+                var id = col.Id;
+                host.Tapped += (_, _) => onClick(id);
+            }
+            host.Children.Add(stack);
+            Grid.SetColumn(host, i);
+            colGrid.Children.Add(host);
+
+            if (columns.Count <= 12 || i == 0 || i == columns.Count - 1 || i % labelStep == 0)
+            {
+                var lbl = new TextBlock { Text = col.Label, FontSize = 10, Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center };
+                Grid.SetColumn(lbl, i);
+                labelGrid.Children.Add(lbl);
+            }
+        }
+
+        Grid.SetRow(colGrid, 0);
+        Grid.SetRow(labelGrid, 1);
+        Children.Add(colGrid);
+        Children.Add(labelGrid);
     }
 }
 

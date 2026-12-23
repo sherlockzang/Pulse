@@ -181,6 +181,7 @@ public sealed class FloatingWidgetWindow : Window
     private readonly IntPtr _hwnd;
     private bool _applyingBounds;
     private double _lastScale = 1.0;
+    private readonly DispatcherTimer _boundsSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
     public FloatingWidgetWindow(FloatingWidgetConfig cfg, PulseAppState state, Action<string> openDeepLink, int spawnIndex, Action onHide)
     {
@@ -244,10 +245,18 @@ public sealed class FloatingWidgetWindow : Window
         _frame.DoubleTapped += (_, _) => _openDeepLink(kind.DeepLink(_state.LatestWidgetSnapshot.TopModelsPeriodLabel));
         _frame.ContextFlyout = BuildContextMenu(kind);
 
+        _boundsSaveTimer.Tick += (_, _) =>
+        {
+            _boundsSaveTimer.Stop();
+            SaveCurrentBoundsNow();
+        };
         AppWindow.Changed += (_, args) =>
         {
             if (!_applyingBounds && (args.DidPositionChange || args.DidSizeChange))
-                SaveCurrentBounds();
+            {
+                _boundsSaveTimer.Stop();
+                _boundsSaveTimer.Start();
+            }
         };
 
         Content = _frame;
@@ -264,7 +273,12 @@ public sealed class FloatingWidgetWindow : Window
             _ => ElementTheme.Default
         };
         _frame.RequestedTheme = theme;
-        var isDark = _frame.ActualTheme != ElementTheme.Light;
+        var isDark = _state.Preferences.AppearanceEnum switch
+        {
+            AppAppearanceMode.Light => false,
+            AppAppearanceMode.Dark => true,
+            _ => Application.Current.RequestedTheme == ApplicationTheme.Dark
+        };
         _frame.BorderBrush = new SolidColorBrush(isDark ? Color.FromArgb(55, 255, 255, 255) : Color.FromArgb(45, 0, 0, 0));
     }
 
@@ -339,6 +353,12 @@ public sealed class FloatingWidgetWindow : Window
     }
 
     private void SaveCurrentBounds()
+    {
+        _boundsSaveTimer.Stop();
+        _boundsSaveTimer.Start();
+    }
+
+    private void SaveCurrentBoundsNow()
     {
         var pos = AppWindow.Position;
         var sz = AppWindow.Size;

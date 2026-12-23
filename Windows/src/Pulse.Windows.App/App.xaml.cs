@@ -4,6 +4,7 @@ using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 using Pulse.Core.Abstractions;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
 using Pulse.Windows.App.FloatingWidgets;
 using Pulse.Windows.App.State;
 using Pulse.Windows.App.Tray;
@@ -72,10 +73,18 @@ public partial class App : Application
             menuState: BuildTrayMenuState);
 
         _state.StateChanged += () => dispatcher.TryEnqueue(UpdateTrayTooltipAndTheme);
-        _state.AlertsTriggered += alerts =>
+        _state.LanguageChanged += () => dispatcher.TryEnqueue(() =>
+        {
+            _mainWindow?.ApplyLanguage();
+            _settingsWindow?.ApplyLanguage();
+            _quickPanel?.ApplyLanguage();
+            _floatingWidgets?.ApplyTheme();
+            UpdateTrayTooltipAndTheme();
+        });
+        _state.AlertsTriggered += alerts => dispatcher.TryEnqueue(() =>
         {
             foreach (var a in alerts) SendNativeToast(a.Title, a.Body);
-        };
+        });
 
         try
         {
@@ -134,11 +143,25 @@ public partial class App : Application
         var now = DateTimeOffset.Now;
         var todayTok = PulseDateHelpers.FormatCompactTokens(_state.TodaySummary.TotalTokens, _state.Preferences.TokenUnitEnum);
         var entries = new List<TrayTooltipEntry>();
-        foreach (var raw in _state.Preferences.ProviderOrder)
+        foreach (var raw in _state.Preferences.SnapshotProviderOrder())
         {
-            if (!_state.Preferences.TrayVisibleProviders.Contains(raw)) continue;
+            if (!_state.Preferences.SnapshotTrayVisibleProviders().Contains(raw)) continue;
             var pid = ProviderIdExtensions.Parse(raw);
             if (!pid.HasValue || !_state.QuotaStates.TryGetValue(pid.Value, out var st)) continue;
+            if (pid.Value == ProviderId.Codex && _state.Preferences.TrayCodexAccounts is { Count: > 0 } multiIds)
+            {
+                foreach (var aid in multiIds)
+                {
+                    if (!_state.CodexAccountStates.TryGetValue(aid, out var ast)) continue;
+                    var aw5 = ast.DisplayWindows.FirstOrDefault(w => w.WindowId == "session") ?? ast.DisplayWindows.FirstOrDefault();
+                    if (aw5 is null) continue;
+                    var acctObj = _state.CodexAccounts.Accounts.FirstOrDefault(a => string.Equals(a.Id, aid, StringComparison.OrdinalIgnoreCase));
+                    var aStale = ast.Health.Status == ProviderHealthStatus.Stale;
+                    DateTimeOffset? aEx = !aStale && _state.QuotaPaces.TryGetValue(aw5.Id, out var ap) && ap.IsFresh(now) ? ap.Exhaustion(now) : (!aStale ? aw5.ProjectedExhaustion() : null);
+                    entries.Add(new TrayTooltipEntry(pid.Value.Abbreviation(), acctObj?.DisplayName(_state.Preferences.CodexAccountNotes), aw5.EffectiveRemainingPercent, aw5.ResetsAt, aEx, !aStale && aw5.IsAtRisk(now), aStale));
+                }
+                continue;
+            }
             var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session") ?? st.DisplayWindows.FirstOrDefault();
             if (w5 is null) continue;
             string? acctLabel = null;
@@ -271,6 +294,9 @@ public partial class App : Application
             case "activity":
             case "heatmap":
                 ShowDashboard("activity", null);
+                break;
+            case "recap":
+                ShowDashboard("recap", null);
                 break;
             case "sessions":
             case "projects":

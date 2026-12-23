@@ -1,9 +1,14 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Pulse.Core.Aggregation;
+using Pulse.Core.Alerts;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
 using Pulse.Core.Pricing;
+using Pulse.Core.Providers;
 using Pulse.Core.Storage;
+using Pulse.Core.Widgets;
 using Pulse.Windows.Services.System;
 using Velopack;
 
@@ -16,6 +21,11 @@ public static class Program
     {
         // Velopack MUST run first to handle install / update / uninstall hooks silently.
         VelopackApp.Build().Run();
+
+        if (args.Any(a => string.Equals(a, "--claude-statusline", StringComparison.OrdinalIgnoreCase)))
+        {
+            return RunClaudeStatusLine();
+        }
 
         if (args.Any(a => string.Equals(a, "--self-check", StringComparison.OrdinalIgnoreCase)))
         {
@@ -45,6 +55,35 @@ public static class Program
         return 0;
     }
 
+    private static int RunClaudeStatusLine()
+    {
+        try
+        {
+            using var stdin = Console.OpenStandardInput();
+            using var ms = new MemoryStream();
+            var buf = new byte[4096];
+            int total = 0;
+            while (total < 65_536)
+            {
+                var read = stdin.Read(buf, 0, Math.Min(buf.Length, 65_536 - total));
+                if (read <= 0) break;
+                ms.Write(buf, 0, read);
+                total += read;
+            }
+            if (ms.Length == 0) return 0;
+            var text = ClaudeStatusLine.Capture(ms.ToArray(), DateTimeOffset.UtcNow);
+            if (!string.IsNullOrEmpty(text))
+            {
+                try { Console.Out.Write(text); } catch { }
+            }
+            return 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
     private static int RunSelfCheck(string? outPath)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"pulse-selfcheck-{Guid.NewGuid():N}");
@@ -65,6 +104,10 @@ public static class Program
 
             var dbPath = Path.Combine(tempDir, "selfcheck.sqlite");
             using var store = new PulseSqliteStore(dbPath);
+            var schemaVersion = store.GetSchemaVersionAsync().GetAwaiter().GetResult();
+            if (schemaVersion != PulseSqliteStore.TargetSchemaVersion)
+                throw new InvalidOperationException($"Expected schema v{PulseSqliteStore.TargetSchemaVersion}, got v{schemaVersion}");
+
             var now = DateTimeOffset.UtcNow;
             var ev = new UsageEvent(
                 "sc-1", ProviderId.Codex, "acct-sc", "codex_tur", "sess-sc", null, @"C:\repo\pulse",
@@ -76,6 +119,26 @@ public static class Program
             var range = PulseDateHelpers.DateRange(TimeRangePreset.Today, now);
             var report = engine.BuildReportAsync(store, range.Start, range.End, range.IsHourly, [], []).GetAwaiter().GetResult();
             var widgets = engine.BuildWidgetMetricsAsync(store, now).GetAwaiter().GetResult();
+
+            // Exercise v3.2.1 additions: localization, layout, scan, growth, recap, sim, statusline, adaptive card
+            PulseLocalization.Select(AppLanguage.English);
+            var enLabel = PulseLocalization.L("总览");
+            var enEntries = PulseLocalization.LoadedEnglishEntryCount;
+            PulseLocalization.Select(AppLanguage.Chinese);
+
+            var layout = DashboardLayout.Parse(DashboardLayout.Standard.Saved());
+            var scan = new SessionScan(report.Sessions);
+            var prof = engine.BuildProfileAsync(store, range.Start, range.End, null, []).GetAwaiter().GetResult();
+            var growth = new GrowthAnalysis(prof, prof);
+            var recap = engine.BuildRecapAsync(store, RecapPeriod.Week, range.Start, range.End, PulseDateHelpers.ToLocalDay(now), [], now).GetAwaiter().GetResult();
+            var sim = engine.SimulateAsync(store, range.Start, range.End, null, [], null, ["gpt-6.2-sol"], now).GetAwaiter().GetResult();
+            var slOut = ClaudeStatusLine.Capture(
+                Encoding.UTF8.GetBytes($"{{\"rate_limits\":{{\"five_hour\":{{\"used_percentage\":25,\"resets_at\":{now.AddHours(2).ToUnixTimeSeconds()}}}}}}}"),
+                now,
+                tempDir);
+            var heat = new HeatScale([10, 20, 30, 400]);
+            var slots = new SeriesSlots(["gpt-6.3-astra", "claude-opus-5-6"]);
+            var cardJson = AdaptiveCardTemplateBuilder.BuildCardJson(PulseWidgetKind.Summary, PulseWidgetSnapshot.Empty, "medium", now);
 
             var compactRange = CustomRangeFormatter.FormatCompact(
                 new DateTimeOffset(2026, 12, 11, 0, 0, 0, TimeSpan.Zero),
@@ -94,10 +157,21 @@ public static class Program
             {
                 status = "SELF_CHECK_OK",
                 baseDir,
+                schemaVersion,
                 eventCount = store.EventCountAsync().GetAwaiter().GetResult(),
                 builtInPricingRules = pricing.BuiltInRules.Count,
+                englishEntries = enEntries,
+                enOverviewLabel = enLabel,
                 reportTokens = report.Cost.TotalTokens,
                 widgetTodayTokens = widgets.TodayTokens,
+                layoutRows = layout.Rows().Count,
+                growthEffects = growth.Effects.Count,
+                recapOk = recap is not null,
+                simRows = sim.Rows.Count,
+                statusLine = slOut,
+                heatSteps = heat.Steps.Count,
+                slotCount = slots.Assign(["gpt-6.3-astra", "claude-opus-5-6"]).Count,
+                adaptiveCardLength = cardJson.Length,
                 compactRange,
                 tooltipLength = tip.Length
             }, new JsonSerializerOptions { WriteIndented = true });

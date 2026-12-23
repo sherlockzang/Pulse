@@ -69,8 +69,18 @@ public static class LocalDiskStorageScanner
         {
             var isArchive = root.Contains("archived_sessions", StringComparison.OrdinalIgnoreCase);
             TryAdd(items, "Codex", isArchive ? "归档会话" : "活跃会话", root,
-                isArchive ? StorageCleanupRisk.SafeToClear : StorageCleanupRisk.ReviewFirst,
-                isArchive ? "已归档的历史会话，确认不再回溯后可清理" : "包含当前会话日志，建议定期归档后再清理");
+                StorageCleanupRisk.ReviewFirst,
+                isArchive ? "归档历史会话，删除后无法重新索引或回溯" : "包含当前会话日志，建议定期归档后再清理");
+            if (!isArchive)
+            {
+                var codexHome = Path.GetDirectoryName(root);
+                if (!string.IsNullOrEmpty(codexHome))
+                {
+                    var cacheDir = Path.Combine(codexHome, "cache");
+                    if (Directory.Exists(cacheDir))
+                        TryAdd(items, "Codex", "Codex 缓存", cacheDir, StorageCleanupRisk.SafeToClear, "临时缓存文件，可安全清理");
+                }
+            }
         }
         foreach (var auth in resolver.GetCodexAuthFiles())
             TryAdd(items, "Codex", "登录凭据", auth, StorageCleanupRisk.DoNotClean, "删除会导致 Codex 退出登录");
@@ -87,7 +97,7 @@ public static class LocalDiskStorageScanner
             TryAdd(items, "Claude Code", "项目会话", claude, StorageCleanupRisk.ReviewFirst, "包含项目 JSONL 历史记录");
 
         foreach (var gem in resolver.GetGeminiCliRoots())
-            TryAdd(items, "Gemini CLI", "临时会话", gem, StorageCleanupRisk.SafeToClear, "确认 Pulse 已索引后可清理");
+            TryAdd(items, "Gemini CLI", "临时会话", gem, StorageCleanupRisk.ReviewFirst, "包含 Gemini CLI 对话记录与临时文件，删除前请确认");
 
         foreach (var oc in resolver.GetOpenCodeDatabaseFiles())
             TryAdd(items, "OpenCode", "本地数据库", oc, StorageCleanupRisk.ReviewFirst, "包含 OpenCode 对话与 Token 记录");

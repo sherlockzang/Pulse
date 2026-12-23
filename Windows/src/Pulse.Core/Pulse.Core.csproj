@@ -13,5 +13,6 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\..\Contracts\schema.sql" LogicalName="Pulse.Core.Contracts.schema.sql" />
     <EmbeddedResource Include="..\..\..\Contracts\pricing-overrides.json" LogicalName="Pulse.Core.Contracts.pricing-overrides.json" />
+    <EmbeddedResource Include="..\..\..\Resources\Localization\en.lproj\Localizable.strings" LogicalName="Pulse.Core.Localization.en.Localizable.strings" />
   </ItemGroup>
 </Project>

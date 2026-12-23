@@ -1,8 +1,8 @@
-# Pulse for Windows — macOS v3.1.4 (Build 27) 功能对照清单
+# Pulse for Windows — macOS v3.2.1 (Build 29) 功能对照清单
 
-> 基准版本：**Pulse macOS v3.1.4（Build 27，含 v3.0.1–v3.1.4）**  
-> 目标产品：**Pulse for Windows v3.1.4-beta.1（Build 27）**  
-> 技术栈：**C# 12 + .NET 8 + WinUI 3（Windows App SDK 1.6）+ Fluent Design（Mica / Acrylic）+ SQLite + Velopack 1.2 + 原生 Win11 Widgets Board + 可选轻量原生悬浮小组件**  
+> 基准版本：**Pulse macOS v3.2.1（Build 29，含 v3.2.0–v3.2.1）**  
+> 目标产品：**Pulse for Windows v3.2.1-beta.1（Build 29）**  
+> 技术栈：**C# 12 + .NET 8 + WinUI 3（Windows App SDK 1.6）+ Fluent Design（Mica / Acrylic）+ SQLite (Schema v6) + Velopack 1.2 + 原生 Win11 Widgets Board + 可选轻量原生悬浮小组件**  
 > 红线约束：零 Electron、零 Chromium、零 WebView2 主界面、零 Node.js 常驻服务、不修改现有 macOS 代码及 `appcast.xml` 更新通道。
 
 ---
@@ -91,7 +91,22 @@
 | 紧凑原生工具栏与合并日期按钮 | v3.1.2–v3.1.3 移除 `<`/`>`、5 项紧凑分段、合并日历按钮、检查器开关 | `MainWindow` 移除翻页箭头，收紧为 `今天/7天/30天/90天/全部`，合并 `📅 12/11-12/20`（单击切回、激活再点编辑、右键编辑/清除），新增 `剩余/已用` 切换、`Ctrl+Shift+C`、`Ctrl+Alt+I`、会话列表右键菜单 | Windows CI |
 | 语义化 Fluent 卡片材质 | v3.1.0 原生语义色与容器 | `Card()` 优先解析 `CardBackgroundFillColorDefaultBrush` / `CardStrokeColorDefaultBrush`，默认窗口 `1240×780`、最小 `1120×660` | Windows CI |
 
-## 七、验证状态边界
+## 七、macOS v3.2.0 – v3.2.1 新增对齐项（`win-v3.2.1-beta.1`, Build 29）
+
+| 模块 / 功能 | macOS v3.2.0 / v3.2.1 基准 | Pulse for Windows v3.2.1-beta.1 实现 | 验证方式 |
+| --- | --- | --- | --- |
+| 中英文多语言（共享 `.strings`） | `Localization.swift`, `en.lproj/Localizable.strings` | `PulseLocalization.cs` + `WindowsEnglishStrings.cs`（直接嵌入 `Resources/Localization/en.lproj/Localizable.strings`，支持 `%@`/`%n$@`/`{n\|singular\|plural}`、旧版安装保持中文、实时切换界面与 Adaptive Card 小组件） | xUnit + Windows CI |
+| SQLite Schema v6 与无损损坏恢复 | `v5` (`resume_state`)、`v6` (重置 Codex 游标)、不降级高版本 | `PulseSqliteStore.cs`（`DatabaseRecoveryMode`、`CheckAndRecoverIfDamaged` 同步移走 `-wal`/`-shm`、高版本只读保留、`CompactQuotaHistoryAsync`、`ModelRanking`、四分位 `HeatScale`） | xUnit (`Pulse321Tests`) |
+| Codex 并行解析与 v3.2.1 孪生去重修复 | 并行读取 + 串行 `IngestAsync` + 仅限 `restatingSessions` 去重 | `CodexJsonlParser.cs`（`CodexResumeState`、`compacted` 200B 快速检测与 `Max` 去重、fork `ownsSession`）+ `CodexProviderAdapter.cs`（有界并行解析 + 作用域限定 `RemoveTwinsUnlocked`） | xUnit (`Pulse321Tests`) |
+| Claude Code / Desktop / StatusLine | 默认关闭联网、1m 节奏、`Retry-After`、401 拒绝缓存、`Newest` 合并 | `ClaudeDataSources.cs` + `ClaudeProviderAdapter.cs` + `Pulse.exe --claude-statusline` 接收端（支持 Desktop `local_*.json`、额度缓存、`PacesItself = true`、过期提示与设置快捷跳转） | xUnit (`Pulse321Tests`) |
+| 定价 2.0 与费用模拟 | `:variant` 隔离、OpenRouter 缺失缓存价=输入价、`CostSimulation` | `PricingEngine.cs`（v2 缓存自动升级、长上下文附加费、`PriceBook`）+ `CostSimulation.cs` + `CostsPage` 模拟器与更便宜替代建议 | xUnit (`Pulse321Tests`) |
+| 预警 2.0 与用量异常检测 | 周期追踪、多账号防误报、`RecoveryOnlyAfterLow`、`ExhaustionLead.Late`、`UnusualUsage` | `QuotaAlertEngine.cs` + `UnusualUsage.cs`（合并低额度+预计用尽文案、测试通知、最近提醒记录） | xUnit (`Pulse321Tests`) |
+| 模块化仪表盘与自定义总览 | 可排序/半宽/显隐模块 + `Recap` 卡片 | 拆分 `Views/Dashboard/` 9 个模块（移除 `DashboardPages.cs`），`DashboardLayout.cs`、`DashboardViewState.cs`、新增 `RecapPage`（`Ctrl+7`、周期覆盖说明、PNG 导出） | Windows CI |
+| 趋势、扫描与增长归因 | `TrendScale.Week`、`HeatScale` 四分位、`SeriesSlots`、`SessionScan`、`GrowthAnalysis`、`UsageAdvice` | `Trend.cs`、`SessionScan.cs`、`GrowthAnalysis.cs`、`UsageRecap.cs`、8 色自适应色盲友好调色板（`PulseVisualControls.cs`） | xUnit (`Pulse321Tests`) |
+| 状态检测与存储风险修正 | Next.js `active_changes` 解析、风险级别细化 | `ServiceStatusClient.DeepSeekHealth` + `LocalDiskStorageScanner`（`archived_sessions`/`Gemini tmp` 为 `ReviewFirst`，`Codex cache` 为 `SafeToClear`） | xUnit (`Pulse321Tests`) |
+| 设置与快速面板完善 | 托盘样式/符号/多账号/卡片排序/AG 池显隐/自定义路径/Claude 目录 | `SettingsWindow.cs` + `QuickPanelWindow.cs`（24h 柱图与 Top 3、AG 隐藏池过滤、Claude 过期引导、`pwsh`→`powershell.exe` 回退） | Windows CI |
+
+## 八、验证状态边界
 
 - **Mac 开发机限制**：本机为 `macOS arm64` 且仅安装 `.NET 8 Runtime`（无 .NET SDK / Windows 桌面）。
 - **真实 Windows x64 验证（v3.0.0-beta.1 已通过）**：GitHub Actions `windows-latest` CI Run `50582900280`（`19/19` xUnit 测试通过）及 Release Run `50583208893` 已产出并发布已签名的 `win-v3.0.0-beta.1` Pre-release（含 `2.6.2-beta.1 → 3.0.0-beta.1` **0.69 MB** 增量包，沿用 ECDSA 公钥指纹 `55E7AD4C7A98526A`，未影响 macOS `v3.0.0` Latest）。

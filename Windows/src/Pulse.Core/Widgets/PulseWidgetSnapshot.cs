@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pulse.Core.Abstractions;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
 
 namespace Pulse.Core.Widgets;
 
@@ -45,13 +46,13 @@ public static class PulseWidgetKindExtensions
 
     public static string DisplayName(this PulseWidgetKind k) => k switch
     {
-        PulseWidgetKind.Summary => "今日用量",
-        PulseWidgetKind.Quotas => "实时配额",
-        PulseWidgetKind.AntigravityQuotas => "Antigravity 额度",
-        PulseWidgetKind.DailyModels => "今日模型",
-        PulseWidgetKind.TopModels => "热门模型",
-        PulseWidgetKind.Heatmap => "活跃热力图",
-        _ => "今日用量"
+        PulseWidgetKind.Summary => PulseLocalization.L("今日用量"),
+        PulseWidgetKind.Quotas => PulseLocalization.L("实时配额"),
+        PulseWidgetKind.AntigravityQuotas => PulseLocalization.L("Antigravity 额度"),
+        PulseWidgetKind.DailyModels => PulseLocalization.L("今日模型"),
+        PulseWidgetKind.TopModels => PulseLocalization.L("热门模型"),
+        PulseWidgetKind.Heatmap => PulseLocalization.L("活跃热力图"),
+        _ => PulseLocalization.L("今日用量")
     };
 
     public static string DeepLink(this PulseWidgetKind k, string? topPeriodLabel = null) => k switch
@@ -70,10 +71,11 @@ public sealed record PulseWidgetQuotaEntry(
     string Id, string ProviderId, string ProviderName, string Abbreviation,
     string PoolName, string WindowLabel, double RemainingPercent, double UsedPercent,
     DateTimeOffset? ResetsAt, bool IsStale, bool IsAtRisk,
-    int? ResetsAvailableCount = null, DateTimeOffset? NextResetExpiry = null);
+    int? ResetsAvailableCount = null, DateTimeOffset? NextResetExpiry = null,
+    DateTimeOffset? CapturedAt = null);
 
 public sealed record PulseWidgetDailyPoint(string Day, long Tokens);
-public sealed record PulseWidgetModelEntry(string Id, string Name, string ProviderId, long Tokens, double SharePercent);
+public sealed record PulseWidgetModelEntry(string Id, string Name, string ProviderId, long Tokens, double SharePercent, int? ColorSlot = null);
 public sealed record PulseWidgetProviderEntry(string Id, string Name, long Tokens, double SharePercent);
 public sealed record PulseWidgetHeatmap(IReadOnlyList<int[]> Weeks, int ActiveDays, int StreakDays)
 {
@@ -104,7 +106,10 @@ public sealed record PulseWidgetSnapshot(
     string TopModelsPeriodLabel,
     IReadOnlyList<PulseWidgetModelEntry> TopModels,
     IReadOnlyList<PulseWidgetQuotaEntry> Quotas,
-    PulseWidgetHeatmap Heatmap)
+    PulseWidgetHeatmap Heatmap,
+    bool? Last7dHasUnpricedUsage = null,
+    bool? Last30dHasUnpricedUsage = null,
+    string? Language = null)
 {
     public const int SchemaVersion = 2;
 
@@ -152,14 +157,22 @@ public static class PulseWidgetSnapshotStore
 
     public static PulseWidgetSnapshot? Read(string? path = null)
     {
-        try
+        var target = path ?? PulseDataPaths.WidgetSnapshotPath();
+        if (!File.Exists(target)) return null;
+        int[] delaysMs = [0, 30, 60, 100];
+        foreach (var delay in delaysMs)
         {
-            var target = path ?? PulseDataPaths.WidgetSnapshotPath();
-            if (!File.Exists(target)) return null;
-            var snap = JsonSerializer.Deserialize<PulseWidgetSnapshot>(File.ReadAllBytes(target), JsonOpts);
-            return snap is { Version: PulseWidgetSnapshot.SchemaVersion } ? snap : null;
+            if (delay > 0) Thread.Sleep(delay);
+            try
+            {
+                using var fs = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var snap = JsonSerializer.Deserialize<PulseWidgetSnapshot>(fs, JsonOpts);
+                return snap is { Version: PulseWidgetSnapshot.SchemaVersion } ? snap : null;
+            }
+            catch (IOException) { /* Retry transient atomic File.Move race */ }
+            catch { return null; }
         }
-        catch { return null; }
+        return null;
     }
 }
 
@@ -204,24 +217,24 @@ public static class AdaptiveCardTemplateBuilder
     {
         var today = s.IsCurrentDay(now) ? s.TodayTotalTokens : 0;
         var deltaText = s.TodayDeltaPercent.HasValue
-            ? (Math.Round(s.TodayDeltaPercent.Value) == 0 ? "持平" : $"{(s.TodayDeltaPercent.Value > 0 ? "▲" : "▼")} {Math.Abs(Math.Round(s.TodayDeltaPercent.Value)):F0}%")
+            ? (Math.Round(s.TodayDeltaPercent.Value) == 0 ? PulseLocalization.L("持平") : $"{(s.TodayDeltaPercent.Value > 0 ? "▲" : "▼")} {Math.Abs(Math.Round(s.TodayDeltaPercent.Value)):F0}%")
             : "—";
-        var apiText = today <= 0 ? "—" : (s.TodayEstimatedApiEquivalentUsd <= 0 && s.TodayHasUnpricedUsage ? "未定价" : s.FormatCost(s.TodayEstimatedApiEquivalentUsd, s.TodayHasUnpricedUsage));
+        var apiText = today <= 0 ? "—" : (s.TodayEstimatedApiEquivalentUsd <= 0 && s.TodayHasUnpricedUsage ? PulseLocalization.L("未定价") : s.FormatCost(s.TodayEstimatedApiEquivalentUsd, s.TodayHasUnpricedUsage));
 
         var items = new List<object>
         {
-            Text("今日用量", "Small", true, true),
+            Text(PulseLocalization.L("今日用量"), "Small", true, true),
             Text(today > 0 ? s.FormatTokens(today) : "—", small ? "ExtraLarge" : "Large", true, false),
             Text($"{deltaText} · API {apiText}", "Small", false, true)
         };
 
         if (!small)
         {
-            items.Add(Text($"近 7 天 {s.FormatTokens(s.Last7dTokens)} ({s.FormatCost(s.Last7dEstimatedUsd)})", "Small", false, true));
+            items.Add(Text($"{PulseLocalization.L("近 7 天")} {s.FormatTokens(s.Last7dTokens)} ({s.FormatCost(s.Last7dEstimatedUsd, s.Last7dHasUnpricedUsage == true)})", "Small", false, true));
         }
         if (large)
         {
-            items.Add(Text($"近 30 天 {s.FormatTokens(s.Last30dTokens)} ({s.FormatCost(s.Last30dEstimatedUsd)})", "Small", false, true));
+            items.Add(Text($"{PulseLocalization.L("近 30 天")} {s.FormatTokens(s.Last30dTokens)} ({s.FormatCost(s.Last30dEstimatedUsd, s.Last30dHasUnpricedUsage == true)})", "Small", false, true));
             foreach (var m in s.TopModels.Take(3))
                 items.Add(Text($"• {m.Name}  {s.FormatTokens(m.Tokens)} ({m.SharePercent:F0}%)", "Small", false, false));
         }
@@ -230,7 +243,7 @@ public static class AdaptiveCardTemplateBuilder
 
     private static List<object> BuildQuotasBody(PulseWidgetSnapshot s, bool agOnly, bool small, bool large, DateTimeOffset now)
     {
-        var title = agOnly ? "Antigravity 额度" : "实时配额";
+        var title = agOnly ? PulseLocalization.L("Antigravity 额度") : PulseLocalization.L("实时配额");
         var items = new List<object> { Text(title, "Small", true, true) };
         var filtered = s.Quotas
             .Where(q => !agOnly || string.Equals(q.ProviderId, "antigravity", StringComparison.OrdinalIgnoreCase))
@@ -240,17 +253,18 @@ public static class AdaptiveCardTemplateBuilder
 
         if (filtered.Count == 0)
         {
-            items.Add(Text(agOnly ? "暂无 Antigravity 额度快照" : "暂无实时配额数据", "Small", false, true));
+            items.Add(Text(agOnly ? PulseLocalization.L("暂无 Antigravity 额度快照") : PulseLocalization.L("暂无配额数据"), "Small", false, true));
             return items;
         }
         foreach (var q in filtered)
         {
             var val = s.ShowRemainingMode ? q.RemainingPercent : q.UsedPercent;
-            var word = s.ShowRemainingMode ? "余" : "用";
+            var word = s.ShowRemainingMode ? PulseLocalization.L("余") : PulseLocalization.L("用");
             var cd = PulseDateHelpers.CompactCountdown(q.ResetsAt, now);
             var warn = q.IsAtRisk ? " ⏳" : "";
-            var pool = agOnly ? q.PoolName : $"{q.ProviderName} · {q.PoolName}";
-            items.Add(Text($"{pool} {q.WindowLabel}{warn}   {word} {val:F0}%{(cd is not null ? $" · {cd}" : "")}", "Small", true, false));
+            var stale = q.IsStale && q.CapturedAt.HasValue ? $" · {PulseDateHelpers.Age(q.CapturedAt.Value, now)}" : "";
+            var pool = agOnly ? PulseLocalization.Display(q.PoolName) : $"{q.ProviderName} · {PulseLocalization.Display(q.PoolName)}";
+            items.Add(Text($"{pool} {PulseLocalization.Display(q.WindowLabel)}{warn}   {word} {val:F0}%{(cd is not null ? $" · {cd}" : "")}{stale}", "Small", true, false));
         }
         return items;
     }
@@ -258,10 +272,11 @@ public static class AdaptiveCardTemplateBuilder
     private static List<object> BuildModelsBody(PulseWidgetSnapshot s, bool today, bool small, bool large)
     {
         var list = (today ? s.TodayModels : s.TopModels).Take(small ? 3 : (large ? 6 : 4)).ToList();
-        var items = new List<object> { Text(today ? "今日模型 · 按用量" : $"热门模型 · {s.TopModelsPeriodLabel}", "Small", true, true) };
+        var period = PulseLocalization.Display(s.TopModelsPeriodLabel);
+        var items = new List<object> { Text(today ? PulseLocalization.L("今日模型") : $"{PulseLocalization.L("热门模型")} · {period}", "Small", true, true) };
         if (list.Count == 0)
         {
-            items.Add(Text("暂无模型用量记录", "Small", false, true));
+            items.Add(Text(PulseLocalization.L("暂无数据"), "Small", false, true));
             return items;
         }
         foreach (var m in list)
@@ -273,12 +288,12 @@ public static class AdaptiveCardTemplateBuilder
     {
         var items = new List<object>
         {
-            Text($"活跃热力图 · 连续 {s.Heatmap.StreakDays} 天", "Small", true, true),
-            Text($"{s.FormatTokens(s.AllTimeTokens > 0 ? s.AllTimeTokens : s.Last30dTokens)} 总计 · {s.Heatmap.ActiveDays} 活跃天", "Medium", true, false)
+            Text($"{PulseLocalization.L("活跃热力图")} · {PulseLocalization.L("%@ 天", s.Heatmap.StreakDays)}", "Small", true, true),
+            Text($"{s.FormatTokens(s.AllTimeTokens > 0 ? s.AllTimeTokens : s.Last30dTokens)} · {s.Heatmap.ActiveDays}", "Medium", true, false)
         };
         if (large)
-            items.Add(Text($"近 30 天 {s.FormatTokens(s.Last30dTokens)} · 今日 {(s.IsCurrentDay(now) ? s.FormatTokens(s.TodayTotalTokens) : "0")}", "Small", false, true));
-        items.Add(Text($"已记录 {s.Heatmap.Weeks.Count} 周热力分布（点击打开详情）", "Small", false, true));
+            items.Add(Text($"{PulseLocalization.L("近 30 天")} {s.FormatTokens(s.Last30dTokens)} · {PulseLocalization.L("今天")} {(s.IsCurrentDay(now) ? s.FormatTokens(s.TodayTotalTokens) : "0")}", "Small", false, true));
+        items.Add(Text(PulseLocalization.L("%@ 周", s.Heatmap.Weeks.Count), "Small", false, true));
         return items;
     }
 

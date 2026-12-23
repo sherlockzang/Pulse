@@ -8,7 +8,9 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using Pulse.Core.Aggregation;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
 using Pulse.Windows.App.Controls;
 using Pulse.Windows.App.State;
 using Windows.ApplicationModel.DataTransfer;
@@ -265,6 +267,16 @@ public sealed class QuickPanelWindow : Window
         }
     }
 
+    public void ApplyLanguage()
+    {
+        _modeQuotaBtn.Content = PulseLocalization.L("额度");
+        _modeTodayBtn.Content = PulseLocalization.L("今日用量");
+        _valRemBtn.Content = PulseLocalization.L("剩余");
+        _valUsedBtn.Content = PulseLocalization.L("已用");
+        if (AppWindow.IsVisible) Render();
+        else _dirty = true;
+    }
+
     public void ToggleNearCursor()
     {
         if (AppWindow.IsVisible)
@@ -342,13 +354,18 @@ public sealed class QuickPanelWindow : Window
         _valUsedBtn.IsEnabled = !todayMode;
         _pinBtn.IsChecked = pinnedOnly;
 
-        // Show upstream service outage badge if any provider reports degraded/outage
+        // Show upstream service outage badge or local log read warnings
+        var alertParts = new List<string>();
         var incidents = _state.ServiceStatuses
             .Where(s => s.Status is "degraded" or "outage")
             .ToList();
         if (incidents.Count > 0)
+            alertParts.Add(string.Join(" · ", incidents.Select(i => $"{i.Name} ({PulseLocalization.Display(i.Detail)})")));
+        if (!_state.UsageIssues.IsEmpty)
+            alertParts.AddRange(_state.UsageIssues.Values.Select(PulseLocalization.Display));
+        if (alertParts.Count > 0)
         {
-            _serviceAlertText.Text = "上游状态异常：" + string.Join(" · ", incidents.Select(i => $"{i.Name} ({i.Detail})"));
+            _serviceAlertText.Text = string.Join(" · ", alertParts);
             _serviceAlertBadge.Visibility = Visibility.Visible;
         }
         else
@@ -397,6 +414,75 @@ public sealed class QuickPanelWindow : Window
 
         foreach (var pid in list)
             _cardsHost.Children.Add(BuildProviderCard(pid, todayMode, showRem, now));
+
+        if (todayMode && _state.TodaySummary.TotalTokens > 0)
+            _cardsHost.Children.Insert(0, BuildTodayOverviewCard(now));
+    }
+
+    private Border BuildTodayOverviewCard(DateTimeOffset now)
+    {
+        var isDark = _state.Preferences.AppearanceEnum switch
+        {
+            AppAppearanceMode.Light => false,
+            AppAppearanceMode.Dark => true,
+            _ => Application.Current.RequestedTheme == ApplicationTheme.Dark
+        };
+        var cur = _state.Preferences.CurrencyEnum;
+        var unit = _state.Preferences.TokenUnitEnum;
+        var ts = _state.TodaySummary;
+        var slots = new SeriesSlots(_state.ModelRanking, PulseColors.SeriesCount);
+
+        var sp = new StackPanel { Spacing = 8 };
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.Children.Add(new TextBlock { Text = PulseDateHelpers.FormatCompactTokens(ts.TotalTokens, unit), FontSize = 22, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+        var costText = new TextBlock
+        {
+            Text = EstimateText.Label(ts.EstimatedApiEquivalentUsd, ts.HasUnpricedUsage ? 1 : 0, Math.Max(ts.TotalTokens, 2), cur, _state.ExchangeRates),
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = PulseColors.Brush(PulseColors.Emerald),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(costText, 1);
+        top.Children.Add(costText);
+        sp.Children.Add(top);
+
+        if (ts.ResolvedHourly.Count == 24)
+        {
+            var bars = Enumerable.Range(0, 24).Select(h =>
+                (h.ToString(), h % 6 == 0 ? $"{h:D2}" : "", (double)ts.ResolvedHourly[h],
+                 PulseColors.SeriesColor(0, isDark), $"{h:D2}:00 · {PulseDateHelpers.FormatCompactTokens(ts.ResolvedHourly[h], unit)}")).ToList();
+            sp.Children.Add(new PulseBarChartControl(bars) { Height = 56 });
+        }
+
+        if (ts.ResolvedTopModels.Count > 0)
+        {
+            foreach (var m in ts.ResolvedTopModels.Take(3))
+            {
+                var row = new Grid { ColumnSpacing = 6 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var dot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(3.5), Background = PulseColors.Brush(PulseColors.ForModel(m.ModelId, slots, isDark)), VerticalAlignment = VerticalAlignment.Center };
+                var name = new TextBlock { Text = m.ModelId, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+                var val = new TextBlock { Text = $"{PulseDateHelpers.FormatCompactTokens(m.TotalTokens, unit)} ({m.Share * 100:F0}%)", FontSize = 11, Opacity = 0.72 };
+                Grid.SetColumn(name, 1); Grid.SetColumn(val, 2);
+                row.Children.Add(dot); row.Children.Add(name); row.Children.Add(val);
+                sp.Children.Add(row);
+            }
+        }
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12),
+            Background = PulseColors.SurfaceCardBrush(isDark),
+            BorderBrush = PulseColors.SurfaceStrokeBrush(isDark),
+            BorderThickness = new Thickness(1),
+            Child = sp
+        };
     }
 
     private Border BuildProviderCard(ProviderId pid, bool todayMode, bool showRem, DateTimeOffset now)
@@ -439,9 +525,16 @@ public sealed class QuickPanelWindow : Window
         Grid.SetColumn(titleStack, 1);
         head.Children.Add(titleStack);
 
-        if (!todayMode && st.DisplayWindows.Count > 0)
+        var hiddenPools = pid == ProviderId.Antigravity
+            ? _state.Preferences.SnapshotHiddenAgPools()
+            : [];
+        var visibleWindows = hiddenPools.Count == 0
+            ? st.DisplayWindows
+            : st.DisplayWindows.Where(w => !hiddenPools.Contains(w.PoolId, StringComparer.OrdinalIgnoreCase)).ToList();
+
+        if (!todayMode && visibleWindows.Count > 0)
         {
-            var cap = new TextBlock { Text = PulseDateHelpers.RelativeTimeLabel(st.DisplayWindows[0].CapturedAt, now), FontSize = 10, Opacity = 0.55, VerticalAlignment = VerticalAlignment.Center };
+            var cap = new TextBlock { Text = PulseDateHelpers.RelativeTimeLabel(visibleWindows[0].CapturedAt, now), FontSize = 10, Opacity = 0.55, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(cap, 2);
             head.Children.Add(cap);
         }
@@ -519,11 +612,11 @@ public sealed class QuickPanelWindow : Window
                 body.Children.Add(new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.FromArgb(30, 128, 128, 128)), Child = aRow });
             }
         }
-        else if (st.DisplayWindows.Count > 0)
+        else if (visibleWindows.Count > 0)
         {
             // Group into paired pool rows (Antigravity strictly Gemini -> Claude / GPT -> Argon!)
             // Chunk by 2 so pools with 3+ windows never silently drop extra windows.
-            foreach (var group in st.DisplayWindows.GroupBy(w => w.PoolId))
+            foreach (var group in visibleWindows.GroupBy(w => w.PoolId))
             {
                 var wins = group.ToList();
                 for (var offset = 0; offset < wins.Count; offset += 2)
@@ -546,16 +639,36 @@ public sealed class QuickPanelWindow : Window
             {
                 body.Children.Add(BuildCodexResetCardsRow(st.ResetCardWindow, expanded, now));
             }
+            // Claude stale snapshot age note + Settings shortcut
+            if (pid == ProviderId.Claude && st.Health.Status == ProviderHealthStatus.Stale)
+            {
+                var staleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                var note = !string.IsNullOrWhiteSpace(st.Health.ErrorMessage)
+                    ? st.Health.ErrorMessage
+                    : PulseLocalization.L("上次快照已过期，点击设置检查 Claude 数据源");
+                staleRow.Children.Add(new TextBlock { Text = note, FontSize = 10, Opacity = 0.72, TextWrapping = TextWrapping.Wrap, MaxWidth = 250, VerticalAlignment = VerticalAlignment.Center });
+                var settingsLink = new Button { Content = PulseLocalization.L("设置"), FontSize = 10, Padding = new Thickness(6, 1, 6, 1) };
+                settingsLink.Click += (_, _) => { HidePanel(); _openSettings(); };
+                staleRow.Children.Add(settingsLink);
+                body.Children.Add(staleRow);
+            }
         }
         else
         {
-            body.Children.Add(new TextBlock
+            var errText = new TextBlock
             {
-                Text = st.Health.ErrorMessage ?? "未接入实时额度",
+                Text = st.Health.ErrorMessage ?? PulseLocalization.L("未接入实时额度"),
                 FontSize = 11,
                 Opacity = 0.65,
                 TextWrapping = TextWrapping.Wrap
-            });
+            };
+            body.Children.Add(errText);
+            if (pid == ProviderId.Claude)
+            {
+                var settingsLink = new Button { Content = PulseLocalization.L("前往设置配置 Claude 数据源"), FontSize = 10, Padding = new Thickness(8, 2, 8, 2) };
+                settingsLink.Click += (_, _) => { HidePanel(); _openSettings(); };
+                body.Children.Add(settingsLink);
+            }
         }
 
         // Inline expanded details

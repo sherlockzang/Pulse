@@ -62,25 +62,56 @@ public sealed class CodexProviderAdapter : IProviderAdapter
         var files = CodexJsonlParser.DiscoverSessionFiles(roots);
         var parsedCount = 0;
         var eventsCount = 0;
+        var errors = new List<string>();
         var latestQuotas = new Dictionary<string, QuotaWindowSnapshot>(StringComparer.Ordinal);
 
-        foreach (var file in files)
+        Dictionary<string, FileCursor> known;
+        try
         {
-            ct.ThrowIfCancellationRequested();
+            known = await _store.FetchCursorsAsync(ProviderId.Codex, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new ProviderSyncResult(ProviderId.Codex, files.Count, 0, 0, [], ex.Message);
+        }
+
+        var changed = files.Where(f => !CodexJsonlParser.IsUnchanged(f, known.GetValueOrDefault(f))).ToList();
+        var maxConcurrency = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+        using var sem = new SemaphoreSlim(maxConcurrency, maxConcurrency);
+
+        var parseTasks = changed.Select(async file =>
+        {
+            await sem.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var prev = await _store.FetchCursorAsync(file, ct).ConfigureAwait(false);
-                var result = CodexJsonlParser.ParseFile(file, prev, _paths);
-                if (result is null) continue;
+                var prev = known.GetValueOrDefault(file);
+                var result = await Task.Run(() => CodexJsonlParser.ParseFile(file, prev, _paths), ct).ConfigureAwait(false);
+                return (File: file, Result: result, Error: (string?)null);
+            }
+            catch (Exception ex)
+            {
+                return (File: file, Result: (CodexParseResult?)null, Error: $"{Path.GetFileName(file)}：{ex.Message}");
+            }
+            finally
+            {
+                sem.Release();
+            }
+        }).ToList();
+
+        var parsedResults = await Task.WhenAll(parseTasks).ConfigureAwait(false);
+
+        // Serial atomic ingestion into SQLite: never deletes unrelated sessions or session rows wholesale.
+        foreach (var item in parsedResults)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.Error is not null) { errors.Add(item.Error); continue; }
+            if (item.Result is not { } result) continue;
+            try
+            {
+                var restating = result.ReadFromStart ? result.ResolvedNamedSessions : null;
+                await _store.IngestAsync(result.Events, result.Quotas, result.NewCursor, restating, ct).ConfigureAwait(false);
                 parsedCount++;
-                if (result.DidResetFile)
-                    await _store.DeleteUsageEventsForSessionAsync(ProviderId.Codex, result.SessionId, ct).ConfigureAwait(false);
-                if (result.Events.Count > 0)
-                {
-                    await _store.UpsertUsageEventsAsync(result.Events, ct).ConfigureAwait(false);
-                    eventsCount += result.Events.Count;
-                }
-                await _store.UpsertCursorAsync(result.NewCursor, ct).ConfigureAwait(false);
+                eventsCount += result.Events.Count;
                 foreach (var q in result.Quotas)
                 {
                     var key = $"{q.AccountHash}:{q.PoolId}:{q.WindowId}";
@@ -88,13 +119,17 @@ public sealed class CodexProviderAdapter : IProviderAdapter
                         latestQuotas[key] = q;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Skip unreadable individual session file without aborting scan.
+                errors.Add($"{Path.GetFileName(item.File)}：{ex.Message}");
             }
         }
 
-        return new ProviderSyncResult(ProviderId.Codex, files.Count, parsedCount, eventsCount, latestQuotas.Values.ToList());
+        if (parsedCount > 5)
+            await _store.ReleaseMemoryAsync(checkpointWal: true, ct).ConfigureAwait(false);
+
+        return new ProviderSyncResult(ProviderId.Codex, files.Count, parsedCount, eventsCount, latestQuotas.Values.ToList(),
+            UsageLogSummary.Issue("Codex", errors));
     }
 
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
@@ -122,6 +157,7 @@ public sealed class CodexProviderAdapter : IProviderAdapter
         var current = CodexAccountSource.Discover(_paths, _autoAuthEnabled(), _creds);
         var directory = current.Directory;
         var detail = $"已扫描 {sync.FilesDiscovered} 个会话文件，本次增量更新 {sync.FilesParsed} 个。";
+        if (!string.IsNullOrEmpty(sync.ErrorMessage)) detail = sync.ErrorMessage + detail;
         var local = sync.LocalQuotas.Count > 0
             ? sync.LocalQuotas
             : await _store.FetchLatestQuotaSnapshotsAsync(ProviderId.Codex, ct).ConfigureAwait(false);
@@ -130,13 +166,14 @@ public sealed class CodexProviderAdapter : IProviderAdapter
         {
             if (!_autoAuthEnabled() && before.ById.Count == 0 && local.Count > 0)
             {
-                return new ProviderFetchResult(ProviderId.Codex, ProviderHealthStatus.Normal, "本地 Codex 会话日志", local, DiagnosticsJson: detail);
+                return new ProviderFetchResult(ProviderId.Codex, ProviderHealthStatus.Normal, "本地 Codex 会话日志", local, DiagnosticsJson: detail, UsageIssue: sync.ErrorMessage);
             }
             return new ProviderFetchResult(
                 ProviderId.Codex, ProviderHealthStatus.Disconnected, "Codex 账号", [],
                 ErrorMessage: "暂无已登录的 Codex 账号",
                 DiagnosticsJson: detail,
-                CodexAccounts: new CodexAccountReport(directory, new Dictionary<string, ProviderQuotaState>()));
+                CodexAccounts: new CodexAccountReport(directory, new Dictionary<string, ProviderQuotaState>()),
+                UsageIssue: sync.ErrorMessage);
         }
 
         var apiCached = await _store.FetchLatestQuotaSnapshotsAsync(ProviderId.Codex, ct).ConfigureAwait(false);
@@ -204,7 +241,8 @@ public sealed class CodexProviderAdapter : IProviderAdapter
             retryAfter,
             firstErr,
             $"已同步 {available}/{directory.Accounts.Count} 个账号。{detail}",
-            new CodexAccountReport(directory, perAccount));
+            new CodexAccountReport(directory, perAccount),
+            UsageIssue: sync.ErrorMessage);
     }
 
     private async Task<AccountReadResult> FetchSingleAccountAsync(CodexLogin login, DateTimeOffset now, CancellationToken ct)

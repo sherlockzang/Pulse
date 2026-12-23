@@ -6,6 +6,7 @@ on:
     paths:
       - 'Windows/**'
       - 'Contracts/**'
+      - 'Resources/Localization/**'
       - 'Resources/ProviderIcons/**'
       - 'Resources/ProviderIconsColor/**'
       - '.github/workflows/windows-ci.yml'
@@ -13,6 +14,7 @@ on:
     paths:
       - 'Windows/**'
       - 'Contracts/**'
+      - 'Resources/Localization/**'
       - '.github/workflows/windows-ci.yml'
   workflow_dispatch:
 

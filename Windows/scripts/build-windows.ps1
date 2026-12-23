@@ -3,7 +3,7 @@
     [string]$Runtime = "win-x64",
     [string]$Configuration = "Release",
     [string]$Version = "",
-    [string]$Channel = "stable",
+    [string]$Channel = "",
     [switch]$SkipTests,
     [switch]$SkipPack,
     [switch]$RequireSignature,
@@ -16,6 +16,9 @@ $ProgressPreference = "SilentlyContinue"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $VersionCfg = Get-Content (Join-Path $Root "Config\version.json") -Raw | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $VersionCfg.marketingVersion }
+if ([string]::IsNullOrWhiteSpace($Channel)) {
+    $Channel = if (-not [string]::IsNullOrWhiteSpace($VersionCfg.channel)) { $VersionCfg.channel } else { "stable" }
+}
 $BuildNum = [int]$VersionCfg.buildNumber
 $NumericBase = ($Version -replace '-.*$', '')
 $AssemblyVer = "$NumericBase.$BuildNum"
@@ -74,6 +77,12 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish (Widgets) failed with exit code
 $WidgetsTarget = Join-Path $PublishAppDir "Widgets"
 New-Item -ItemType Directory -Force -Path $WidgetsTarget | Out-Null
 Copy-Item (Join-Path $PublishWidgetsDir "*") $WidgetsTarget -Recurse -Force
+$WidgetsManifest = Join-Path $WidgetsTarget "AppxManifest.xml"
+if (Test-Path $WidgetsManifest) {
+    $wm = Get-Content $WidgetsManifest -Raw
+    $wm = [regex]::Replace($wm, '(<Identity\b[^>]*\bVersion=")[^"]+(")', "`${1}$AssemblyVer`${2}")
+    [System.IO.File]::WriteAllText($WidgetsManifest, $wm, [System.Text.UTF8Encoding]::new($false))
+}
 Copy-Item (Join-Path $PSScriptRoot "register-win11-widgets.ps1") (Join-Path $PublishAppDir "register-win11-widgets.ps1") -Force
 
 # Optional Authenticode signing when certificate environment variables are supplied

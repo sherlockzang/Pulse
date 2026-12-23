@@ -22,7 +22,10 @@ public sealed class FloatingWidgetConfig
 
 public sealed class PulsePreferences
 {
-    // Parity with macOS v2.6.2 PulsePreferences
+    private static readonly object SaveLock = new();
+
+    // Parity with macOS v3.2.1 PulsePreferences
+    public string? Language { get; set; }
     public string DisplayStyle { get; set; } = "dualCompact"; // dualCompact | singlePrimary | iconOnly | withTodayStats
     public bool ShowRemainingMode { get; set; } = true;
     public string TokenUnitStyle { get; set; } = "english";
@@ -32,7 +35,12 @@ public sealed class PulsePreferences
     public string Currency { get; set; } = "USD";
     public bool CompactTray { get; set; }
     public string TrayDensity { get; set; } = "standard"; // standard | compact | minimal
+    public string TrayIconStyle { get; set; } = "logo"; // logo | letters | none
+    public string TrayTodayStats { get; set; } = "tokensAndCost"; // tokensAndCost | tokens | cost
+    public string TraySymbol { get; set; } = "bars"; // bars | wave | gauge | ring
+    public List<string> TrayCodexAccounts { get; set; } = [];
     public Dictionary<string, bool> TrayAccountLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string>? DashboardOverviewLayout { get; set; }
     public bool SidebarHidden { get; set; }
     public bool ShowInspector { get; set; } = true;
     public bool QuickPanelTodayMode { get; set; }
@@ -53,10 +61,16 @@ public sealed class PulsePreferences
         ["claude"] = ["session"]
     };
 
+    public List<string> HiddenAntigravityPools { get; set; } = [];
     public string AntigravityPinnedPoolId { get; set; } = "gemini";
     public string AntigravityWatchFile { get; set; } = "";
     public bool CodexOnlineOptIn { get; set; } = true;
     public bool AutoAuthEnabled { get; set; } = true;
+    public bool ClaudeOnlineOptIn { get; set; }
+    public bool ClaudeReadUsageCache { get; set; }
+    public bool ClaudeDetectDesktop { get; set; }
+    public List<string> ClaudeExtraLogRoots { get; set; } = [];
+    public List<string>? CostSimTargets { get; set; }
     public bool SharingEnabled { get; set; }
     public string? CodexPinnedAccountId { get; set; }
     public Dictionary<string, string> CodexAccountNotes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -101,27 +115,54 @@ public sealed class PulsePreferences
     public static PulsePreferences Load()
     {
         var path = PulseDataPaths.SettingsPath();
-        if (!File.Exists(path)) return new PulsePreferences();
-        try
+        var hasEarlierData = File.Exists(path) || File.Exists(PulseDataPaths.DefaultDatabasePath());
+        PulsePreferences p;
+        if (!File.Exists(path))
         {
-            var p = JsonSerializer.Deserialize<PulsePreferences>(File.ReadAllBytes(path)) ?? new PulsePreferences();
-            p.Normalize();
-            return p;
+            p = new PulsePreferences();
         }
-        catch { return new PulsePreferences(); }
+        else
+        {
+            try
+            {
+                p = JsonSerializer.Deserialize<PulsePreferences>(File.ReadAllBytes(path)) ?? new PulsePreferences();
+            }
+            catch
+            {
+                p = new PulsePreferences();
+            }
+        }
+        p.Normalize(hasEarlierData);
+        return p;
     }
 
     public void Save()
     {
-        var path = PulseDataPaths.SettingsPath();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(this, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(tmp, path, true);
+        lock (SaveLock)
+        {
+            var path = PulseDataPaths.SettingsPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, path, true);
+        }
     }
 
-    private void Normalize()
+    public List<string> SnapshotTrackedProviders() { lock (SaveLock) return TrackedProviders.ToList(); }
+    public List<string> SnapshotTrayVisibleProviders() { lock (SaveLock) return TrayVisibleProviders.ToList(); }
+    public List<string> SnapshotProviderOrder() { lock (SaveLock) return ProviderOrder.ToList(); }
+    public List<string> SnapshotClaudeExtraRoots() { lock (SaveLock) return ClaudeExtraLogRoots.ToList(); }
+    public List<string> SnapshotHiddenAgPools() { lock (SaveLock) return HiddenAntigravityPools.ToList(); }
+
+    private void Normalize(bool hasEarlierData)
     {
+        if (string.IsNullOrWhiteSpace(Language))
+            Language = hasEarlierData ? "zh-Hans" : "system";
+        TrayCodexAccounts ??= [];
+        HiddenAntigravityPools ??= [];
+        ClaudeExtraLogRoots ??= [];
+        CustomPaths ??= new CustomDataPaths();
+        Alerts ??= AlertsConfig.DefaultOff;
         // Auto-migrate legacy DeepSeek balance pin to todayTokens (matching macOS v2.6.1)
         if (TrayMetrics.TryGetValue("deepseek", out var ds))
         {
@@ -136,6 +177,33 @@ public sealed class PulsePreferences
             if (!ProviderOrder.Contains(id)) ProviderOrder.Add(id);
         }
     }
+
+    public Pulse.Core.Localization.AppLanguage LanguageEnum =>
+        Pulse.Core.Localization.AppLanguageExtensions.Saved(Language, hasEarlierData: false);
+
+    public TrayIconStyle TrayIconStyleEnum => (TrayIconStyle ?? "").Trim().ToLowerInvariant() switch
+    {
+        "letters" => Domain.TrayIconStyle.Letters,
+        "none" => Domain.TrayIconStyle.None,
+        _ => Domain.TrayIconStyle.Logo
+    };
+
+    public TrayTodayStatsMode TrayTodayStatsEnum => (TrayTodayStats ?? "").Trim().ToLowerInvariant() switch
+    {
+        "tokens" => TrayTodayStatsMode.Tokens,
+        "cost" => TrayTodayStatsMode.Cost,
+        _ => TrayTodayStatsMode.TokensAndCost
+    };
+
+    public TraySymbolStyle TraySymbolEnum => (TraySymbol ?? "").Trim().ToLowerInvariant() switch
+    {
+        "wave" => TraySymbolStyle.Wave,
+        "gauge" => TraySymbolStyle.Gauge,
+        "ring" => TraySymbolStyle.Ring,
+        _ => TraySymbolStyle.Bars
+    };
+
+    public DashboardLayout OverviewLayout => DashboardLayout.Parse(DashboardOverviewLayout);
 
     public CurrencyCode CurrencyEnum => CurrencyCodeExtensions.Parse(Currency);
     public TokenUnitStyle TokenUnitEnum => TokenUnitStyleExtensions.Parse(TokenUnitStyle);

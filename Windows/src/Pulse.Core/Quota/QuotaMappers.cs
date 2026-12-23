@@ -485,7 +485,7 @@ public static class AntigravityQuotaMapper
 
 public static class OtherQuotaMappers
 {
-    public static IReadOnlyList<QuotaWindowSnapshot> FromClaudeOAuth(byte[] json, DateTimeOffset capturedAt)
+    public static IReadOnlyList<QuotaWindowSnapshot> FromClaudeOAuth(byte[] json, DateTimeOffset capturedAt, string sourceKind = "claude_oauth_api")
     {
         var outList = new List<QuotaWindowSnapshot>();
         try
@@ -507,7 +507,7 @@ public static class OtherQuotaMappers
                     ProviderId.Claude, acct, poolId, poolName, wid, wLabel, mins,
                     Math.Clamp(100 - used.Value, 0, 100), Math.Clamp(used.Value, 0, 100),
                     resetAt, string.IsNullOrWhiteSpace(planName) ? null : planName,
-                    null, null, null, null, "claude_oauth_api", capturedAt));
+                    null, null, null, null, sourceKind, capturedAt));
             }
             AddWin("five_hour", "claude", "Claude", "session", "5 小时", 300);
             AddWin("seven_day", "claude", "Claude", "weekly", "周额度", 10_080);

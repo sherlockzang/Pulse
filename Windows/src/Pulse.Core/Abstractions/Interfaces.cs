@@ -61,6 +61,10 @@ public interface IProviderPathResolver
     IReadOnlyList<string> GetDeepSeekSessionRoots();
     IReadOnlyList<string> GetClaudeProjectRoots();
     IReadOnlyList<string> GetClaudeCredentialFiles();
+    IReadOnlyList<string> GetClaudeDesktopSessionsRoots() => [];
+    IReadOnlyList<string> GetClaudeDesktopUsageHistoryFiles() => [];
+    IReadOnlyList<string> GetClaudeProfileFiles() => [];
+    bool IsClaudeDesktopInstalled() => false;
     IReadOnlyList<string> GetGeminiCliRoots();
     IReadOnlyList<string> GetOpenCodeDatabaseFiles();
     IReadOnlyList<string> GetCommandCodeProjectRoots();

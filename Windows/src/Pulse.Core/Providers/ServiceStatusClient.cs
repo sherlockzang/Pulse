@@ -102,14 +102,114 @@ public sealed class ServiceStatusClient
             if (resp.StatusCode is >= 200 and < 300)
             {
                 var text = System.Text.Encoding.UTF8.GetString(resp.Body);
-                if (text.Contains("Major Outage", StringComparison.OrdinalIgnoreCase))
-                    return new ProviderServiceStatus("deepseek", "DeepSeek", "outage", "服务中断", page, now);
-                if (text.Contains("Degraded", StringComparison.OrdinalIgnoreCase) || text.Contains("Partial Outage", StringComparison.OrdinalIgnoreCase))
-                    return new ProviderServiceStatus("deepseek", "DeepSeek", "degraded", "部分服务降级", page, now);
-                return new ProviderServiceStatus("deepseek", "DeepSeek", "operational", "运行正常", page, now);
+                var (status, detail) = DeepSeekHealth(text);
+                return new ProviderServiceStatus("deepseek", "DeepSeek", status, detail, page, now);
             }
         }
         catch { }
         return new ProviderServiceStatus("deepseek", "DeepSeek", "unknown", "无法检测状态", page, now);
+    }
+
+    /// <summary>
+    /// Parses DeepSeek status page's embedded Next.js flight payload (`active_changes` array).
+    /// Substring checks elsewhere produce false positives because page labels and past incidents always contain "degraded".
+    /// </summary>
+    public static (string Status, string Detail) DeepSeekHealth(string page)
+    {
+        const string open = "self.__next_f.push([1,\"";
+        const string close = "\"])</script>";
+        var combined = new System.Text.StringBuilder();
+        var pos = 0;
+        while (pos < page.Length)
+        {
+            var start = page.IndexOf(open, pos, StringComparison.Ordinal);
+            if (start < 0) break;
+            start += open.Length;
+            var end = page.IndexOf(close, start, StringComparison.Ordinal);
+            if (end < 0) break;
+            var slice = page[start..end];
+            try
+            {
+                var decoded = JsonSerializer.Deserialize<string>("\"" + slice + "\"");
+                if (decoded is not null) combined.Append(decoded);
+            }
+            catch { }
+            pos = end + close.Length;
+        }
+
+        var data = combined.ToString();
+        const string marker = "\"active_changes\":[";
+        var keyIdx = data.IndexOf(marker, StringComparison.Ordinal);
+        if (keyIdx < 0) return ("unknown", "无法检测状态");
+        var arrayStart = keyIdx + marker.Length - 1;
+        var jsonSlice = ExtractBalancedArray(data, arrayStart);
+        if (jsonSlice is null) return ("unknown", "无法检测状态");
+
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonSlice);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return ("unknown", "无法检测状态");
+
+            string? maintTitle = null;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var st = CodexQuotaMapper.GetString(item, "status") ?? "";
+                if (st is "resolved" or "completed" or "cancelled" or "scheduled") continue;
+                var type = CodexQuotaMapper.GetString(item, "type") ?? "";
+                var title = CodexQuotaMapper.GetString(item, "title") ?? "";
+                if (type != "maintenance")
+                {
+                    var isOutage = false;
+                    if (item.TryGetProperty("affected_components", out var comps) && comps.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var comp in comps.EnumerateArray())
+                        {
+                            if (string.Equals(CodexQuotaMapper.GetString(comp, "status"), "full_outage", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isOutage = true;
+                                break;
+                            }
+                        }
+                    }
+                    return (isOutage ? "outage" : "degraded", string.IsNullOrWhiteSpace(title) ? (isOutage ? "服务中断" : "部分服务降级") : title);
+                }
+                maintTitle ??= title;
+            }
+            return maintTitle is not null
+                ? ("maintenance", string.IsNullOrWhiteSpace(maintTitle) ? "维护中" : maintTitle)
+                : ("operational", "运行正常");
+        }
+        catch { return ("unknown", "无法检测状态"); }
+    }
+
+    private static string? ExtractBalancedArray(string text, int startIndex)
+    {
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = startIndex; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (inString)
+            {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            switch (c)
+            {
+                case '"': inString = true; break;
+                case '[':
+                case '{': depth++; break;
+                case ']':
+                case '}':
+                    depth--;
+                    if (depth == 0) return text[startIndex..(i + 1)];
+                    break;
+            }
+        }
+        return null;
     }
 }

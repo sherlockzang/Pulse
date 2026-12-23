@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
-    <Version>3.0.0-beta.1</Version>
-    <AssemblyVersion>3.0.0.20</AssemblyVersion>
-    <FileVersion>3.0.0.20</FileVersion>
-    <InformationalVersion>3.0.0-beta.1+build.20</InformationalVersion>
+    <Version>3.2.1-beta.1</Version>
+    <AssemblyVersion>3.2.1.29</AssemblyVersion>
+    <FileVersion>3.2.1.29</FileVersion>
+    <InformationalVersion>3.2.1-beta.1+build.29</InformationalVersion>
     <LangVersion>12.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

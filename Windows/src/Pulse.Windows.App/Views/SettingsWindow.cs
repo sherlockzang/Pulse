@@ -6,6 +6,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Pulse.Core.Domain;
+using Pulse.Core.Localization;
+using Pulse.Core.Providers;
 using Pulse.Core.Widgets;
 using Pulse.Windows.App.FloatingWidgets;
 using Pulse.Windows.App.State;
@@ -131,6 +133,30 @@ public sealed class SettingsWindow : Window
         }
     }
 
+    public void ApplyLanguage()
+    {
+        if (_isClosed) return;
+        foreach (var obj in _nav.MenuItems)
+        {
+            if (obj is NavigationViewItem item && item.Tag is string tag)
+            {
+                item.Content = tag switch
+                {
+                    "general" => PulseLocalization.L("通用"),
+                    "tray" => PulseLocalization.L("托盘与快速面板"),
+                    "widgets" => PulseLocalization.L("桌面小组件"),
+                    "sources" => PulseLocalization.L("数据源与 WSL"),
+                    "pricing" => PulseLocalization.L("模型价格"),
+                    "alerts" => PulseLocalization.L("通知提醒"),
+                    "updates" => PulseLocalization.L("软件更新"),
+                    "about" => PulseLocalization.L("关于与致谢"),
+                    _ => item.Content
+                };
+            }
+        }
+        Render();
+    }
+
     public void NavigateTo(string? section)
     {
         ParseSection(section);
@@ -220,6 +246,20 @@ public sealed class SettingsWindow : Window
             _state.SavePreferences();
         };
         p.Children.Add(unitBox);
+
+        var langBox = new ComboBox
+        {
+            Header = PulseLocalization.L("语言 / Language"),
+            ItemsSource = new[] { AppLanguage.System.Label(), AppLanguage.Chinese.Label(), AppLanguage.English.Label() },
+            SelectedIndex = _state.Preferences.LanguageEnum switch { AppLanguage.Chinese => 1, AppLanguage.English => 2, _ => 0 }
+        };
+        langBox.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            var chosen = langBox.SelectedIndex switch { 1 => AppLanguage.Chinese, 2 => AppLanguage.English, _ => AppLanguage.System };
+            _state.SetLanguage(chosen);
+        };
+        p.Children.Add(langBox);
 
         var shareToggle = new ToggleSwitch { Header = "导出只读 usage.json（不含密钥与对话内容）", IsOn = _state.Preferences.SharingEnabled };
         shareToggle.Toggled += (_, _) =>
@@ -321,6 +361,44 @@ public sealed class SettingsWindow : Window
         };
         p.Children.Add(densityBox);
 
+        var iconStyleBox = new ComboBox
+        {
+            Header = PulseLocalization.L("托盘图标样式"),
+            ItemsSource = new[] { PulseLocalization.L("品牌标志"), PulseLocalization.L("字母缩写"), PulseLocalization.L("仅文字") },
+            SelectedIndex = _state.Preferences.TrayIconStyleEnum switch { TrayIconStyle.Letters => 1, TrayIconStyle.None => 2, _ => 0 }
+        };
+        iconStyleBox.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            _state.Preferences.TrayIconStyle = iconStyleBox.SelectedIndex switch { 1 => "letters", 2 => "none", _ => "logo" };
+            _state.SavePreferences();
+        };
+        var todayStatsBox = new ComboBox
+        {
+            Header = PulseLocalization.L("今日统计显示"),
+            ItemsSource = new[] { PulseLocalization.L("Token 与费用"), PulseLocalization.L("仅 Token"), PulseLocalization.L("仅费用") },
+            SelectedIndex = _state.Preferences.TrayTodayStatsEnum switch { TrayTodayStatsMode.Tokens => 1, TrayTodayStatsMode.Cost => 2, _ => 0 }
+        };
+        todayStatsBox.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            _state.Preferences.TrayTodayStats = todayStatsBox.SelectedIndex switch { 1 => "tokens", 2 => "cost", _ => "tokensAndCost" };
+            _state.SavePreferences();
+        };
+        var symbolBox = new ComboBox
+        {
+            Header = PulseLocalization.L("托盘符号风格"),
+            ItemsSource = new[] { PulseLocalization.L("柱状条"), PulseLocalization.L("波形"), PulseLocalization.L("仪表"), PulseLocalization.L("圆环") },
+            SelectedIndex = _state.Preferences.TraySymbolEnum switch { TraySymbolStyle.Wave => 1, TraySymbolStyle.Gauge => 2, TraySymbolStyle.Ring => 3, _ => 0 }
+        };
+        symbolBox.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            _state.Preferences.TraySymbol = symbolBox.SelectedIndex switch { 1 => "wave", 2 => "gauge", 3 => "ring", _ => "bars" };
+            _state.SavePreferences();
+        };
+        p.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { iconStyleBox, todayStatsBox, symbolBox } });
+
         acctToggle.Toggled += (_, _) =>
         {
             if (_isBinding) return;
@@ -349,12 +427,18 @@ public sealed class SettingsWindow : Window
         };
         p.Children.Add(previewCard);
 
-        p.Children.Add(new TextBlock { Text = "追踪与常显平台", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
-        foreach (var pid in ProviderIdExtensions.All.Where(x => x != ProviderId.Doubao))
+        p.Children.Add(new TextBlock { Text = PulseLocalization.L("追踪、常显与卡片顺序"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+        var orderedProviders = _state.Preferences.SnapshotProviderOrder()
+            .Select(ProviderIdExtensions.Parse)
+            .Where(x => x.HasValue && x.Value != ProviderId.Doubao)
+            .Select(x => x!.Value)
+            .ToList();
+        for (var idx = 0; idx < orderedProviders.Count; idx++)
         {
+            var pid = orderedProviders[idx];
             var idStr = pid.ToIdString();
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-            var tr = new CheckBox { Content = $"{pid.DisplayName()} · 追踪", IsChecked = _state.Preferences.TrackedProviders.Contains(idStr), Width = 200 };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            var tr = new CheckBox { Content = $"{pid.DisplayName()} · {PulseLocalization.L("追踪")}", IsChecked = _state.Preferences.TrackedProviders.Contains(idStr), Width = 200 };
             tr.Click += (_, _) =>
             {
                 if (tr.IsChecked == true && !_state.Preferences.TrackedProviders.Contains(idStr)) _state.Preferences.TrackedProviders.Add(idStr);
@@ -362,7 +446,7 @@ public sealed class SettingsWindow : Window
                 _state.SavePreferences();
                 RefreshPreviewInPlace();
             };
-            var pin = new CheckBox { Content = "快速面板常显", IsChecked = _state.Preferences.TrayVisibleProviders.Contains(idStr) };
+            var pin = new CheckBox { Content = PulseLocalization.L("快速面板常显"), IsChecked = _state.Preferences.TrayVisibleProviders.Contains(idStr), Width = 140 };
             pin.Click += (_, _) =>
             {
                 if (pin.IsChecked == true && !_state.Preferences.TrayVisibleProviders.Contains(idStr)) _state.Preferences.TrayVisibleProviders.Add(idStr);
@@ -370,8 +454,37 @@ public sealed class SettingsWindow : Window
                 _state.SavePreferences();
                 RefreshPreviewInPlace();
             };
-            row.Children.Add(tr); row.Children.Add(pin);
+            var upBtn = new Button { Content = "↑", FontSize = 11, Padding = new Thickness(6, 2, 6, 2), IsEnabled = idx > 0 };
+            var dnBtn = new Button { Content = "↓", FontSize = 11, Padding = new Thickness(6, 2, 6, 2), IsEnabled = idx < orderedProviders.Count - 1 };
+            var captured = pid;
+            upBtn.Click += (_, _) => { _state.MoveProviderOrder(captured, -1); Render(); };
+            dnBtn.Click += (_, _) => { _state.MoveProviderOrder(captured, 1); Render(); };
+            row.Children.Add(tr); row.Children.Add(pin); row.Children.Add(upBtn); row.Children.Add(dnBtn);
             p.Children.Add(row);
+        }
+
+        if (_state.CodexAccounts.Accounts.Count > 1)
+        {
+            p.Children.Add(new TextBlock { Text = PulseLocalization.L("托盘显示的 Codex 账号"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+            foreach (var acct in _state.CodexAccounts.Accounts)
+            {
+                var aid = acct.Id;
+                var cb = new CheckBox
+                {
+                    Content = $"{acct.DisplayName(_state.Preferences.CodexAccountNotes)} ({acct.ShortId})",
+                    IsChecked = _state.Preferences.TrayCodexAccounts.Count == 0 || _state.Preferences.TrayCodexAccounts.Contains(aid, StringComparer.OrdinalIgnoreCase)
+                };
+                cb.Click += (_, _) =>
+                {
+                    var list = _state.Preferences.TrayCodexAccounts.ToList();
+                    if (cb.IsChecked == true && !list.Contains(aid, StringComparer.OrdinalIgnoreCase)) list.Add(aid);
+                    else if (cb.IsChecked == false) list.RemoveAll(x => string.Equals(x, aid, StringComparison.OrdinalIgnoreCase));
+                    _state.Preferences.TrayCodexAccounts = list;
+                    _state.SavePreferences();
+                    RefreshPreviewInPlace();
+                };
+                p.Children.Add(cb);
+            }
         }
         return p;
     }
@@ -395,8 +508,9 @@ public sealed class SettingsWindow : Window
             {
                 var script = Path.Combine(AppContext.BaseDirectory, "register-win11-widgets.ps1");
                 if (!File.Exists(script)) { regStatus.Text = "未找到 register-win11-widgets.ps1（便携版请从发布包运行）"; return; }
-                global::System.Diagnostics.Process.Start(new global::System.Diagnostics.ProcessStartInfo("pwsh.exe", $"-ExecutionPolicy Bypass -File \"{script}\"") { UseShellExecute = true });
-                regStatus.Text = "已启动注册脚本…";
+                var shell = _state.Runner.FindExecutable("pwsh") ?? "powershell.exe";
+                global::System.Diagnostics.Process.Start(new global::System.Diagnostics.ProcessStartInfo(shell, $"-ExecutionPolicy Bypass -File \"{script}\"") { UseShellExecute = true });
+                regStatus.Text = PulseLocalization.L("已启动系统小组件注册（需要开发者模式）");
             }
             catch (Exception ex) { regStatus.Text = $"启动失败：{ex.Message}"; }
         };
@@ -470,6 +584,98 @@ public sealed class SettingsWindow : Window
         var codexOnline = new ToggleSwitch { Header = "Codex · 只读查询实时额度与重置卡（不兑换、不改写登录信息）", IsOn = _state.Preferences.CodexOnlineOptIn };
         codexOnline.Toggled += (_, _) => { _state.Preferences.CodexOnlineOptIn = codexOnline.IsOn; _state.SavePreferences(); };
         p.Children.Add(codexOnline);
+
+        // Claude Code & Desktop data sources (v3.2.0 — online defaults OFF)
+        p.Children.Add(new TextBlock { Text = "Claude Code / Claude Desktop", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        var claudeOnline = new ToggleSwitch { Header = PulseLocalization.L("允许 Claude 在线额度查询"), IsOn = _state.Preferences.ClaudeOnlineOptIn };
+        claudeOnline.Toggled += (_, _) => { _state.Preferences.ClaudeOnlineOptIn = claudeOnline.IsOn; _state.SavePreferences(); _ = _state.RefreshProviderAsync(ProviderId.Claude, true); };
+        var claudeDesktop = new ToggleSwitch { Header = PulseLocalization.L("检测 Claude Desktop 会话"), IsOn = _state.Preferences.ClaudeDetectDesktop };
+        claudeDesktop.Toggled += (_, _) => { _state.Preferences.ClaudeDetectDesktop = claudeDesktop.IsOn; _state.SavePreferences(); _ = _state.RefreshProviderAsync(ProviderId.Claude, true); };
+        var claudeCache = new ToggleSwitch { Header = PulseLocalization.L("读取本机额度缓存"), IsOn = _state.Preferences.ClaudeReadUsageCache };
+        claudeCache.Toggled += (_, _) => { _state.Preferences.ClaudeReadUsageCache = claudeCache.IsOn; _state.SavePreferences(); _ = _state.RefreshProviderAsync(ProviderId.Claude, true); };
+        var copySlBtn = new Button { Content = PulseLocalization.L("复制 StatusLine 配置") };
+        var slStatus = new TextBlock { FontSize = 11, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+        copySlBtn.Click += (_, _) =>
+        {
+            var exe = Environment.ProcessPath ?? "Pulse.exe";
+            var json = $"{{\n  \"statusLine\": {{\n    \"type\": \"command\",\n    \"command\": \"\\\"{exe.Replace("\\", "\\\\")}\\\" --claude-statusline\"\n  }}\n}}";
+            try
+            {
+                var dp = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(json);
+                global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                slStatus.Text = PulseLocalization.L("已复制配置");
+            }
+            catch { }
+        };
+        p.Children.Add(claudeOnline);
+        p.Children.Add(claudeDesktop);
+        p.Children.Add(claudeCache);
+        p.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { copySlBtn, slStatus } });
+
+        // Claude extra log directories
+        var extraRoots = _state.Preferences.SnapshotClaudeExtraRoots();
+        var addRootBox = new TextBox { Header = PulseLocalization.L("额外 Claude 日志目录"), PlaceholderText = @"例如：D:\logs\claude-projects", MinWidth = 280 };
+        var addRootBtn = new Button { Content = PulseLocalization.L("添加"), VerticalAlignment = VerticalAlignment.Bottom };
+        addRootBtn.Click += (_, _) =>
+        {
+            var val = addRootBox.Text.Trim();
+            if (string.IsNullOrEmpty(val)) return;
+            if (!_state.Preferences.ClaudeExtraLogRoots.Contains(val, StringComparer.OrdinalIgnoreCase))
+            {
+                _state.Preferences.ClaudeExtraLogRoots.Add(val);
+                _state.SavePreferences();
+                Render();
+            }
+        };
+        p.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { addRootBox, addRootBtn } });
+        foreach (var root in extraRoots)
+        {
+            var rVal = root;
+            var rmBtn = new Button { Content = PulseLocalization.L("移除"), FontSize = 11, Padding = new Thickness(8, 2, 8, 2) };
+            rmBtn.Click += (_, _) =>
+            {
+                _state.Preferences.ClaudeExtraLogRoots.RemoveAll(x => string.Equals(x, rVal, StringComparison.OrdinalIgnoreCase));
+                _state.SavePreferences();
+                Render();
+            };
+            p.Children.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { new TextBlock { Text = rVal, FontSize = 11, Opacity = 0.78, VerticalAlignment = VerticalAlignment.Center }, rmBtn }
+            });
+        }
+
+        // Antigravity quota pool visibility toggles
+        p.Children.Add(new TextBlock { Text = PulseLocalization.L("Antigravity 显示额度池"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        var hiddenPools = _state.Preferences.SnapshotHiddenAgPools();
+        var poolRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
+        foreach (var (poolId, poolLabel) in new[] { ("gemini", "Gemini"), ("3p", "Claude / GPT"), ("argon", "Argon") })
+        {
+            var id = poolId;
+            var pcb = new CheckBox { Content = poolLabel, IsChecked = !hiddenPools.Contains(id, StringComparer.OrdinalIgnoreCase) };
+            pcb.Click += (_, _) => _state.ToggleAntigravityPool(id, pcb.IsChecked == true);
+            poolRow.Children.Add(pcb);
+        }
+        p.Children.Add(poolRow);
+
+        // Custom data directories (persisted in Preferences.CustomPaths)
+        p.Children.Add(new TextBlock { Text = PulseLocalization.L("自定义数据目录（留空则自动发现）"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        var cp = _state.Preferences.CustomPaths;
+        TextBox PathField(string header, string? value, Action<string?> assign)
+        {
+            var tb = new TextBox { Header = header, Text = value ?? "", PlaceholderText = "" };
+            tb.LostFocus += (_, _) => { assign(string.IsNullOrWhiteSpace(tb.Text) ? null : tb.Text.Trim()); _state.Preferences.Save(); };
+            return tb;
+        }
+        p.Children.Add(PathField(PulseLocalization.L("Codex 主目录"), cp.CodexHome, v => cp.CodexHome = v));
+        p.Children.Add(PathField(PulseLocalization.L("Antigravity 主目录"), cp.AntigravityHome, v => cp.AntigravityHome = v));
+        p.Children.Add(PathField(PulseLocalization.L("DeepSeek (DSH) 主目录"), cp.DeepSeekHome, v => cp.DeepSeekHome = v));
+        p.Children.Add(PathField(PulseLocalization.L("Claude 主目录"), cp.ClaudeHome, v => cp.ClaudeHome = v));
+        p.Children.Add(PathField(PulseLocalization.L("Gemini 主目录"), cp.GeminiHome, v => cp.GeminiHome = v));
+        p.Children.Add(PathField(PulseLocalization.L("OpenCode 主目录"), cp.OpenCodeHome, v => cp.OpenCodeHome = v));
+        p.Children.Add(PathField(PulseLocalization.L("agy CLI 路径"), cp.AgyCliPath, v => cp.AgyCliPath = v));
 
         var wslBox = new ComboBox { Header = "WSL 扫描模式", ItemsSource = new[] { "自动合并（Windows 原生 + WSL）", "仅 Windows 原生目录", "仅 WSL 发行版" } };
         wslBox.SelectedIndex = _state.Preferences.WslMode switch { WslScanMode.WindowsOnly => 1, WslScanMode.WslOnly => 2, _ => 0 };
@@ -562,9 +768,9 @@ public sealed class SettingsWindow : Window
         p.Children.Add(TitleBlock("模型价格与自定义覆盖"));
 
         var modelBox = new TextBox { Header = "模型名称", Text = _pricingDraft ?? "", PlaceholderText = "如 codex-auto-review" };
-        var inBox = new TextBox { Header = "输入 ($/MTok)", Text = "0" };
-        var outBox = new TextBox { Header = "输出 ($/MTok)", Text = "0" };
-        var crBox = new TextBox { Header = "缓存读 ($/MTok)", Text = "0" };
+        var inBox = new TextBox { Header = "输入 ($/MTok)", Text = "0", MinWidth = 120 };
+        var outBox = new TextBox { Header = "输出 ($/MTok)", Text = "0", MinWidth = 120 };
+        var crBox = new TextBox { Header = "缓存读 ($/MTok)", Text = "0", MinWidth = 120 };
         var saveBtn = new Button { Content = "保存自定义价格" };
         saveBtn.Click += async (_, _) =>
         {
@@ -628,10 +834,53 @@ public sealed class SettingsWindow : Window
         l5.Click += (_, _) => Save(_state.Preferences.Alerts with { Low5Enabled = l5.IsChecked == true });
         var br = new CheckBox { Content = "预测消耗过快提醒（早于重置耗尽）", IsChecked = cfg.PredictiveBurnRateEnabled };
         br.Click += (_, _) => Save(_state.Preferences.Alerts with { PredictiveBurnRateEnabled = br.IsChecked == true });
-        var rr = new CheckBox { Content = "额度重置恢复提醒（1 小时冷却）", IsChecked = cfg.ResetRecoveryEnabled };
+        var rr = new CheckBox { Content = PulseLocalization.L("额度恢复时提醒"), IsChecked = cfg.ResetRecoveryEnabled };
         rr.Click += (_, _) => Save(_state.Preferences.Alerts with { ResetRecoveryEnabled = rr.IsChecked == true });
+        var recLow = new CheckBox { Content = PulseLocalization.L("仅在额度曾经偏低后提醒恢复"), IsChecked = cfg.RecoveryOnlyAfterLow };
+        recLow.Click += (_, _) => Save(_state.Preferences.Alerts with { RecoveryOnlyAfterLow = recLow.IsChecked == true });
 
-        p.Children.Add(master); p.Children.Add(l20); p.Children.Add(l5); p.Children.Add(br); p.Children.Add(rr);
+        var leadBox = new ComboBox
+        {
+            Header = PulseLocalization.L("提醒时机"),
+            ItemsSource = new[] { ExhaustionLead.Early.Title(), ExhaustionLead.Late.Title() },
+            SelectedIndex = cfg.ExhaustionLead == ExhaustionLead.Late ? 1 : 0
+        };
+        leadBox.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            Save(_state.Preferences.Alerts with { ExhaustionLead = leadBox.SelectedIndex == 1 ? ExhaustionLead.Late : ExhaustionLead.Early });
+        };
+
+        var unusual = new CheckBox { Content = PulseLocalization.L("用量异常时提醒"), IsChecked = cfg.UnusualUsageEnabled };
+        unusual.Click += (_, _) => Save(_state.Preferences.Alerts with { UnusualUsageEnabled = unusual.IsChecked == true });
+        var unusualLevel = new ComboBox
+        {
+            Header = PulseLocalization.L("异常阈值"),
+            ItemsSource = new[] { UnusualUsageLevel.High.Title(), UnusualUsageLevel.Highest.Title() },
+            SelectedIndex = cfg.UnusualUsageLevel == UnusualUsageLevel.Highest ? 1 : 0
+        };
+        unusualLevel.SelectionChanged += (_, _) =>
+        {
+            if (_isBinding) return;
+            Save(_state.Preferences.Alerts with { UnusualUsageLevel = unusualLevel.SelectedIndex == 1 ? UnusualUsageLevel.Highest : UnusualUsageLevel.High });
+        };
+
+        var testBtn = new Button { Content = PulseLocalization.L("发送测试通知") };
+        var testStatus = new TextBlock { FontSize = 11, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+        testBtn.Click += (_, _) => { _state.SendTestAlert(); testStatus.Text = PulseLocalization.L("已发送测试通知"); };
+
+        p.Children.Add(master); p.Children.Add(l20); p.Children.Add(l5); p.Children.Add(br); p.Children.Add(leadBox);
+        p.Children.Add(rr); p.Children.Add(recLow); p.Children.Add(unusual); p.Children.Add(unusualLevel);
+        p.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { testBtn, testStatus } });
+
+        p.Children.Add(new TextBlock { Text = PulseLocalization.L("最近提醒记录"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+        if (_state.RecentAlerts.Count == 0)
+            p.Children.Add(new TextBlock { Text = PulseLocalization.L("暂无提醒记录"), FontSize = 12, Opacity = 0.65 });
+        else
+        {
+            foreach (var a in _state.RecentAlerts.Take(10))
+                p.Children.Add(new TextBlock { Text = $"{a.Date.ToLocalTime():MM-dd HH:mm} · {a.Provider.DisplayName()} · {a.Kind.Title()}", FontSize = 12, Opacity = 0.8 });
+        }
         return p;
     }
 
@@ -697,7 +946,8 @@ public sealed class SettingsWindow : Window
     {
         var p = new StackPanel { Spacing = 10 };
         p.Children.Add(TitleBlock("关于 Pulse for Windows"));
-        p.Children.Add(new TextBlock { Text = $"Pulse for Windows v{_state.Updater.CurrentVersion} (Build 20)", FontSize = 14, FontWeight = FontWeights.SemiBold });
+        var buildNum = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.Revision ?? 29;
+        p.Children.Add(new TextBlock { Text = $"Pulse for Windows v{_state.Updater.CurrentVersion} (Build {buildNum})", FontSize = 14, FontWeight = FontWeights.SemiBold });
         p.Children.Add(new TextBlock { Text = "纯原生 C# 12 + .NET 8 + WinUI 3 + Fluent Design 应用。零 Electron、零 Chromium、零 Node.js 常驻服务。", FontSize = 12, Opacity = 0.78 });
         p.Children.Add(new TextBlock { Text = "开源致谢（MIT / BSD / Apache）：\n• AI Token Meter (prefect12/codex-token-meter) — MIT\n• AI Usage (burakgon/ai-usage-menubar) — MIT\n• TokenTracker v1.5.62 (xiufengsun/TokenTracker) — MIT（趋势统计与 Credit 预算规则参考）\n• Velopack — MIT\n• ZstdSharp.Port — MIT\n• Microsoft.Data.Sqlite / Windows App SDK — MIT", FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
         return p;

@@ -9,84 +9,209 @@ namespace Pulse.Core.Providers;
 
 public sealed class ClaudeProviderAdapter : IProviderAdapter
 {
+    private static readonly TimeSpan MinOAuthInterval = TimeSpan.FromSeconds(60);
+    private static readonly int[] ErrorBackoffSeconds = [60, 120, 300, 900];
+
     private readonly PulseSqliteStore _store;
     private readonly IProviderPathResolver _paths;
     private readonly IPulseHttpClient _http;
-    private readonly Func<bool> _autoAuthEnabled;
-    private DateTimeOffset? _lastOAuthAt;
+    private readonly Func<bool> _onlineEnabled;
+    private readonly Func<ClaudeSourceOptions> _sourceOptions;
+    private readonly string? _statusLineDataDir;
+
+    private DateTimeOffset? _lastOAuthAttempt;
+    private DateTimeOffset? _backoffUntil;
+    private int _failures;
+    private (string Token, int Status)? _rejected;
 
     public ProviderId ProviderId => ProviderId.Claude;
 
-    public ClaudeProviderAdapter(PulseSqliteStore store, IProviderPathResolver paths, IPulseHttpClient http, Func<bool> autoAuthEnabled)
+    public ClaudeProviderAdapter(
+        PulseSqliteStore store,
+        IProviderPathResolver paths,
+        IPulseHttpClient http,
+        Func<bool> onlineEnabled,
+        Func<ClaudeSourceOptions>? sourceOptions = null,
+        string? statusLineDataDir = null)
     {
         _store = store;
         _paths = paths;
         _http = http;
-        _autoAuthEnabled = autoAuthEnabled;
+        _onlineEnabled = onlineEnabled;
+        _sourceOptions = sourceOptions ?? (() => new ClaudeSourceOptions());
+        _statusLineDataDir = statusLineDataDir;
     }
 
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
     {
-        // 1. Local JSONL logs
-        var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
-        var filesFound = 0;
-        foreach (var root in _paths.GetClaudeProjectRoots())
+        var options = _sourceOptions();
+        var probe = await Task.Run(() => ClaudeSourceDiscovery.Probe(_paths, options), ct).ConfigureAwait(false);
+        var sync = await UsageLogSync.ReadAsync(probe.JsonlFiles, ProviderId.Claude, _store, path =>
         {
-            if (!Directory.Exists(root)) continue;
-            foreach (var file in Directory.EnumerateFiles(root, "*.jsonl", opts))
-            {
-                filesFound++;
-                try
-                {
-                    var prev = await _store.FetchCursorAsync(file, ct).ConfigureAwait(false);
-                    var res = ClaudeJsonlParser.ParseFile(file, prev, _paths);
-                    if (res is null) continue;
-                    if (res.Value.Events.Count > 0) await _store.UpsertUsageEventsAsync(res.Value.Events, ct).ConfigureAwait(false);
-                    await _store.UpsertCursorAsync(res.Value.NewCursor, ct).ConfigureAwait(false);
-                }
-                catch { }
-            }
-        }
+            var res = ClaudeJsonlParser.ParseFile(path, null, _paths);
+            return res?.Events ?? [];
+        }, ct).ConfigureAwait(false);
 
-        // 2. Read-only OAuth usage (strict 15-minute floor)
-        if (_autoAuthEnabled() && (_lastOAuthAt is null || (now - _lastOAuthAt.Value).TotalSeconds >= 900))
-        {
-            var token = ReadClaudeAccessToken();
-            if (!string.IsNullOrEmpty(token))
-            {
-                _lastOAuthAt = now;
-                try
-                {
-                    var headers = new Dictionary<string, string>
-                    {
-                        ["Authorization"] = $"Bearer {token}",
-                        ["anthropic-beta"] = "oauth-2025-04-20",
-                        ["User-Agent"] = "claude-cli/2.1.318 (external, cli)"
-                    };
-                    var resp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri("https://api.anthropic.com/api/oauth/usage?cedar_ember=1"), headers, null, 12), ct).ConfigureAwait(false);
-                    if (resp.StatusCode is >= 200 and < 300)
-                    {
-                        var wins = OtherQuotaMappers.FromClaudeOAuth(resp.Body, now);
-                        if (wins.Count > 0)
-                            return new ProviderFetchResult(ProviderId.Claude, ProviderHealthStatus.Normal, "Claude OAuth 实时额度", wins);
-                    }
-                }
-                catch { }
-            }
-        }
-
-        var cached = await _store.FetchLatestQuotaSnapshotsAsync(ProviderId.Claude, ct).ConfigureAwait(false);
-        if (cached.Count > 0)
-            return new ProviderFetchResult(ProviderId.Claude, ProviderHealthStatus.Normal, "Claude 额度快照", cached);
-
-        return new ProviderFetchResult(
-            ProviderId.Claude,
-            filesFound > 0 ? ProviderHealthStatus.Normal : ProviderHealthStatus.Disconnected,
-            filesFound > 0 ? "本地 JSONL 日志" : "未检测到 Claude Code 数据",
-            []);
+        var issue = UsageLogSummary.Issue("Claude", sync.Errors);
+        var localNote = $"{probe.Summary}，本次更新 {sync.Parsed} 个（解析 {sync.Events} 条）。{issue ?? ""}本地统计仅用于用量与估算费用，不代表订阅额度。";
+        var result = await ReadQuotaAsync(now, options, probe, localNote, ct).ConfigureAwait(false);
+        return result with { UsageIssue = issue, PacesItself = true };
     }
 
-    private string? ReadClaudeAccessToken()
+    private async Task<ProviderFetchResult> ReadQuotaAsync(
+        DateTimeOffset now, ClaudeSourceOptions options, ClaudeSourceProbe probe, string localNote, CancellationToken ct)
+    {
+        var readings = new List<QuotaWindowSnapshot>();
+        readings.AddRange(ClaudeStatusLine.Windows(now, _statusLineDataDir));
+
+        if (options.ReadUsageCache)
+        {
+            foreach (var profilePath in _paths.GetClaudeProfileFiles())
+            {
+                if (!File.Exists(profilePath)) continue;
+                try
+                {
+                    var profileBytes = await File.ReadAllBytesAsync(profilePath, ct).ConfigureAwait(false);
+                    readings.AddRange(ClaudeUsageCache.Windows(profileBytes, now));
+                    foreach (var histPath in _paths.GetClaudeDesktopUsageHistoryFiles())
+                        readings.AddRange(ClaudeDesktopUsage.Windows(histPath, profileBytes, now));
+                }
+                catch { }
+            }
+        }
+
+        var (outcome, onlineWindows) = await FetchOnlineQuotaAsync(now, ct).ConfigureAwait(false);
+        readings.AddRange(onlineWindows);
+
+        var stored = await _store.FetchLatestQuotaSnapshotsAsync(ProviderId.Claude, ct).ConfigureAwait(false);
+        readings.AddRange(stored);
+
+        var note = localNote + " 在线额度：" + outcome.Message + "。";
+        var windows = ClaudeQuotaMerge.Newest(readings, now);
+        var main = windows.Where(w => w.PoolId == "claude").ToList();
+        var refPool = main.Count > 0 ? main : windows;
+
+        if (refPool.Count > 0)
+        {
+            var latest = refPool.OrderByDescending(w => w.CapturedAt).First();
+            var oldest = refPool.Min(w => w.CapturedAt);
+            var fresh = (now - oldest) <= ClaudeStatusResolver.CacheFreshness;
+            TimeSpan? retry = outcome.Kind == ClaudeQuotaOutcomeKind.RateLimited && outcome.Timestamp.HasValue && outcome.Timestamp.Value > now
+                ? outcome.Timestamp.Value - now
+                : null;
+            var errMsg = fresh ? null : await BuildStaleMessageAsync(latest, outcome, ct).ConfigureAwait(false);
+            return new ProviderFetchResult(
+                ProviderId.Claude,
+                fresh ? ProviderHealthStatus.Normal : ProviderHealthStatus.Stale,
+                BuildSourceLabel(latest, fresh, probe.State == ClaudeLocalSourceState.Ready),
+                windows,
+                retry,
+                errMsg,
+                note);
+        }
+
+        if (outcome.Kind == ClaudeQuotaOutcomeKind.Unauthorized)
+            return new ProviderFetchResult(ProviderId.Claude, ProviderHealthStatus.PermissionDenied, "Claude OAuth", [], ErrorMessage: outcome.Message, DiagnosticsJson: note);
+
+        if (probe.State == ClaudeLocalSourceState.Ready)
+            return new ProviderFetchResult(ProviderId.Claude, ProviderHealthStatus.Normal, "Claude Code 本地日志（仅用量统计）", [], ErrorMessage: outcome.Message, DiagnosticsJson: note);
+
+        var (status, msg) = ClaudeStatusResolver.Unavailable(probe, outcome, options);
+        return new ProviderFetchResult(ProviderId.Claude, status, "Claude Code", [], ErrorMessage: msg, DiagnosticsJson: note);
+    }
+
+    private async Task<(ClaudeQuotaOutcome Outcome, IReadOnlyList<QuotaWindowSnapshot> Windows)> FetchOnlineQuotaAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        if (!_onlineEnabled()) return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.Disabled), []);
+        if (_backoffUntil.HasValue && now < _backoffUntil.Value)
+            return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.RateLimited, _backoffUntil.Value), []);
+        if (_lastOAuthAttempt.HasValue && (now - _lastOAuthAttempt.Value) < MinOAuthInterval)
+            return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.Throttled, _lastOAuthAttempt.Value + MinOAuthInterval), []);
+
+        var login = ReadClaudeLogin();
+        if (login is null) return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.NoCredential), []);
+        if (login.Value.Expiry.HasValue && login.Value.Expiry.Value <= now)
+            return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.Expired, login.Value.Expiry.Value), []);
+        if (_rejected.HasValue && string.Equals(_rejected.Value.Token, login.Value.Token, StringComparison.Ordinal))
+            return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.Unauthorized, StatusCode: _rejected.Value.Status), []);
+
+        _rejected = null;
+        _lastOAuthAttempt = now;
+        try
+        {
+            var headers = new Dictionary<string, string>
+            {
+                ["Authorization"] = $"Bearer {login.Value.Token}",
+                ["anthropic-beta"] = "oauth-2025-04-20",
+                ["User-Agent"] = "claude-cli/2.1.318 (external, cli)",
+                ["Accept"] = "application/json"
+            };
+            var resp = await _http.SendAsync(new PulseHttpRequest("GET", new Uri("https://api.anthropic.com/api/oauth/usage?cedar_ember=1"), headers, null, 10), ct).ConfigureAwait(false);
+            if (resp.StatusCode is >= 200 and < 300)
+            {
+                _failures = 0;
+                var wins = OtherQuotaMappers.FromClaudeOAuth(resp.Body, now, "claude_oauth_api");
+                return wins.Count == 0
+                    ? (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.UnrecognizedPayload), [])
+                    : (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.Success), wins);
+            }
+            if (resp.StatusCode == 429)
+            {
+                var retrySecs = 300;
+                var ra = resp.GetHeader("Retry-After");
+                if (int.TryParse(ra, out var parsed) && parsed > 0) retrySecs = Math.Min(parsed, 3600);
+                var until = now.AddSeconds(retrySecs);
+                _backoffUntil = until;
+                return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.RateLimited, until), []);
+            }
+            if (resp.StatusCode is 401 or 403)
+            {
+                _rejected = (login.Value.Token, resp.StatusCode);
+                return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.Unauthorized, StatusCode: resp.StatusCode), []);
+            }
+            ApplyErrorBackoff(now);
+            return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.HttpError, StatusCode: resp.StatusCode), []);
+        }
+        catch
+        {
+            ApplyErrorBackoff(now);
+            return (new ClaudeQuotaOutcome(ClaudeQuotaOutcomeKind.NetworkError), []);
+        }
+    }
+
+    private void ApplyErrorBackoff(DateTimeOffset now)
+    {
+        var delay = ErrorBackoffSeconds[Math.Min(_failures, ErrorBackoffSeconds.Length - 1)];
+        _lastOAuthAttempt = now.AddSeconds(delay - MinOAuthInterval.TotalSeconds);
+        _failures++;
+    }
+
+    private static string BuildSourceLabel(QuotaWindowSnapshot w, bool fresh, bool hasLogs)
+    {
+        var time = " · " + PulseDateHelpers.FormatLocalClock(w.CapturedAt);
+        return w.SourceKind switch
+        {
+            "claude_statusline" => "Claude StatusLine" + time,
+            "claude_usage_cache" => "Claude Code 额度缓存" + time,
+            "claude_desktop_history" => "Claude Desktop 本地额度" + time,
+            _ => (fresh ? "Claude 官方额度" : "Claude 官方额度缓存") + (hasLogs ? " + 本地日志" : "")
+        };
+    }
+
+    private async Task<string> BuildStaleMessageAsync(QuotaWindowSnapshot w, ClaudeQuotaOutcome outcome, CancellationToken ct)
+    {
+        long sinceTokens = 0;
+        try
+        {
+            var totals = await _store.FetchProviderRecentTotalsAsync(w.CapturedAt, ct).ConfigureAwait(false);
+            if (totals.TryGetValue(ProviderId.Claude, out var entry)) sinceTokens = entry.Tokens;
+        }
+        catch { }
+        var activity = sinceTokens > 0 ? $"此后本机又用了 {PulseDateHelpers.FormatCompactTokens(sinceTokens)} Token。" : "";
+        return $"{PulseDateHelpers.FormatLocalClock(w.CapturedAt)} 的记录，非实时。{activity}{outcome.Message}";
+    }
+
+    private (string Token, DateTimeOffset? Expiry)? ReadClaudeLogin()
     {
         foreach (var path in _paths.GetClaudeCredentialFiles())
         {
@@ -94,11 +219,13 @@ public sealed class ClaudeProviderAdapter : IProviderAdapter
             try
             {
                 using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
-                if (doc.RootElement.TryGetProperty("claudeAiOauth", out var oa) && oa.ValueKind == JsonValueKind.Object)
-                {
-                    var t = CodexQuotaMapper.GetString(oa, "accessToken");
-                    if (!string.IsNullOrEmpty(t)) return t;
-                }
+                var root = doc.RootElement;
+                var oa = root.TryGetProperty("claudeAiOauth", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
+                var t = CodexQuotaMapper.GetString(oa, "accessToken");
+                if (string.IsNullOrEmpty(t)) continue;
+                var expMs = CodexQuotaMapper.GetNullableDouble(oa, "expiresAt");
+                DateTimeOffset? exp = expMs is > 0 ? DateTimeOffset.FromUnixTimeMilliseconds((long)expMs.Value) : null;
+                return (t, exp);
             }
             catch { }
         }
@@ -121,30 +248,28 @@ public sealed class GeminiCliProviderAdapter : IProviderAdapter
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
-        var found = 0;
+        var files = new List<string>();
         foreach (var root in _paths.GetGeminiCliRoots())
         {
             if (!Directory.Exists(root)) continue;
             foreach (var file in Directory.EnumerateFiles(root, "session-*", opts))
             {
-                if (!file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && !file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) continue;
-                found++;
-                try
-                {
-                    var prev = await _store.FetchCursorAsync(file, ct).ConfigureAwait(false);
-                    var res = GeminiCliSessionParser.ParseFile(file, prev, _paths);
-                    if (res is null) continue;
-                    if (res.Value.Events.Count > 0) await _store.UpsertUsageEventsAsync(res.Value.Events, ct).ConfigureAwait(false);
-                    await _store.UpsertCursorAsync(res.Value.NewCursor, ct).ConfigureAwait(false);
-                }
-                catch { }
+                if (file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
+                    files.Add(file);
             }
         }
+        if (files.Count == 0)
+            return new ProviderFetchResult(ProviderId.Gemini, ProviderHealthStatus.Disconnected, "Gemini CLI 本地日志", [], ErrorMessage: "未检测到 Gemini CLI 会话日志");
+
+        var sync = await UsageLogSync.ReadAsync(files, ProviderId.Gemini, _store, path =>
+            GeminiCliSessionParser.ParseFile(path, null, _paths)?.Events ?? [], ct).ConfigureAwait(false);
         return new ProviderFetchResult(
             ProviderId.Gemini,
-            found > 0 ? ProviderHealthStatus.Normal : ProviderHealthStatus.Disconnected,
-            found > 0 ? "Gemini CLI 本地日志" : "未检测到 Gemini CLI 数据",
-            []);
+            ProviderHealthStatus.Normal,
+            "Gemini CLI 本地日志",
+            [],
+            DiagnosticsJson: $"已扫描 {sync.Files} 个会话文件，更新 {sync.Parsed} 个（新增 {sync.Events} 条）。",
+            UsageIssue: UsageLogSummary.Issue("Gemini CLI", sync.Errors));
     }
 }
 
@@ -163,21 +288,29 @@ public sealed class OpenCodeProviderAdapter : IProviderAdapter
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         var found = 0;
+        var errors = new List<string>();
         foreach (var db in _paths.GetOpenCodeDatabaseFiles())
         {
             if (!File.Exists(db)) continue;
             found++;
-            var prev = await _store.FetchCursorAsync(db, ct).ConfigureAwait(false);
-            var res = OpenCodeSqliteScanner.ScanDatabase(db, prev, _paths);
-            if (res is null) continue;
-            if (res.Value.Events.Count > 0) await _store.UpsertUsageEventsAsync(res.Value.Events, ct).ConfigureAwait(false);
-            await _store.UpsertCursorAsync(res.Value.NewCursor, ct).ConfigureAwait(false);
+            try
+            {
+                var prev = await _store.FetchCursorAsync(db, ct).ConfigureAwait(false);
+                var res = OpenCodeSqliteScanner.ScanDatabase(db, prev, _paths);
+                if (res is null) continue;
+                await _store.IngestAsync(res.Value.Events, [], res.Value.NewCursor, ct: ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{Path.GetFileName(db)}：{ex.Message}");
+            }
         }
         return new ProviderFetchResult(
             ProviderId.OpenCode,
-            found > 0 ? ProviderHealthStatus.Normal : ProviderHealthStatus.Disconnected,
+            found > 0 ? (errors.Count > 0 ? ProviderHealthStatus.Stale : ProviderHealthStatus.Normal) : ProviderHealthStatus.Disconnected,
             found > 0 ? "OpenCode 本地数据库" : "未检测到 OpenCode 数据",
-            []);
+            [],
+            UsageIssue: UsageLogSummary.Issue("OpenCode", errors));
     }
 }
 
@@ -200,6 +333,7 @@ public sealed class CommandCodeProviderAdapter : IProviderAdapter
     public async Task<ProviderFetchResult> FetchQuotaAsync(DateTimeOffset now, CancellationToken ct = default)
     {
         var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+        var files = new List<string>();
         foreach (var root in _paths.GetCommandCodeProjectRoots())
         {
             if (!Directory.Exists(root)) continue;
@@ -207,17 +341,16 @@ public sealed class CommandCodeProviderAdapter : IProviderAdapter
             {
                 if (file.Contains(".prompts.", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".checkpoints.jsonl", StringComparison.OrdinalIgnoreCase))
                     continue;
-                var prev = await _store.FetchCursorAsync(file, ct).ConfigureAwait(false);
-                var res = CommandCodeJsonlParser.ParseFile(file, prev, _paths);
-                if (res is null) continue;
-                if (res.Value.Events.Count > 0) await _store.UpsertUsageEventsAsync(res.Value.Events, ct).ConfigureAwait(false);
-                await _store.UpsertCursorAsync(res.Value.NewCursor, ct).ConfigureAwait(false);
+                files.Add(file);
             }
         }
+        var sync = await UsageLogSync.ReadAsync(files, ProviderId.CommandCode, _store, path =>
+            CommandCodeJsonlParser.ParseFile(path, null, _paths)?.Events ?? [], ct).ConfigureAwait(false);
+        var issue = UsageLogSummary.Issue("Command Code", sync.Errors);
 
         var apiKey = Environment.GetEnvironmentVariable("COMMAND_CODE_API_KEY") ?? _creds.Read("commandCode.apiKey");
         if (string.IsNullOrWhiteSpace(apiKey))
-            return new ProviderFetchResult(ProviderId.CommandCode, ProviderHealthStatus.Disconnected, "未配置 API Key", []);
+            return new ProviderFetchResult(ProviderId.CommandCode, files.Count > 0 ? ProviderHealthStatus.Normal : ProviderHealthStatus.Disconnected, files.Count > 0 ? "Command Code 本地日志" : "未配置 API Key", [], UsageIssue: issue);
 
         try
         {
@@ -226,11 +359,11 @@ public sealed class CommandCodeProviderAdapter : IProviderAdapter
             if (resp.StatusCode is >= 200 and < 300)
             {
                 var wins = OtherQuotaMappers.FromCommandCode(resp.Body, now);
-                return new ProviderFetchResult(ProviderId.CommandCode, ProviderHealthStatus.Normal, "Command Code API", wins);
+                return new ProviderFetchResult(ProviderId.CommandCode, ProviderHealthStatus.Normal, "Command Code API", wins, UsageIssue: issue);
             }
         }
         catch { }
-        return new ProviderFetchResult(ProviderId.CommandCode, ProviderHealthStatus.Stale, "Command Code API 暂不可用", []);
+        return new ProviderFetchResult(ProviderId.CommandCode, ProviderHealthStatus.Stale, "Command Code API 暂不可用", [], UsageIssue: issue);
     }
 }
 

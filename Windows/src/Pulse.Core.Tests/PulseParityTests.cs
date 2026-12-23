@@ -151,7 +151,7 @@ public sealed class PulseParityTests(ITestOutputHelper output)
     {
         var dbPath = TempDbPath();
         using var store = new PulseSqliteStore(dbPath);
-        Assert.Equal(4, await store.GetSchemaVersionAsync());
+        Assert.Equal(6, await store.GetSchemaVersionAsync());
 
         var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
         var today = PulseDateHelpers.ToLocalDay(now);
@@ -439,7 +439,7 @@ public sealed class PulseParityTests(ITestOutputHelper output)
             }
 
             using var store = new PulseSqliteStore(dbPath);
-            Assert.Equal(4, await store.GetSchemaVersionAsync());
+            Assert.Equal(6, await store.GetSchemaVersionAsync());
             Assert.Equal(1, await store.QuotaSnapshotCountAsync());
             var latest = await store.FetchLatestQuotaSnapshotsAsync(ProviderId.Codex);
             Assert.Single(latest);

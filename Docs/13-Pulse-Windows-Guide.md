@@ -1,6 +1,6 @@
 # Pulse for Windows 使用与构建发布指南
 
-**Pulse for Windows v3.1.4-beta.1（Build 27）** 是基于 **C# 12 + .NET 8 + WinUI 3 + Fluent Design + SQLite + Velopack** 构建的纯原生 Windows 11 应用，与 Pulse macOS v3.1.4 共享数据库契约 (`Contracts/schema.sql`) 和定价规则 (`Contracts/pricing-overrides.json`)，但拥有完全独立的工程目录与更新通道。
+**Pulse for Windows v3.2.1-beta.1（Build 29）** 是基于 **C# 12 + .NET 8 + WinUI 3 + Fluent Design + SQLite (Schema v6) + Velopack** 构建的纯原生 Windows 11 应用，与 Pulse macOS v3.2.1 共享数据库契约 (`Contracts/schema.sql`)、定价规则 (`Contracts/pricing-overrides.json`) 和英文本地化资源 (`Resources/Localization/en.lproj/Localizable.strings`)，但拥有完全独立的工程目录与更新通道。
 
 ---
 
@@ -18,8 +18,11 @@
 4. **WSL 与自定义目录**：
    - 在「设置 → 数据源与 WSL」可切换 `自动合并` / `仅 Windows 原生` / `仅 WSL`。
    - WSL 内的 SQLite 数据库（如 `opencode.db`、`conversation_summaries.db`）会先安全复制到临时本地目录后再只读查询，避免 UNC 文件锁损坏。
-5. **数据安全与路径隔离**：
-   - 用户数据位于 `%LOCALAPPDATA%\Pulse\`：`pulse.sqlite`、`settings.json`、`secrets.dpapi`、`pulse-widget-snapshot.json`、`backups\`。
+5. **数据安全、多语言与 Claude Code StatusLine（v3.2.1 新增）**：
+   - **语言切换**：在「设置 → 通用」支持 `跟随系统 / 简体中文 / English`（现有老用户默认保持中文），实时更新主窗口、快速面板、设置、托盘菜单与 Windows 11 小组件卡片。
+   - **Claude Code / Desktop 数据源**：联网查询**默认关闭**，可在「设置 → 数据源与 WSL」按需开启或添加额外日志目录；也可点击「复制 StatusLine 配置」将 `"<Pulse.exe>" --claude-statusline` 写入 Claude Code 配置以本地零联网接收 5h/7d 额度。
+   - **自定义总览与总结卡片**：总览页右上角支持调整模块顺序、半宽与显隐；新增「总结 (`Ctrl+7`)」页支持按周/月/年回顾与导出 PNG 分享卡片。
+   - 用户数据位于 `%LOCALAPPDATA%\Pulse\`：`pulse.sqlite`、`settings.json`、`secrets.dpapi`、`pulse-widget-snapshot.json`、`ClaudeStatusLine\quota.json`、`backups\`。
    - 凭据优先存入 **Windows Credential Manager**（目标前缀 `Pulse:`），超长项使用 **DPAPI (CurrentUser)** 加密存储，绝不写入明文。
    - **Velopack 更新/回滚绝不会触碰 `%LOCALAPPDATA%\Pulse\`。**
 

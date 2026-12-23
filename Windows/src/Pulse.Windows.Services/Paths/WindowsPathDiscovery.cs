@@ -295,6 +295,44 @@ public sealed class WindowsPathDiscovery : IProviderPathResolver
         BuildNativeAndWsl(".claude/.credentials.json", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, ".credentials.json"), "CLAUDE_CONFIG_DIR", ".credentials.json", splitEnvComma: true)
             .ToList();
 
+    public IReadOnlyList<string> GetClaudeDesktopSessionsRoots()
+    {
+        var list = new List<string>();
+        var mode = _wslMode();
+        if (mode != WslScanMode.WslOnly && !string.IsNullOrWhiteSpace(AppData))
+            list.Add(Path.Combine(AppData, "Claude", "claude-code-sessions"));
+        if (mode != WslScanMode.WindowsOnly)
+            list.AddRange(BuildNativeAndWsl(".config/Claude/claude-code-sessions", _ => null).Where(WslPathHelpers.IsUncPath));
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public IReadOnlyList<string> GetClaudeDesktopUsageHistoryFiles()
+    {
+        var list = new List<string>();
+        var mode = _wslMode();
+        if (mode != WslScanMode.WslOnly && !string.IsNullOrWhiteSpace(AppData))
+            list.Add(Path.Combine(AppData, "Claude", "plan-usage-history.json"));
+        if (mode != WslScanMode.WindowsOnly)
+            list.AddRange(BuildNativeAndWsl(".config/Claude/plan-usage-history.json", _ => null).Where(WslPathHelpers.IsUncPath));
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public IReadOnlyList<string> GetClaudeProfileFiles() =>
+        BuildNativeAndWsl(".claude.json", c => string.IsNullOrWhiteSpace(c.ClaudeHome) ? null : Path.Combine(c.ClaudeHome!, ".claude.json"))
+            .ToList();
+
+    public bool IsClaudeDesktopInstalled()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        string[] candidates =
+        [
+            Path.Combine(LocalAppData, "AnthropicClaude"),
+            Path.Combine(LocalAppData, "Programs", "claude-desktop"),
+            Path.Combine(AppData, "Claude")
+        ];
+        return candidates.Any(Directory.Exists);
+    }
+
     public IReadOnlyList<string> GetGeminiCliRoots() =>
         BuildNativeAndWsl(".gemini/tmp", c => string.IsNullOrWhiteSpace(c.GeminiHome) ? null : Path.Combine(c.GeminiHome!, "tmp"), "GEMINI_HOME", "tmp")
             .ToList();
