@@ -42,7 +42,7 @@ public static class Program
             Environment.SetEnvironmentVariable("PULSE_DATA_DIR", smokeTempDir);
             Environment.SetEnvironmentVariable("PULSE_DB_PATH", Path.Combine(smokeTempDir, "pulse.sqlite"));
             WinRT.ComWrappersSupport.InitializeComWrappers();
-            Application.Start(_ =>
+            Application.Start(p =>
             {
                 var ctx = new Microsoft.UI.Dispatching.DispatcherQueueSynchronizationContext(
                     Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
