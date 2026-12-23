@@ -6,6 +6,42 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.2.0</title>
+      <pubDate>Wed, 23 Dec 2026 06:04:16 +0000</pubDate>
+      <sparkle:version>28</sparkle:version>
+      <sparkle:shortVersionString>3.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.0</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.2.0 · 提醒、回顾、成本模拟与英文界面</strong></p>
+        <ul>
+          <li><strong>提醒</strong>：额度偏低、预计提前用尽、额度恢复和用量异常时通知，默认关闭。</li>
+          <li><strong>用量变化原因</strong>：把增减拆成会话数、调用次数和每次调用的 Token，并给出建议。</li>
+          <li><strong>使用回顾</strong>：周报、月报、年度报告（⌘7）和只在本机生成的分享卡片。</li>
+          <li><strong>成本模拟器</strong>：查看同样的 Token 换成其他模型要多少钱。</li>
+          <li><strong>自定义总览和菜单栏</strong>：调整模块、图标、指标、账号和顺序。</li>
+          <li><strong>中文与英文</strong>：在「设置 → 通用」中切换。升级后保持中文。</li>
+          <li><strong>Claude Code</strong>：识别 Claude Desktop 会话用量，额度注明记录时间。</li>
+          <li>补回部分 Codex 会话漏算的用量，更新后第一次启动会重读日志。</li>
+          <li>内存占用降低，关闭主窗口后减少近一半。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li><strong>Alerts</strong> for low, soon exhausted and recovered quotas and for unusual usage. Off by default.</li>
+          <li><strong>Why usage changed</strong>: sessions, calls and tokens per call, with suggestions.</li>
+          <li><strong>Recap</strong>: weekly, monthly and yearly reports (⌘7) with share cards made on your Mac.</li>
+          <li><strong>Cost simulator</strong>: what the same tokens would cost with other models.</li>
+          <li><strong>Custom overview and menu bar</strong>: arrange modules, icons, metrics, accounts and order.</li>
+          <li><strong>English and Chinese</strong>: switch under Settings → General. Updates stay in Chinese until you change it.</li>
+          <li><strong>Claude Code</strong>: usage from Claude Desktop sessions, and quotas with the time they were recorded.</li>
+          <li>Restores usage missing from some Codex sessions. The first launch after updating rereads the logs.</li>
+          <li>Lower memory use, nearly half after closing the main window.</li>
+        </ul>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.2.0/Pulse-3.2.0.zip" length="4945242" type="application/octet-stream" sparkle:edSignature="92I9APu/AhG9pvotHQo2OKstDA/TlaSnjFm9xaD6NwFUyoS4vrT90QqxwCzKmg1V4XcgrkTCFb5gSB59h1TGBA=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.1.4</title>
       <pubDate>Sun, 20 Dec 2026 15:11:14 +0000</pubDate>
       <sparkle:version>27</sparkle:version>
@@ -238,6 +274,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: /wNYmlpquxi3aIiczn0cFza6NY5BRHE8NSHrKRii2XzwsR6JzpHNn3I1+1pe82kbT5bv0sMZelaoLeb7BR7dAg==
-length: 19022
+edSignature: kC9tX4F4s1Vlxjrm7s1chbotpTNyzUVBFIvg9w7PS+SyRKzmLmeYo3uDRkuTK2YnXRuefGFAR6CGLaMJh3gxBw==
+length: 22113
 -->
