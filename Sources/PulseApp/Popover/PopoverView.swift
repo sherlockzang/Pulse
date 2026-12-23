@@ -16,6 +16,7 @@ struct PopoverView: View {
     let maxHeight: CGFloat
     let openDashboard: (DashboardPage?, ProviderID?) -> Void
     let openSettings: () -> Void
+    fileprivate static var onlineQueryLink: String { L("设置在线查询…") }
 
     // Sample the two collapsed layouts before the panel is presented. Measuring
     // must leave the saved tab, expansion and scroll position untouched.
@@ -51,39 +52,35 @@ struct PopoverView: View {
     }
 
     private var displayedProviders: [ProviderID] {
-        let tracked = todayMode ? appState.trackedUsageProviders : appState.trackedQuotaProviders
+        let tracked = todayMode ? appState.trackedUsageProviders : appState.visibleQuotaProviders
         let visible = Set(appState.preferences.menuBarVisibleProviders)
         return pinnedOnly ? tracked.filter { visible.contains($0) } : tracked
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Picker("内容", selection: Binding(get: { todayMode }, set: selectTab)) {
-                Text("额度").tag(false)
-                Text("今日用量").tag(true)
+            Picker(L("内容"), selection: Binding(get: { todayMode }, set: selectTab)) {
+                Text(L("额度")).tag(false)
+                Text(L("今日用量")).tag(true)
             }
             .pickerStyle(.segmented).labelsHidden().frame(width: 146)
             Spacer()
-            if let incident = activeServiceIncident, let url = URL(string: incident.statusPageURL) {
-                Link(destination: url) { Image(systemName: "exclamationmark.triangle.fill") }
-                    .foregroundStyle(UsagePalette.warning).help(incident.incidentTitle ?? incident.displayName)
-            }
             if !todayMode {
-                Picker("百分比口径", selection: $appState.preferences.valueMode) {
-                    Text("剩余").tag(UsageValueMode.remaining)
-                    Text("已用").tag(UsageValueMode.used)
+                Picker(L("百分比口径"), selection: $appState.preferences.valueMode) {
+                    Text(L("剩余")).tag(UsageValueMode.remaining)
+                    Text(L("已用")).tag(UsageValueMode.used)
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 108)
             } else {
-                Text("\(appState.todaySummary.eventCount) 次调用").font(.caption).foregroundStyle(.secondary)
+                Text(L("\(appState.todaySummary.eventCount) 次调用")).font(.caption).foregroundStyle(.secondary)
                     .monospacedDigit().lineLimit(1).frame(width: 108, alignment: .trailing)
             }
             Button { pinnedOnly.toggle() } label: {
                 Image(systemName: pinnedOnly ? "pin.fill" : "pin").frame(width: 22, height: 22)
             }
             .buttonStyle(.borderless)
-            .help(pinnedOnly ? "显示全部追踪工具" : "只看菜单栏常显工具")
-            .accessibilityLabel(pinnedOnly ? "显示全部追踪工具" : "只看常显工具")
+            .help(pinnedOnly ? L("显示全部追踪工具") : L("只看菜单栏常显工具"))
+            .accessibilityLabel(pinnedOnly ? L("显示全部追踪工具") : L("只看常显工具"))
         }
         .controlSize(.small)
         .padding(.horizontal, 5)
@@ -92,18 +89,18 @@ struct PopoverView: View {
 
     private func quickActions(_ provider: ProviderID) -> some View {
         Menu {
-            Button("单独刷新") { Task { await appState.refreshProvider(provider) } }
+            Button(L("单独刷新")) { Task { await appState.refreshProvider(provider) } }
                 .disabled(appState.isRefreshing || appState.refreshingProviders.contains(provider))
-            Button("查看用量明细") { openDashboard(.overview, provider) }
-            Button("查看项目与会话") { openDashboard(.sessions, provider) }
+            Button(L("查看用量明细")) { openDashboard(.overview, provider) }
+            Button(L("查看项目与会话")) { openDashboard(.sessions, provider) }
             Divider()
             let prefs = appState.preferences
             let pinned = prefs.menuBarVisibleProviders.contains(provider)
-            Button(pinned ? "从菜单栏取消常显" : "在菜单栏常显") {
+            Button(pinned ? L("从菜单栏取消常显") : L("在菜单栏常显")) {
                 if pinned { prefs.menuBarVisibleProviders.removeAll { $0 == provider } }
                 else { prefs.menuBarVisibleProviders.append(provider) }
             }
-            Section("菜单栏指标") {
+            Section(L("菜单栏指标")) {
                 ForEach(MenuBarMetricID.selectableMetrics(for: provider), id: \.self) { metric in
                     Toggle(metric.localizedTitle, isOn: Binding(
                         get: { (prefs.menuBarMetricSelections[provider] ?? MenuBarMetricID.defaults(for: provider)).contains(metric) },
@@ -122,23 +119,56 @@ struct PopoverView: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .frame(width: 28, height: 26)
-        .help("\(provider.displayName) · 刷新、常显与指标")
-        .accessibilityLabel("\(provider.displayName) 操作")
+        .help(L("\(provider.displayName) · 刷新、常显与指标"))
+        .accessibilityLabel(L("\(provider.displayName) 操作"))
     }
 
-    private var activeServiceIncident: ProviderServiceStatus? {
-        appState.serviceStatuses.first { $0.status == .outage || $0.status == .degraded }
+    /// Trouble that explains odd numbers below: a service incident or data that could not be read.
+    @ViewBuilder private var alerts: some View {
+        ForEach(appState.serviceStatuses.filter { $0.status == .outage || $0.status == .degraded }) { incident in
+            if let url = URL(string: incident.statusPageURL) {
+                Link(destination: url) {
+                    alertRow("\(incident.displayName) \(incident.status == .outage ? L("服务中断") : L("服务异常"))", detail: incident.incidentTitle, symbol: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+                .help(L("\(incident.incidentTitle ?? incident.displayName)，点击打开状态页"))
+            }
+        }
+        if let notice = appState.dataNotices.first {
+            let more = appState.dataNotices.count - 1
+            Button { openDashboard(.overview, nil) } label: {
+                alertRow(notice.text, detail: more > 0 ? L("另有 \(more) 条") : nil, symbol: "chevron.right")
+            }
+            .buttonStyle(.plain)
+            .help(notice.text)
+        }
+    }
+
+    private func alertRow(_ text: String, detail: String?, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(UsagePalette.warning)
+            Text(text).fontWeight(.medium).layoutPriority(1)
+            if let detail { Text(detail).foregroundStyle(.secondary) }
+            Spacer(minLength: 4)
+            Image(systemName: symbol).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .font(.caption).lineLimit(1)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(UsagePalette.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        .contentShape(Rectangle())
     }
 
     private var providerRowsContent: some View {
         VStack(spacing: 8) {
+            alerts
+            if todayMode, appState.todaySummary.eventCount > 0 { TodayCard(appState: appState) }
             if displayedProviders.isEmpty {
                 GroupBox {
                     VStack(spacing: 6) {
-                        Text(!todayMode && !appState.trackedUsageProviders.isEmpty ? "暂无订阅额度" : (pinnedOnly ? "没有常显工具" : "还没有追踪工具"))
+                        Text(!todayMode && !appState.trackedUsageProviders.isEmpty ? L("暂无订阅额度") : (pinnedOnly ? L("没有常显工具") : L("还没有追踪工具")))
                             .font(.subheadline.weight(.medium))
-                        Text(pinnedOnly ? "点击右上角图钉显示全部，再从工具菜单选择常显。" :
-                             (!todayMode && !appState.trackedUsageProviders.isEmpty ? "按量计费工具的记录可在「今日用量」查看。" : "打开设置，在菜单栏页面勾选要追踪的工具。"))
+                        Text(pinnedOnly ? L("点击右上角图钉显示全部，再从工具菜单选择常显。") :
+                             (!todayMode && !appState.trackedUsageProviders.isEmpty ? L("按量计费工具的记录可在「今日用量」查看。") : L("打开设置，在菜单栏页面勾选要追踪的工具。")))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -157,6 +187,8 @@ struct PopoverView: View {
                             .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
                             .contextMenu { providerContextMenu(provider) }
                         } else {
+                            let offersOnlineQuery = provider == .claude && !todayMode && !appState.preferences.claudeOnlineOptIn
+                                && !state.windows.isEmpty && state.requiresConfirmation(at: Date())
                             Button {
                                 ui.expandedProvider = expanded ? nil : provider
                             } label: {
@@ -171,13 +203,20 @@ struct PopoverView: View {
                                     exchangeRate: appState.exchangeRates[appState.preferences.currency],
                                     unitStyle: appState.preferences.tokenUnitStyle,
                                     onlineCards: appState.preferences.codexOnlineOptIn,
-                                    expanded: expanded
+                                    expanded: expanded,
+                                    leavesRoomForLink: offersOnlineQuery
                                 )
                             }
                             .buttonStyle(.plain)
-                            .help(expanded ? "收起工具详情" : "在此展开工具详情")
-                            .accessibilityHint("在菜单面板内展开或收起")
+                            .help(expanded ? L("收起工具详情") : L("在此展开工具详情"))
+                            .accessibilityHint(L("在菜单面板内展开或收起"))
                             .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
+                            .overlay(alignment: .bottomLeading) {
+                                if offersOnlineQuery {
+                                    Button(Self.onlineQueryLink) { appState.settingsDestination = .sources; openSettings() }
+                                        .buttonStyle(.link).font(.caption).padding(.leading, 25).padding(.bottom, 10)
+                                }
+                            }
                             .contextMenu { providerContextMenu(provider) }
                         }
                         if expanded { inlineDetails(state) }
@@ -189,14 +228,14 @@ struct PopoverView: View {
 
     @ViewBuilder
     private func providerContextMenu(_ provider: ProviderID) -> some View {
-        Button("单独刷新") { Task { await appState.refreshProvider(provider) } }
+        Button(L("单独刷新")) { Task { await appState.refreshProvider(provider) } }
             .disabled(appState.isRefreshing || appState.refreshingProviders.contains(provider))
-        Button("查看用量明细") { openDashboard(.overview, provider) }
-        Button("查看项目与会话") { openDashboard(.sessions, provider) }
+        Button(L("查看用量明细")) { openDashboard(.overview, provider) }
+        Button(L("查看项目与会话")) { openDashboard(.sessions, provider) }
         Divider()
         let prefs = appState.preferences
         let pinned = prefs.menuBarVisibleProviders.contains(provider)
-        Button(pinned ? "从菜单栏取消常显" : "在菜单栏常显") {
+        Button(pinned ? L("从菜单栏取消常显") : L("在菜单栏常显")) {
             if pinned { prefs.menuBarVisibleProviders.removeAll { $0 == provider } }
             else { prefs.menuBarVisibleProviders.append(provider) }
         }
@@ -209,7 +248,7 @@ struct PopoverView: View {
         let unit = appState.preferences.tokenUnitStyle
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(state.health.sourceLabel).lineLimit(1).truncationMode(.middle)
+                Text(state.health.sourceText).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if let date = state.windows.first?.capturedAt ?? state.health.lastSuccessAt {
                     Text(PulseDateHelpers.formatLocalClock(date)).monospacedDigit()
@@ -217,54 +256,54 @@ struct PopoverView: View {
             }.foregroundStyle(.secondary)
             if !todayMode && (today != nil || recent != nil) {
                 HStack {
-                    Text(today.map { "今日  " + PulseDateHelpers.formatCompactTokens($0.totalTokens, unitStyle: unit) } ?? "今日无记录")
+                    Text(today.map { L("今日  \(PulseDateHelpers.formatCompactTokens($0.totalTokens, unitStyle: unit))") } ?? L("今日无记录"))
                     Spacer()
-                    Text(recent.map { "30 天  " + PulseDateHelpers.formatCompactTokens($0.tokens, unitStyle: unit) } ?? "30 天无记录")
+                    Text(recent.map { L("30 天  \(PulseDateHelpers.formatCompactTokens($0.tokens, unitStyle: unit))") } ?? L("30 天无记录"))
                     Spacer()
-                    if let recent { Text("\(recent.sessions) 个会话") }
+                    if let recent { Text(L("\(recent.sessions) 个会话")) }
                 }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
-            ForEach(state.displayWindows.filter { $0.resetsAt != nil }) { w in
+            ForEach(appState.visibleQuotaWindows(state).filter { $0.resetsAt != nil }) { w in
                 HStack {
-                    Text(w.displayPoolName + " · " + (w.windowMinutes == 300 ? "5 小时" : w.windowLabel)).lineLimit(1)
+                    Text(w.poolText + " · " + (w.windowMinutes == 300 ? L("5 小时") : w.windowText)).lineLimit(1)
                     if let remaining = w.remainingPercent {
-                        Text("剩余 " + quotaPercentage(remaining)).monospacedDigit()
+                        Text(L("剩余 \(quotaPercentage(remaining))")).monospacedDigit()
                     }
                     Spacer()
-                    Text("重置 " + PulseDateHelpers.formatLocalClock(w.resetsAt)).monospacedDigit()
+                    Text(L("重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))")).monospacedDigit()
                 }
             }
-            if let error = state.health.errorMessage, state.windows.isEmpty, recent != nil {
+            if let error = state.health.errorText, state.windows.isEmpty, recent != nil {
                 Text(error).foregroundStyle(.secondary).lineLimit(3)
             }
             HStack(spacing: 12) {
-                Button("刷新") { Task { await appState.refreshProvider(pid) } }
+                Button(L("刷新")) { Task { await appState.refreshProvider(pid) } }
                     .disabled(appState.isRefreshing || appState.refreshingProviders.contains(pid))
-                Button("复制摘要") {
+                Button(L("复制摘要")) {
                     let amount = today?.totalTokens.formatted() ?? "—"
-                    let lines = state.displayWindows.compactMap { w -> String? in
+                    let lines = appState.visibleQuotaWindows(state).compactMap { w -> String? in
                         if w.provider == .customCredits {
-                            let used = w.billingUsed?.formatted() ?? "未知"
-                            let left = w.creditsRemaining?.formatted() ?? "未知"
-                            return "\(w.windowLabel) · 已用 \(used) · 剩余 \(left) Credit · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))"
+                            let used = w.billingUsed?.formatted() ?? L("未知")
+                            let left = w.creditsRemaining?.formatted() ?? L("未知")
+                            return L("\(w.windowText) · 已用 \(used) · 剩余 \(left) Credit · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))")
                         }
                         guard let remaining = w.remainingPercent else { return nil }
-                        return "\(w.displayPoolName) \(w.windowLabel) · 剩余 \(PulseDateHelpers.percentNumber(remaining))% · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))"
+                        return L("\(w.poolText) \(w.windowText) · 剩余 \(PulseDateHelpers.percentNumber(remaining))% · 重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))")
                     }
-                    var rows = [today == nil ? "\(pid.displayName) · 今日暂无记录" : "\(pid.displayName) · 今日 \(amount) Token · \(today?.eventCount ?? 0) 次调用"]
-                    if !lines.isEmpty && state.requiresConfirmation(at: Date()) { rows.append("历史快照，等待刷新确认") }
+                    var rows = [today == nil ? L("\(pid.displayName) · 今日暂无记录") : L("\(pid.displayName) · 今日 \(amount) Token · \(today?.eventCount ?? 0) 次调用")]
+                    if !lines.isEmpty && state.requiresConfirmation(at: Date()) { rows.append(L("历史快照，等待刷新确认")) }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString((rows + lines).joined(separator: "\n"), forType: .string)
                 }
                 Spacer()
                 if state.provider == .deepseek {
-                    Button("查看用量") { openDashboard(.overview, .deepseek) }
+                    Button(L("查看用量")) { openDashboard(.overview, .deepseek) }
                 } else if state.windows.isEmpty {
-                    Button("接入额度") { appState.settingsDestination = .sources; openSettings() }
+                    Button(L("接入额度")) { appState.settingsDestination = .sources; openSettings() }
                 } else {
-                    Button("全部额度") { openDashboard(.quotas, nil) }
+                    Button(L("全部额度")) { openDashboard(.quotas, nil) }
                 }
-                Button("查看会话 ↗") {
+                Button(L("查看会话 ↗")) {
                     appState.clearDrilldown()
                     appState.selectedRangePreset = todayMode ? .today : .days30
                     openDashboard(.sessions, pid)
@@ -284,12 +323,11 @@ struct PopoverView: View {
                         .foregroundStyle(appState.lastUpdatedAt == nil ? Color.secondary : UsagePalette.success)
                     Group {
                         if let updated = appState.lastUpdatedAt {
-                            HStack(spacing: 3) {
-                                Text("检查于")
-                                Text(updated, style: .relative)
+                            TimelineView(.periodic(from: .now, by: 60)) { clock in
+                                Text(L("\(PulseDateHelpers.age(of: updated, now: clock.date))检查"))
                             }
                         } else {
-                            Text("等待刷新…")
+                            Text(L("等待刷新…"))
                         }
                     }
                     .font(.caption.weight(.medium))
@@ -302,7 +340,7 @@ struct PopoverView: View {
                     selectTab(!todayMode)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("今日")
+                        Text(L("今日"))
                             .foregroundStyle(.tertiary)
                         Text(PulseDateHelpers.formatCompactTokens(appState.todaySummary.totalTokens, unitStyle: appState.preferences.tokenUnitStyle))
                             .fontWeight(.semibold)
@@ -319,8 +357,8 @@ struct PopoverView: View {
                     .font(.caption2)
                 }
                 .buttonStyle(.borderless)
-                .help("切换今日用量与额度")
-                .accessibilityLabel("切换今日用量与额度")
+                .help(L("切换今日用量与额度"))
+                .accessibilityLabel(L("切换今日用量与额度"))
             }
 
             Spacer(minLength: 4)
@@ -329,12 +367,12 @@ struct PopoverView: View {
                 Button {
                     appState.updater.checkForUpdates()
                 } label: {
-                    Label("更新", systemImage: "arrow.down.circle.fill")
+                    Label(L("更新"), systemImage: "arrow.down.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(UsagePalette.accent)
                 .controlSize(.small)
-                .help("发现新版本 v\(newVer)，点击安装")
+                .help(L("发现新版本 v\(newVer)，点击安装"))
             }
 
             HStack(spacing: 0) {
@@ -347,8 +385,8 @@ struct PopoverView: View {
                         .contentShape(Circle())
                 }
                 .keyboardShortcut("0", modifiers: .command)
-                .help("打开主界面 (⌘0)")
-                .accessibilityLabel("打开主界面")
+                .help(L("打开主界面 (⌘0)"))
+                .accessibilityLabel(L("打开主界面"))
 
                 Button {
                     Task { await appState.refreshAll(force: true) }
@@ -367,8 +405,8 @@ struct PopoverView: View {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(appState.isRefreshing)
-                .help(appState.isRefreshing ? "正在刷新…" : "立即刷新 (⌘R)")
-                .accessibilityLabel("立即刷新")
+                .help(appState.isRefreshing ? L("正在刷新…") : L("立即刷新 (⌘R)"))
+                .accessibilityLabel(L("立即刷新"))
 
                 Button(action: openSettings) {
                     Image(systemName: "gearshape")
@@ -377,8 +415,8 @@ struct PopoverView: View {
                         .contentShape(Circle())
                 }
                 .keyboardShortcut(",", modifiers: .command)
-                .help("设置 (⌘,)")
-                .accessibilityLabel("设置")
+                .help(L("设置 (⌘,)"))
+                .accessibilityLabel(L("设置"))
             }
             .buttonStyle(.borderless)
         }
@@ -404,6 +442,8 @@ private struct ProviderCardView: View {
     let unitStyle: TokenUnitStyle
     let onlineCards: Bool
     var expanded: Bool = false
+    /// Room for the link the popover lays over this card. The card is a button itself, so it cannot hold one.
+    var leavesRoomForLink = false
 
 
     var body: some View {
@@ -413,15 +453,12 @@ private struct ProviderCardView: View {
 
             let pctWindows = activePercentageWindows
             if todayMode {
-                if todaySummary != nil || recent30d != nil {
-                    LocalUsageGrid(today: todaySummary, recent30d: recent30d, currency: currency, exchangeRate: exchangeRate, unitStyle: unitStyle)
-                        .padding(.horizontal, 10).padding(.bottom, 8)
-                } else {
-                    Text("暂无本地用量记录").font(.caption).foregroundStyle(.secondary)
-                        .padding(.horizontal, 14).padding(.bottom, 12)
+                if let todaySummary, todaySummary.eventCount > 0 {
+                    LocalUsageGrid(today: todaySummary, currency: currency, exchangeRate: exchangeRate, unitStyle: unitStyle)
+                        .padding(.horizontal, 14).padding(.bottom, 10)
                 }
-            } else if state.provider == .customCredits && !state.displayWindows.isEmpty {
-                GatewayRows(windows: state.displayWindows, compact: true)
+            } else if state.provider == .customCredits && !appState.visibleQuotaWindows(state).isEmpty {
+                GatewayRows(windows: appState.visibleQuotaWindows(state), compact: true)
                     .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !pctWindows.isEmpty {
                 QuotaGrid(windows: pctWindows, valueMode: valueMode, appState: appState)
@@ -437,7 +474,7 @@ private struct ProviderCardView: View {
                         .padding(.bottom, 9)
                 }
             } else if state.provider == .codex && state.health.status == .disconnected {
-                Text(state.health.errorMessage ?? "暂无已登录的 Codex 账号")
+                Text(state.health.errorText ?? L("暂无已登录的 Codex 账号"))
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 14).padding(.bottom, 12)
             } else if let balanceWindow = balanceWindow {
@@ -446,14 +483,14 @@ private struct ProviderCardView: View {
                     .padding(.bottom, 10)
             } else if (todaySummary?.totalTokens ?? 0) > 0 || (recent30d?.tokens ?? 0) > 0 {
                 HStack(spacing: 6) {
-                    Label(state.provider == .deepseek ? "本地统计" : "未接入额度", systemImage: "internaldrive")
+                    Label(state.provider == .claude ? L("仅本地用量 · 无订阅额度") : state.provider == .deepseek ? L("本地统计") : L("未接入额度"), systemImage: "internaldrive")
                     Spacer()
-                    Text("本地今日 " + PulseDateHelpers.formatCompactTokens(todaySummary?.totalTokens ?? 0, unitStyle: unitStyle))
+                    Text(L("本地今日 \(PulseDateHelpers.formatCompactTokens(todaySummary?.totalTokens ?? 0, unitStyle: unitStyle))"))
                         .monospacedDigit()
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, 14).padding(.bottom, 12)
-            } else if let err = state.health.errorMessage {
+            } else if let err = state.health.errorText {
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: state.health.status == .permissionDenied ? "lock.fill" : "exclamationmark.circle")
                         .symbolRenderingMode(.hierarchical)
@@ -465,7 +502,7 @@ private struct ProviderCardView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if let retry = state.health.retryAfter, retry > Date() {
                             HStack(spacing: 3) {
-                                Text("重试")
+                                Text(L("重试"))
                                 Text(retry, style: .relative)
                             }
                             .foregroundStyle(.tertiary)
@@ -476,7 +513,7 @@ private struct ProviderCardView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
             } else {
-                Text("暂无可用数据")
+                Text(L("暂无可用数据"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
@@ -485,13 +522,15 @@ private struct ProviderCardView: View {
 
             // Inline stale warning banner beneath preserved tiles
             if !todayMode && state.requiresConfirmation(at: Date()) && !state.windows.isEmpty {
-                let msg = state.health.errorMessage ?? "历史快照 · 等待刷新确认"
-                Label(msg, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(UsagePalette.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(state.health.errorText ?? L("窗口已到重置时间，等待刷新确认"))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if leavesRoomForLink { Text(PopoverView.onlineQueryLink).hidden() }
+                }
+                .font(.caption)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 10)
             }
         }
         }
@@ -509,11 +548,12 @@ private struct ProviderCardView: View {
                 .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             Spacer(minLength: 8)
 
-            if !todayMode, let last = state.windows.map(\.capturedAt).max() {
-                Text(last, style: .relative).font(.caption2).foregroundStyle(.secondary)
-                    .help("最近一次额度快照")
+            if todayMode, (todaySummary?.eventCount ?? 0) == 0 {
+                Text(recent30d.map { L("今日无记录 · 近 30 天 \(PulseDateHelpers.formatCompactTokens($0.tokens, unitStyle: unitStyle))") } ?? L("近 30 天无记录"))
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
-            if let badge = planBadgeText {
+            if !todayMode, !state.windows.isEmpty { QuotaAge(state: state) }
+            if !todayMode, let badge = planBadgeText {
                 Text(badge)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -533,13 +573,13 @@ private struct ProviderCardView: View {
             return plan
         }
         if activePercentageWindows.isEmpty, ((todaySummary?.totalTokens ?? 0) > 0 || (recent30d?.tokens ?? 0) > 0) {
-            return state.provider == .deepseek ? "DSH 本地" : "本地日志"
+            return state.provider == .deepseek ? L("DSH 本地") : L("本地日志")
         }
         return nil
     }
 
     private var activePercentageWindows: [QuotaWindowSnapshot] {
-        state.displayWindows.filter { $0.usedPercent != nil }
+        appState.visibleQuotaWindows(state).filter { $0.usedPercent != nil }
     }
 
     private var balanceWindow: QuotaWindowSnapshot? {
@@ -590,6 +630,8 @@ private struct QuotaTile: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let now = context.date
+            // Past its reset, the value describes a window that no longer exists.
+            let ended = window.resetsAt.map { $0 <= now } ?? false
             let used = min(max(window.usedPercent ?? 0, 0), 100)
             let displayed = valueMode == .remaining ? (100 - used) : used
             let fraction = min(max(displayed / 100.0, 0), 1)
@@ -604,8 +646,8 @@ private struct QuotaTile: View {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(quotaPercentage(displayed))
                             .font(.title3.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(UsagePalette.valueTint(usedPercent: used))
-                        Text(valueMode == .remaining ? "剩余" : "已用")
+                            .foregroundStyle(ended ? Color.secondary : UsagePalette.valueTint(usedPercent: used))
+                        Text(valueMode.suffix)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
@@ -614,7 +656,7 @@ private struct QuotaTile: View {
                     .layoutPriority(1)
                 }
 
-                QuotaProgressTrack(fraction: fraction, target: expectedFrac, tint: UsagePalette.progressTint(usedPercent: used))
+                QuotaProgressTrack(fraction: fraction, target: ended ? nil : expectedFrac, tint: ended ? .secondary : UsagePalette.progressTint(usedPercent: used))
 
                 // Timing + Burn-rate forecast row
                 timingLine(now: now)
@@ -627,16 +669,16 @@ private struct QuotaTile: View {
 
     private var tileTitle: String {
         switch (window.poolId, window.windowId) {
-        case ("gemini", "session"): "Gemini 5 小时"
-        case ("codex", "session"), ("claude", "session"): window.windowMinutes == 300 ? "5 小时" : "会话"
-        case ("gemini", "weekly"): "Gemini 周"
-        case ("codex", "weekly"), ("claude", "weekly"): "周额度"
-        case ("3p", "session"): "Claude / GPT 5 小时"
-        case ("3p", "weekly"): "Claude / GPT 周"
-        case ("argon", "weekly"): "Argon 周"
+        case ("gemini", "session"): L("Gemini 5 小时")
+        case ("codex", "session"), ("claude", "session"): window.windowMinutes == 300 ? L("5 小时") : L("会话")
+        case ("gemini", "weekly"): L("Gemini 周")
+        case ("codex", "weekly"), ("claude", "weekly"): L("周额度")
+        case ("3p", "session"): L("Claude / GPT 5 小时")
+        case ("3p", "weekly"): L("Claude / GPT 周")
+        case ("argon", "weekly"): L("Argon 周")
         case ("spark", "session"): "Spark"
-        case ("spark", "weekly"): "Spark 周"
-        default: "\(window.displayPoolName) · \(window.windowLabel)"
+        case ("spark", "weekly"): L("Spark 周")
+        default: "\(window.poolText) · \(window.windowText)"
         }
     }
 
@@ -644,22 +686,23 @@ private struct QuotaTile: View {
     private func timingLine(now: Date) -> some View {
         if let reset = window.resetsAt {
             let resetText = CompactCountdown.text(until: reset, from: now).map {
-                window.windowMinutes == 300 ? "重置 \(PulseDateHelpers.formatLocalClock(reset)) · \($0)" : "重置 \($0)"
-            } ?? "已到重置时间，待确认"
+                window.windowMinutes == 300 ? L("重置 \(PulseDateHelpers.formatLocalClock(reset)) · \($0)")
+                    : Localization.isEnglish ? L("\($0) 后重置") : L("重置 \($0)")
+            } ?? L("已到重置时间，待确认")
             VStack(alignment: .leading, spacing: 2) {
                 Label(resetText, systemImage: "clock")
-                    .help(reset.formatted())
+                    .help(Localization.stamp(reset))
                 if now < reset, let exhaustion = appState.forecast(window, now: now), exhaustion > now,
                    let duration = CompactCountdown.text(until: exhaustion, from: now) {
-                    Label("估算 \(duration) 后用完", systemImage: "hourglass")
+                    Label(L("估算 \(duration) 后用完"), systemImage: "hourglass")
                         .foregroundStyle(UsagePalette.warning)
-                        .help("按本周期最近一小时内的有效采样估算，详见实时配额")
+                        .help(L("按本周期最近一小时内的有效采样估算，详见实时配额"))
                 }
             }
             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             .lineLimit(1).minimumScaleFactor(0.8)
         } else if window.provider == .antigravity {
-            Label("暂无重置时间", systemImage: "clock")
+            Label(L("暂无重置时间"), systemImage: "clock")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
     }
@@ -667,94 +710,29 @@ private struct QuotaTile: View {
 }
 
 private struct LocalUsageGrid: View {
-    let today: ProviderTodaySummary?
-    let recent30d: (tokens: Int64, sessions: Int)?
+    let today: ProviderTodaySummary
     let currency: CurrencyCode
     let exchangeRate: Double?
     let unitStyle: TokenUnitStyle
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("今日 Token")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text(PulseDateHelpers.formatCompactTokens(today?.totalTokens ?? 0, unitStyle: unitStyle))
-                        .font(.title3.monospacedDigit().weight(.semibold))
-                    if let today, today.totalTokens > 0 {
-                        HStack(spacing: 4) {
-                            Text(String(format: "命中 %.1f%%", today.cacheHitRate * 100))
-                            if today.eventCount > 0 {
-                                Text("· \(today.eventCount) 次")
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                    } else {
-                        Text("今日暂无新调用")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Divider()
-                    .frame(height: 46)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    if let today, today.totalTokens > 0 {
-                        Text("估算 API 等值")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Text(today.estimateText(currency: currency, rate: exchangeRate))
-                            .font(.title3.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(PulseTheme.costGreen)
-                        if let top = today.topModel, !top.isEmpty {
-                            Text(top)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        } else if let recent30d {
-                            Text("近 30 天 \(PulseDateHelpers.formatCompactTokens(recent30d.tokens, unitStyle: unitStyle)) · \(recent30d.sessions) 会话")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        } else {
-                            Text("来自本地增量日志")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    } else {
-                        Text("近 30 天")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Text(PulseDateHelpers.formatCompactTokens(recent30d?.tokens ?? 0, unitStyle: unitStyle))
-                            .font(.title3.monospacedDigit().weight(.semibold))
-                        Text("\(recent30d?.sessions ?? 0) 个会话 · 本地日志")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(PulseDateHelpers.formatCompactTokens(today.totalTokens, unitStyle: unitStyle)).help(L("\(today.totalTokens.formatted()) Token"))
+                Spacer(minLength: 8)
+                let cost = today.estimateText(currency: currency, rate: exchangeRate)
+                Text(cost).foregroundStyle(cost == EstimateText.unpriced ? AnyShapeStyle(.secondary) : AnyShapeStyle(PulseTheme.costGreen))
+                    .help(cost == EstimateText.unpriced ? L("没有这个模型的价格") : L("按模型单价估算，不是实际扣费"))
             }
-
-            if let today, today.inputTokens > 0 {
-                let hitFrac = min(1.0, max(0.0, today.cacheHitRate))
-                ProgressView(value: hitFrac)
-                    .progressViewStyle(.linear)
-                    .controlSize(.small)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 2)
-                .help("缓存命中率 \(quotaPercentage(hitFrac * 100))")
+            .font(.title3.weight(.semibold))
+            HStack {
+                Text(L("\(today.eventCount) 次调用") + (today.inputTokens > 0 ? " · " + L("缓存命中 \(quotaPercentage(today.cacheHitRate * 100))") : ""))
+                Spacer(minLength: 8)
+                if let top = today.topModel, !top.isEmpty { Text(top).lineLimit(1).truncationMode(.middle).help(L("今日用得最多的模型")) }
             }
+            .font(.caption).foregroundStyle(.secondary)
         }
+        .monospacedDigit().lineLimit(1)
     }
 }
 
@@ -769,7 +747,7 @@ private struct BalanceRow: View {
                 let sym = window.billingCurrency == "CNY" ? "¥" : "$"
                 Text(String(format: "%@%.2f", sym, window.creditsRemaining ?? 0))
                     .font(.title3.monospacedDigit().weight(.semibold))
-                Text(window.windowLabel)
+                Text(window.windowText)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -778,7 +756,7 @@ private struct BalanceRow: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(PulseDateHelpers.formatCompactTokens(today.totalTokens, unitStyle: unitStyle))
                         .font(.subheadline.monospacedDigit().weight(.medium))
-                    Text("今日 Token")
+                    Text(L("今日 Token"))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -802,26 +780,26 @@ struct BillingRow: View {
 
             if window.billingKind == "bounded_spend", let used = window.billingUsed, let limit = window.billingLimit {
                 let shown = valueMode == .remaining ? max(0, limit - used) : used
-                let suffix = valueMode == .remaining ? "剩余" : "已消费"
-                Text("超额消费")
+                let suffix = valueMode == .remaining ? valueMode.suffix : L("已消费")
+                Text(L("超额消费"))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text(String(format: "$%.2f / $%.2f %@", shown, limit, suffix))
                     .fontWeight(.medium)
                     .monospacedDigit()
             } else if window.billingKind == "unbounded_spend", let used = window.billingUsed {
-                Text("超额消费")
+                Text(L("超额消费"))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(String(format: "$%.2f 已消费", used))
+                Text(String(format: L("$%.2f 已消费"), used))
                     .fontWeight(.medium)
                     .monospacedDigit()
             } else if let credits = window.creditsRemaining {
                 let usd = window.creditsUSD ?? (credits * CodexQuotaMapper.flexCreditUSDRate)
-                Text("可用积分")
+                Text(L("可用积分"))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(PulseDateHelpers.formatCurrency(usd, currency: currency, rateFromUSD: exchangeRate)) · \(Int(credits)) 积分")
+                Text(L("\(PulseDateHelpers.formatCurrency(usd, currency: currency, rateFromUSD: exchangeRate)) · \(Int(credits)) 积分"))
                     .fontWeight(.medium)
                     .monospacedDigit()
             }
@@ -860,8 +838,8 @@ struct ResetCardsRow: View {
         let next = dates.first
         let expiring = next.map { $0.timeIntervalSince(now) <= 86_400 } ?? false
         let unknown = max(0, (count ?? 0) - dates.count)
-        let unavailable = !online ? "未开启联网查询" : (state.windows.first?.sourceKind == "codex_wham_api" ? "服务暂未提供卡数" : "未同步")
-        let amount = count.map { "\($0) 张" } ?? unavailable
+        let unavailable = !online ? L("未开启联网查询") : (state.windows.first?.sourceKind == "codex_wham_api" ? L("服务暂未提供卡数") : L("未同步"))
+        let amount = count.map { L("\($0) 张") } ?? unavailable
         let details = dateLines(dates, unknown: unknown)
         let detailText = ([amount] + details).joined(separator: "\n")
         let isCached = state.hasRefreshIssue && count != nil
@@ -869,11 +847,11 @@ struct ResetCardsRow: View {
             HStack(spacing: compact ? 5 : 8) {
                 Image(systemName: "ticket")
                     .foregroundStyle(expiring ? UsagePalette.warning : Color.secondary)
-                Text("重置卡").fontWeight(.medium).foregroundStyle(.secondary)
+                Text(L("重置卡")).fontWeight(.medium).foregroundStyle(.secondary)
                 Text(amount).fontWeight(.semibold)
                     .foregroundStyle(count == nil ? Color.secondary : Color.primary)
                     .monospacedDigit().fixedSize()
-                if isCached { Text("上次同步").foregroundStyle(.secondary).font(.caption2) }
+                if isCached { Text(L("上次同步")).foregroundStyle(.secondary).font(.caption2) }
                 if compact {
                     Spacer(minLength: 2)
                 } else if (count ?? 0) > 0 {
@@ -883,31 +861,31 @@ struct ResetCardsRow: View {
                     let exact = PulseDateHelpers.formatLocalClock(next, now: now)
                     let cd = CompactCountdown.text(until: next, from: now) ?? "<1m"
                     ViewThatFits(in: .horizontal) {
-                        Text("最近到期 \(exact) · 剩 \(cd)")
-                        Text("\(exact) 到期")
-                        Text("剩 \(cd)")
+                        Text(L("最近到期 \(exact) · 剩 \(cd)"))
+                        Text(L("\(exact) 到期"))
+                        Text(L("剩 \(cd)"))
                     }
                     .foregroundStyle(expiring ? UsagePalette.warning : Color.secondary)
                     .monospacedDigit()
                 } else if let count, count > 0 {
-                    Text("到期时间未提供").foregroundStyle(.secondary)
+                    Text(L("到期时间未提供")).foregroundStyle(.secondary)
                 }
                 if !compact { Spacer(minLength: 4) }
                 if !dates.isEmpty, let toggle {
                     Button(action: toggle) {
                         HStack(spacing: 3) {
-                            Text(expanded ? "收起" : "到期明细")
+                            Text(expanded ? L("收起") : L("到期明细"))
                             Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
                         }
                     }
                     .buttonStyle(.link)
-                    .accessibilityLabel(expanded ? "收起重置卡到期明细" : "展开重置卡到期明细")
+                    .accessibilityLabel(expanded ? L("收起重置卡到期明细") : L("展开重置卡到期明细"))
                 }
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, minHeight: compact ? 16 : 18)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("重置卡")
+            .accessibilityLabel(L("重置卡"))
             .accessibilityValue(detailText)
             .help(detailText)
             if expanded, !dates.isEmpty {
@@ -934,9 +912,9 @@ struct ResetCardsRow: View {
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
             let stamp = String(format: "%04d-%02d-%02d %02d:%02d", parts.year ?? 0, parts.month ?? 0,
                                parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)
-            return "第 \(index + 1) 张 · \(stamp) 到期"
+            return L("第 \(index + 1) 张 · \(stamp) 到期")
         }
-        if unknown > 0 { lines.append("\(unknown) 张未提供到期时间") }
+        if unknown > 0 { lines.append(L("\(unknown) 张未提供到期时间")) }
         return lines
     }
 }

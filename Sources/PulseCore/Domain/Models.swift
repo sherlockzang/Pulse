@@ -23,6 +23,11 @@ public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
     /// Pay-as-you-go usage still belongs in reports and the Today tab.
     public var showsQuota: Bool { self != .deepseek && self != .doubao }
 
+    /// Whether the tool's logs say when a conversation was compacted, and how many turns it had.
+    /// For the others a count of zero means "not recorded".
+    public var recordsCompaction: Bool { self == .codex }
+    public var recordsTurns: Bool { self == .codex || self == .antigravity || self == .deepseek }
+
     public var displayName: String {
         switch self {
         case .codex: "Codex"
@@ -35,9 +40,9 @@ public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .tokenHarbor: "Token Harbor"
         case .cursor: "Cursor"
         case .copilot: "GitHub Copilot"
-        case .customCredits: "自定义积分网关"
+        case .customCredits: L("自定义积分网关")
         case .muse: "Muse"
-        case .doubao: "豆包"
+        case .doubao: L("豆包")
         }
     }
 
@@ -148,20 +153,20 @@ public enum MenuBarMetricID: String, CaseIterable, Codable, Identifiable, Sendab
 
     public var localizedTitle: String {
         switch self {
-        case .session: "5 小时会话"
-        case .weekly: "周额度"
-        case .claudePool: "Claude / GPT 5 小时"
-        case .claudePoolWeekly: "Claude / GPT 周"
-        case .argonWeekly: "Argon 周"
+        case .session: L("5 小时会话")
+        case .weekly: L("周额度")
+        case .claudePool: L("Claude / GPT 5 小时")
+        case .claudePoolWeekly: L("Claude / GPT 周")
+        case .argonWeekly: L("Argon 周")
         case .sparkSession: "Spark 5h"
-        case .sparkWeekly: "Spark 周"
-        case .sonnet: "Sonnet 周"
-        case .fable: "Fable 周"
-        case .credits: "积分"
-        case .extraUsage: "超额消费"
-        case .resets: "重置卡"
-        case .todayTokens: "今日 Token"
-        case .balance: "余额"
+        case .sparkWeekly: L("Spark 周")
+        case .sonnet: L("Sonnet 周")
+        case .fable: L("Fable 周")
+        case .credits: L("积分")
+        case .extraUsage: L("超额消费")
+        case .resets: L("重置卡")
+        case .todayTokens: L("今日 Token")
+        case .balance: L("余额")
         }
     }
 
@@ -192,9 +197,9 @@ public enum TokenUnitStyle: String, CaseIterable, Identifiable, Codable, Sendabl
     public var id: String { rawValue }
     public var localizedLabel: String {
         switch self {
-        case .english: "英文 (K/M/B)"
-        case .chinese: "中文 (万/亿)"
-        case .full: "完整数字"
+        case .english: L("英文 (K/M/B)")
+        case .chinese: L("中文 (万/亿)")
+        case .full: L("完整数字")
         }
     }
 }
@@ -207,9 +212,9 @@ public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Send
     public var id: String { rawValue }
     public var localizedLabel: String {
         switch self {
-        case .system: "跟随系统"
-        case .light: "浅色"
-        case .dark: "深色"
+        case .system: L("跟随系统")
+        case .light: L("浅色")
+        case .dark: L("深色")
         }
     }
 }
@@ -223,11 +228,11 @@ public enum ProviderHealthStatus: String, Codable, Sendable {
 
     public var localizedLabel: String {
         switch self {
-        case .normal: "正常"
-        case .stale: "过期"
-        case .disconnected: "未连接"
-        case .permissionDenied: "权限不足"
-        case .unsupported: "暂不支持"
+        case .normal: L("正常")
+        case .stale: L("过期")
+        case .disconnected: L("未连接")
+        case .permissionDenied: L("权限不足")
+        case .unsupported: L("暂不支持")
         }
     }
 
@@ -552,6 +557,8 @@ public struct UsageEvent: Codable, Equatable, Identifiable, Sendable {
     public let reasoningOutputTokens: Int64
     public let totalTokens: Int64
     public let reasoningIncludedInOutput: Bool
+    /// Everything the model produced. Tools differ on whether their output figure already holds the reasoning.
+    public var generatedTokens: Int64 { reasoningIncludedInOutput ? outputTokens : outputTokens + reasoningOutputTokens }
     public let actualCostUSD: Double?
     public let isAPIBilled: Bool
     public let cacheWrite1hTokens: Int64
@@ -648,6 +655,8 @@ public struct FileCursor: Codable, Equatable, Sendable {
     public let lastModel: String?
     public let lastCwd: String?
     public let lastAccountHash: String?
+    /// Opaque parser context, so an appended log continues exactly where the last read stopped.
+    public let resumeState: String?
     public let updatedAt: Date
 
     public init(
@@ -667,6 +676,7 @@ public struct FileCursor: Codable, Equatable, Sendable {
         lastModel: String? = nil,
         lastCwd: String? = nil,
         lastAccountHash: String? = nil,
+        resumeState: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.filePath = filePath
@@ -685,11 +695,23 @@ public struct FileCursor: Codable, Equatable, Sendable {
         self.lastModel = lastModel
         self.lastCwd = lastCwd
         self.lastAccountHash = lastAccountHash
+        self.resumeState = resumeState
         self.updatedAt = updatedAt
     }
 }
 
 // MARK: - Pricing & Cost Separation
+
+/// The one place that turns an estimate into text. An amount that leaves usage out is a lower bound ("≥"),
+/// and usage without any known price has no amount at all.
+public enum EstimateText {
+    public static var unpriced: String { L("未定价") }
+    public static func label(usd: Double, unpricedTokens: Int64, totalTokens: Int64,
+                             currency: CurrencyCode, rate: Double?) -> String {
+        if unpricedTokens > 0 && unpricedTokens >= totalTokens { return unpriced }
+        return (unpricedTokens > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(usd, currency: currency, rateFromUSD: rate)
+    }
+}
 
 public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
     public var id: String { "\(isCustom ? "custom:" : "builtin:")\(model):\(effectiveDate)" }
@@ -701,7 +723,7 @@ public struct PricingRule: Codable, Equatable, Identifiable, Sendable {
     public let cacheWritePerMTok: Double
     public let cacheWrite5mPerMTok: Double?
     public let cacheWrite1hPerMTok: Double?
-    public let longContextThresholdInputTokens: Int64?
+    public internal(set) var longContextThresholdInputTokens: Int64?
     public let longContextInputMultiplier: Double?
     public let longContextOutputMultiplier: Double?
     public let deepSeekPeakOffPeak: Bool?
@@ -889,13 +911,13 @@ public enum TimeRangePreset: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var localizedLabel: String {
         switch self {
-        case .today: "今日"
+        case .today: L("今日")
         case .hours24: "24h"
-        case .days7: "7 天"
-        case .days30: "30 天"
-        case .days90: "90 天"
-        case .all: "全部"
-        case .custom: "自定义"
+        case .days7: L("7 天")
+        case .days30: L("30 天")
+        case .days90: L("90 天")
+        case .all: L("全部")
+        case .custom: L("自定义")
         }
     }
 }
@@ -1031,7 +1053,7 @@ public enum ModelCompany: String, CaseIterable, Identifiable, Sendable, Hashable
         case .xai: "xAI"
         case .meta: "Meta"
         case .zai: "Z.ai"
-        case .other: "其他"
+        case .other: L("其他")
         }
     }
 
@@ -1084,6 +1106,10 @@ public struct CompanyShareSummary: Equatable, Identifiable, Sendable {
     public let share: Double
     public let models: [ModelSummary]
     public let hasUnpricedModels: Bool
+    public var unpricedTokens: Int64 { models.reduce(0) { $0 + $1.unpricedTokens } }
+    public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
+        EstimateText.label(usd: estimatedUSD, unpricedTokens: unpricedTokens, totalTokens: totalTokens, currency: currency, rate: rate)
+    }
 
     public var cacheHitRate: Double {
         let inp = freshInputTokens + cachedInputTokens + cacheWriteTokens
@@ -1157,6 +1183,10 @@ public struct ModelEffortSummary: Equatable, Identifiable, Sendable {
     public let reasoningTokens: Int64
     public let estimatedUSD: Double
     public let costPerSessionUSD: Double
+    public var unpricedTokens: Int64 = 0
+    public func costPerSessionLabel(currency: CurrencyCode, rate: Double?) -> String {
+        EstimateText.label(usd: costPerSessionUSD, unpricedTokens: unpricedTokens, totalTokens: totalTokens, currency: currency, rate: rate)
+    }
 }
 
 public enum CompactionRiskLevel: String, Sendable {
@@ -1167,19 +1197,21 @@ public enum CompactionRiskLevel: String, Sendable {
 
     public var localizedLabel: String {
         switch self {
-        case .frequent: "高频压缩"
-        case .longRunning: "超长会话"
-        case .wellSplit: "拆分良好"
-        case .healthy: "健康"
+        case .frequent: L("高频压缩")
+        case .longRunning: L("超长会话")
+        case .wellSplit: L("会话较短")
+        case .healthy: L("正常")
         }
     }
 
+    public var needsAttention: Bool { self == .frequent || self == .longRunning }
+
     public var recommendation: String {
         switch self {
-        case .frequent: "建议将复杂任务拆分为独立短会话，降低重复上下文成本。"
-        case .longRunning: "平均轮次偏高，可在阶段里程碑处开新会话并总结关键结论。"
-        case .wellSplit: "会话长度与压缩频率控制得很好，保持当前习惯。"
-        case .healthy: "上下文使用节奏正常。"
+        case .frequent: L("平均每两个会话至少压缩一次上下文。把大任务拆成独立的短会话，可以减少重复发送上下文。")
+        case .longRunning: L("平均每个会话 30 轮以上。在阶段结束时总结要点、另开会话，可以减少重复发送上下文。")
+        case .wellSplit: L("会话较短，没有触发上下文压缩。")
+        case .healthy: L("没有发现频繁压缩或超长会话。")
         }
     }
 }
@@ -1193,6 +1225,10 @@ public struct ProjectHabitSummary: Equatable, Identifiable, Sendable {
     public let avgTurnsPerSession: Double
     public let compactionCount: Int
     public let compactionRate: Double
+    /// Sessions from tools that write compactions to their logs. Zero means unknown, not "never compacted".
+    public let compactionSessions: Int
+    /// Sessions from tools that record turns.
+    public let turnSessions: Int
     public let riskLevel: CompactionRiskLevel
 }
 
@@ -1237,11 +1273,11 @@ public enum UpstreamServiceHealth: String, Codable, Sendable {
 
     public var localizedLabel: String {
         switch self {
-        case .operational: "正常"
-        case .degraded: "性能降级"
-        case .outage: "服务中断"
-        case .maintenance: "维护中"
-        case .unknown: "未知"
+        case .operational: L("正常")
+        case .degraded: L("性能降级")
+        case .outage: L("服务中断")
+        case .maintenance: L("维护中")
+        case .unknown: L("未知")
         }
     }
 }
@@ -1330,6 +1366,10 @@ public struct ModelSummary: Equatable, Identifiable, Sendable {
     public let sessionCount: Int
     public let cacheWriteTokens: Int64
     public let cacheSavingsUSD: Double
+    public let unpricedTokens: Int64
+    public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
+        EstimateText.label(usd: estimatedAPIEquivalentUSD, unpricedTokens: unpricedTokens, totalTokens: totalTokens, currency: currency, rate: rate)
+    }
 
     public init(
         provider: ProviderID,
@@ -1345,7 +1385,8 @@ public struct ModelSummary: Equatable, Identifiable, Sendable {
         priceSource: String?,
         sessionCount: Int = 0,
         cacheWriteTokens: Int64 = 0,
-        cacheSavingsUSD: Double = 0
+        cacheSavingsUSD: Double = 0,
+        unpricedTokens: Int64? = nil
     ) {
         self.provider = provider
         self.modelId = modelId
@@ -1361,6 +1402,18 @@ public struct ModelSummary: Equatable, Identifiable, Sendable {
         self.sessionCount = sessionCount
         self.cacheWriteTokens = cacheWriteTokens
         self.cacheSavingsUSD = cacheSavingsUSD
+        self.unpricedTokens = unpricedTokens ?? (isPriced ? 0 : totalTokens)
+    }
+}
+
+extension Sequence where Element == ModelSummary {
+    public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
+        let sums = reduce(into: (usd: 0.0, unpriced: Int64(0), total: Int64(0))) {
+            $0.usd += $1.estimatedAPIEquivalentUSD
+            $0.unpriced += $1.unpricedTokens
+            $0.total += $1.totalTokens
+        }
+        return EstimateText.label(usd: sums.usd, unpricedTokens: sums.unpriced, totalTokens: sums.total, currency: currency, rate: rate)
     }
 }
 
@@ -1381,7 +1434,7 @@ public struct ProjectSummary: Equatable, Identifiable, Sendable {
     public var choice: ProjectChoice { ProjectChoice(id: id, displayName: displayName) }
     public let unpricedEvents: Int
     public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
-        guard unpricedEvents < eventCount else { return "未定价" }
+        guard unpricedEvents < eventCount else { return L("未定价") }
         return (unpricedEvents > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
     }
 
@@ -1441,14 +1494,17 @@ public struct ProjectSummary: Equatable, Identifiable, Sendable {
 public struct SessionModelShare: Equatable, Identifiable, Sendable {
     public var id: String { modelId }
     public let modelId: String
-    public let tokens: Int64
+    public let use: ModelUse
     public let share: Double
+    public var tokens: Int64 { use.tokens }
 
-    public init(modelId: String, tokens: Int64, share: Double) {
+    public init(modelId: String, use: ModelUse, share: Double) {
         self.modelId = modelId
-        self.tokens = tokens
+        self.use = use
         self.share = share
     }
+
+    public func costLabel(currency: CurrencyCode, rate: Double?) -> String { use.costLabel(currency: currency, rate: rate) }
 }
 
 public struct SessionSummary: Equatable, Identifiable, Sendable {
@@ -1476,8 +1532,7 @@ public struct SessionSummary: Equatable, Identifiable, Sendable {
     public let modelsUsed: [SessionModelShare]
     public let unpricedTokens: Int64
     public func costLabel(currency: CurrencyCode, rate: Double?) -> String {
-        if unpricedTokens > 0 && unpricedTokens >= totalTokens { return "未定价" }
-        return (unpricedTokens > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
+        EstimateText.label(usd: estimatedAPIEquivalentUSD, unpricedTokens: unpricedTokens, totalTokens: totalTokens, currency: currency, rate: rate)
     }
 
     public var cacheHitRate: Double {
@@ -1576,6 +1631,9 @@ public struct TodayMenuSummary: Equatable, Sendable {
     public let eventCount: Int
     public let byProvider: [ProviderID: ProviderTodaySummary]
     public let cacheSavingsUSD: Double
+    /// Tokens per clock hour, midnight first.
+    public let hourly: [Int64]
+    public let topModels: [TopModelRank]
 
     public init(
         totalTokens: Int64,
@@ -1584,8 +1642,12 @@ public struct TodayMenuSummary: Equatable, Sendable {
         unpricedModels: [String],
         eventCount: Int,
         byProvider: [ProviderID: ProviderTodaySummary] = [:],
-        cacheSavingsUSD: Double = 0
+        cacheSavingsUSD: Double = 0,
+        hourly: [Int64] = [],
+        topModels: [TopModelRank] = []
     ) {
+        self.hourly = hourly
+        self.topModels = topModels
         self.totalTokens = totalTokens
         self.estimatedAPIEquivalentUSD = estimatedAPIEquivalentUSD
         self.hasUnpricedUsage = hasUnpricedUsage
@@ -1629,6 +1691,9 @@ public struct LifetimeOverviewStats: Equatable, Sendable {
     public let firstUsedDay: String?
     public let activeDays: Int
     public let topModels: [TopModelRank]
+
+    /// Every model ever used, most used first. Charts take their colours from this order.
+    public var modelRanking: [String] = []
 
     public static let empty = LifetimeOverviewStats(
         tokens7d: 0,
@@ -1720,7 +1785,7 @@ public struct AnalyticsReport: Equatable, Sendable {
             let usd = sortedModels.reduce(0.0) { $0 + $1.estimatedAPIEquivalentUSD }
             let savings = sortedModels.reduce(0.0) { $0 + $1.cacheSavingsUSD }
             let events = sortedModels.reduce(0) { $0 + $1.eventCount }
-            let hasUnpriced = sortedModels.contains { !$0.isPriced && $0.totalTokens > 0 }
+            let hasUnpriced = sortedModels.contains { $0.unpricedTokens > 0 }
             return CompanyShareSummary(
                 company: company,
                 totalTokens: total,
@@ -1817,41 +1882,69 @@ public struct AnalyticsReport: Equatable, Sendable {
 
 // MARK: - Alerts & Network Transparency
 
+/// When to warn about a window that is expected to run out before its reset.
+public enum ExhaustionLead: String, CaseIterable, Codable, Sendable, Identifiable {
+    case early, late
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .early: L("一旦预计会提前用尽")
+        case .late: L("临近用尽时")
+        }
+    }
+}
+
 public struct AlertsConfig: Codable, Equatable, Sendable {
-    public var enabled: Bool
-    public var low20Enabled: Bool
-    public var low5Enabled: Bool
-    public var resetRecoveryEnabled: Bool
-    public var predictiveBurnRateEnabled: Bool
+    public var enabled = false
+    public var low20Enabled = false
+    public var low5Enabled = false
+    public var resetRecoveryEnabled = false
+    public var predictiveBurnRateEnabled = false
+    /// Announce a recovery only if the quota had run low. Otherwise it changes nothing for the user.
+    public var recoveryOnlyAfterLow = false
+    public var exhaustionLead = ExhaustionLead.early
+    public var unusualUsageEnabled = false
+    public var unusualUsageLevel = UnusualUsageLevel.high
 
     public init(
         enabled: Bool = false,
         low20Enabled: Bool = false,
         low5Enabled: Bool = false,
         resetRecoveryEnabled: Bool = false,
-        predictiveBurnRateEnabled: Bool = false
+        predictiveBurnRateEnabled: Bool = false,
+        recoveryOnlyAfterLow: Bool = false,
+        exhaustionLead: ExhaustionLead = .early,
+        unusualUsageEnabled: Bool = false,
+        unusualUsageLevel: UnusualUsageLevel = .high
     ) {
         self.enabled = enabled
         self.low20Enabled = low20Enabled
         self.low5Enabled = low5Enabled
         self.resetRecoveryEnabled = resetRecoveryEnabled
         self.predictiveBurnRateEnabled = predictiveBurnRateEnabled
+        self.recoveryOnlyAfterLow = recoveryOnlyAfterLow
+        self.exhaustionLead = exhaustionLead
+        self.unusualUsageEnabled = unusualUsageEnabled
+        self.unusualUsageLevel = unusualUsageLevel
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case enabled, low20Enabled, low5Enabled, resetRecoveryEnabled, predictiveBurnRateEnabled
-    }
-
+    /// Settings saved by another version keep what they say. A missing or unknown value falls back to how Pulse behaved before the setting existed.
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        self.low20Enabled = try c.decodeIfPresent(Bool.self, forKey: .low20Enabled) ?? false
-        self.low5Enabled = try c.decodeIfPresent(Bool.self, forKey: .low5Enabled) ?? false
-        self.resetRecoveryEnabled = try c.decodeIfPresent(Bool.self, forKey: .resetRecoveryEnabled) ?? false
-        self.predictiveBurnRateEnabled = try c.decodeIfPresent(Bool.self, forKey: .predictiveBurnRateEnabled) ?? false
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { ((try? values.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback }
+        enabled = read(.enabled, false)
+        low20Enabled = read(.low20Enabled, false)
+        low5Enabled = read(.low5Enabled, false)
+        resetRecoveryEnabled = read(.resetRecoveryEnabled, false)
+        predictiveBurnRateEnabled = read(.predictiveBurnRateEnabled, false)
+        recoveryOnlyAfterLow = read(.recoveryOnlyAfterLow, false)
+        exhaustionLead = read(.exhaustionLead, .early)
+        unusualUsageEnabled = read(.unusualUsageEnabled, false)
+        unusualUsageLevel = read(.unusualUsageLevel, .high)
     }
 
-    public static let defaultOff = AlertsConfig()
+    /// For someone who never opened these settings: off, with the quieter choices ready for when they turn it on.
+    public static let defaultOff = AlertsConfig(recoveryOnlyAfterLow: true, exhaustionLead: .late)
 }
 
 public enum CompactCountdown {
@@ -2049,6 +2142,24 @@ public enum PulseDateHelpers {
         }
     }
 
+    /// A bucket id is a day, or an hour followed by its exact start for days that repeat an hour.
+    public static func bucketLabel(_ id: String) -> String {
+        id.split(separator: "@", maxSplits: 1).first.map(String.init) ?? id
+    }
+
+    /// The stretch of equal length right before `range`. A range that is still running is compared with the
+    /// same part of the previous one, so a half-finished day is not set against a full day.
+    public static func previousPeriod(of range: DateInterval, now: Date = Date(), calendar: Calendar = .current) -> DateInterval? {
+        let end = min(range.end, max(range.start, now))
+        guard end > range.start else { return nil }
+        let days = calendar.dateComponents([.day], from: range.start, to: range.end)
+        if let n = days.day, n > 0, calendar.date(byAdding: .day, value: n, to: range.start) == range.end,
+           let lo = calendar.date(byAdding: .day, value: -n, to: range.start), let hi = calendar.date(byAdding: .day, value: -n, to: end) {
+            return DateInterval(start: lo, end: max(lo, hi))
+        }
+        return DateInterval(start: range.start.addingTimeInterval(-range.duration), end: end.addingTimeInterval(-range.duration))
+    }
+
     /// Values next to the endpoints should not imply an empty or completely full pool.
     public static func percentNumber(_ value: Double) -> String {
         guard value.isFinite else { return "—" }
@@ -2111,31 +2222,42 @@ public enum PulseDateHelpers {
     }
 
     public static func formatCountdown(until date: Date?, now: Date = Date()) -> String {
-        guard let date else { return "未知" }
+        guard let date else { return L("未知") }
         let remaining = Int(date.timeIntervalSince(now))
-        if remaining <= 0 { return "等待确认" }
+        if remaining <= 0 { return L("等待确认") }
         let days = remaining / 86_400
         let hours = (remaining % 86_400) / 3_600
         let minutes = (remaining % 3_600) / 60
         if days > 0 {
-            return "\(days)天 \(hours)小时"
+            return L("\(days)天 \(hours)小时")
         }
         if hours > 0 {
-            return "\(hours)小时 \(minutes)分"
+            return L("\(hours)小时 \(minutes)分")
         }
-        return "\(max(1, minutes))分"
+        return L("\(max(1, minutes))分")
+    }
+
+    /// "刚刚", "12 分钟前", "3 小时前", then the date once it is no longer today's news.
+    public static func age(of date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        switch minutes {
+        case ..<1: return L("刚刚")
+        case ..<60: return L("\(minutes) 分钟前")
+        case ..<(12 * 60): return L("\(minutes / 60) 小时前")
+        default: return formatLocalClock(date, now: now, calendar: calendar) + (Localization.isEnglish ? "" : " ")
+        }
     }
 
     public static func formatLocalClock(_ date: Date?, now: Date = Date(), calendar: Calendar = .current) -> String {
-        guard let date else { return "未知" }
+        guard let date else { return L("未知") }
         let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "zh_Hans_CN")
+        fmt.locale = Localization.locale
         fmt.calendar = calendar
         fmt.timeZone = calendar.timeZone
         if calendar.isDate(date, inSameDayAs: now) {
             fmt.dateFormat = "HH:mm"
         } else {
-            fmt.dateFormat = "MM-dd HH:mm"
+            fmt.dateFormat = Localization.isEnglish ? "MMM d, HH:mm" : "MM-dd HH:mm"
         }
         return fmt.string(from: date)
     }
@@ -2144,7 +2266,7 @@ public enum PulseDateHelpers {
 extension CostBreakdown {
     public func estimateLabel(currency: CurrencyCode, rate: Double?, includeAPI: Bool = true) -> String {
         guard totalTokens > 0 else { return "—" }
-        guard pricedTokens > 0 else { return "未定价" }
+        guard pricedTokens > 0 else { return L("未定价") }
         let value = PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
         return (includeAPI ? "API " : "") + (hasUnpricedUsage ? "≥" : "") + value
     }
@@ -2178,7 +2300,7 @@ extension MenuBarMetricID {
 extension ProviderTodaySummary {
     public func estimateText(currency: CurrencyCode, rate: Double?) -> String {
         guard eventCount > 0 else { return "—" }
-        guard unpricedEvents < eventCount else { return "未定价" }
+        guard unpricedEvents < eventCount else { return L("未定价") }
         return (unpricedEvents > 0 ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedUSD, currency: currency, rateFromUSD: rate)
     }
 }
@@ -2186,7 +2308,20 @@ extension ProviderTodaySummary {
 extension TodayMenuSummary {
     public func estimateText(currency: CurrencyCode, rate: Double?) -> String {
         guard eventCount > 0 else { return "—" }
-        guard byProvider.values.reduce(0, { $0 + $1.unpricedEvents }) < eventCount else { return "未定价" }
+        guard byProvider.values.reduce(0, { $0 + $1.unpricedEvents }) < eventCount else { return L("未定价") }
         return (hasUnpricedUsage ? "≥" : "") + PulseDateHelpers.formatCurrency(estimatedAPIEquivalentUSD, currency: currency, rateFromUSD: rate)
     }
+}
+
+// MARK: - Stored text in the current language
+
+extension ProviderHealthRecord {
+    public var sourceText: String { Localization.display(sourceLabel) }
+    public var errorText: String? { errorMessage.map(Localization.display) }
+    public var detailText: String? { diagnosticsDetail.map(Localization.display) }
+}
+
+extension QuotaWindowSnapshot {
+    public var windowText: String { Localization.display(windowLabel) }
+    public var poolText: String { Localization.display(displayPoolName) }
 }

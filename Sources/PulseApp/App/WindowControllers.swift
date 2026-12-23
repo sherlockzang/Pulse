@@ -19,21 +19,27 @@ final class PulseRuntime {
     private var initialized = false
 
     private init() {
-        let store: PulseSQLiteStore
-        do {
-            store = try PulseSQLiteStore(databaseURL: PulseSQLiteStore.defaultDatabaseURL())
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Pulse 无法初始化本地数据库"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
-            NSApp.terminate(nil)
-            fatalError("Pulse database initialization failed: \(error)")
-        }
+        let store = Self.openStore()
         let isProfileMode = CommandLine.arguments.contains("--profile-exercise")
         let updater = PulseUpdateManager(startingUpdater: !isProfileMode)
         self.appState = PulseAppState(store: store, updater: updater)
         self.initialized = true
+    }
+
+    /// The database can be busy for a moment, for example while another copy of Pulse closes.
+    private static func openStore() -> PulseSQLiteStore {
+        while true {
+            do {
+                return try PulseSQLiteStore(databaseURL: PulseSQLiteStore.defaultDatabaseURL())
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = L("Pulse 无法打开本地数据库")
+                alert.informativeText = error.localizedDescription + "\n\n" + L("数据库文件未被改动。")
+                alert.addButton(withTitle: L("重试"))
+                alert.addButton(withTitle: L("退出"))
+                if alert.runModal() != .alertFirstButtonReturn { exit(1) }
+            }
+        }
     }
 
     var isReady: Bool { initialized }
@@ -46,6 +52,7 @@ final class PulseRuntime {
             dashboardUI.sessionSearchQuery = ""
             dashboardUI.sessionCompanyFilter = nil
             dashboardUI.sessionModel = nil
+            dashboardUI.sessionFlag = nil
             dashboardUI.expandedCardKey = nil
         }
         if clearFilter {
@@ -67,7 +74,7 @@ final class PulseRuntime {
         if let openDashboardScene {
             openDashboardScene()
         } else {
-            _ = performMenuItem { $0.title == "显示主窗口" || $0.title == "Pulse" }
+            _ = performMenuItem { ($0.keyEquivalent == "0" && $0.keyEquivalentModifierMask.contains(.command)) || $0.title == "Pulse" }
         }
     }
 

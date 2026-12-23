@@ -16,6 +16,8 @@ public struct PulseWidgetQuotaEntry: Codable, Equatable, Identifiable, Sendable 
     public let resetsAt: Date?
     public let isStale: Bool
     public let isAtRisk: Bool
+    /// When the reading was taken. Missing in snapshots written by older versions.
+    public let capturedAt: Date?
 
     public init(
         id: String,
@@ -28,7 +30,8 @@ public struct PulseWidgetQuotaEntry: Codable, Equatable, Identifiable, Sendable 
         usedPercent: Double,
         resetsAt: Date?,
         isStale: Bool,
-        isAtRisk: Bool = false
+        isAtRisk: Bool = false,
+        capturedAt: Date? = nil
     ) {
         self.id = id
         self.providerId = providerId
@@ -41,6 +44,7 @@ public struct PulseWidgetQuotaEntry: Codable, Equatable, Identifiable, Sendable 
         self.resetsAt = resetsAt
         self.isStale = isStale
         self.isAtRisk = isAtRisk
+        self.capturedAt = capturedAt
     }
 }
 
@@ -61,14 +65,18 @@ public struct PulseWidgetModelEntry: Codable, Equatable, Identifiable, Sendable 
     public let providerId: String
     public let tokens: Int64
     public let sharePercent: Double
+    /// The model's place in the shared chart palette. Missing in snapshots written by older versions.
+    public let colorSlot: Int?
 
     public init(
         id: String,
         name: String,
         providerId: String,
         tokens: Int64,
-        sharePercent: Double
+        sharePercent: Double,
+        colorSlot: Int? = nil
     ) {
+        self.colorSlot = colorSlot
         self.id = id
         self.name = name
         self.providerId = providerId
@@ -111,6 +119,9 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
     public static let widgetBundleIdentifier = "com.pulse.menubar.widget"
     public static let recommendedAppGroup = "group.com.pulse.menubar"
     public static let fileName = "pulse-widget-snapshot.json"
+    /// Period names are part of the file, so they stay Chinese and are translated where they are shown.
+    public static let last7DaysLabel = "近 7 天"
+    public static let last30DaysLabel = "近 30 天"
 
     public let version: Int
     public let updatedAt: Date
@@ -130,6 +141,8 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
     public let last7dEstimatedUSD: Double
     public let last30dTokens: Int64
     public let last30dEstimatedUSD: Double
+    public let last7dHasUnpricedUsage: Bool?
+    public let last30dHasUnpricedUsage: Bool?
     public let allTimeTokens: Int64
 
     public let dailyTrend: [PulseWidgetDailyPoint]
@@ -139,6 +152,8 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
     public let topModels: [PulseWidgetModelEntry]
     public let quotas: [PulseWidgetQuotaEntry]
     public let heatmap: PulseWidgetHeatmap
+    /// "zh-Hans" or "en". Missing in snapshots written by older versions.
+    public let language: String?
 
     public init(
         updatedAt: Date,
@@ -156,14 +171,17 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
         last7dEstimatedUSD: Double = 0,
         last30dTokens: Int64 = 0,
         last30dEstimatedUSD: Double = 0,
+        last7dHasUnpricedUsage: Bool? = nil,
+        last30dHasUnpricedUsage: Bool? = nil,
         allTimeTokens: Int64 = 0,
         dailyTrend: [PulseWidgetDailyPoint] = [],
         todayProviders: [PulseWidgetProviderEntry] = [],
         todayModels: [PulseWidgetModelEntry]? = nil,
-        topModelsPeriodLabel: String = "近 7 天",
+        topModelsPeriodLabel: String = Self.last7DaysLabel,
         topModels: [PulseWidgetModelEntry] = [],
         quotas: [PulseWidgetQuotaEntry] = [],
-        heatmap: PulseWidgetHeatmap = .empty
+        heatmap: PulseWidgetHeatmap = .empty,
+        language: String? = nil
     ) {
         self.version = Self.schemaVersion
         self.updatedAt = updatedAt
@@ -181,6 +199,8 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
         self.last7dEstimatedUSD = last7dEstimatedUSD
         self.last30dTokens = last30dTokens
         self.last30dEstimatedUSD = last30dEstimatedUSD
+        self.last7dHasUnpricedUsage = last7dHasUnpricedUsage
+        self.last30dHasUnpricedUsage = last30dHasUnpricedUsage
         self.allTimeTokens = allTimeTokens
         self.dailyTrend = dailyTrend
         self.todayProviders = todayProviders
@@ -189,6 +209,7 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
         self.topModels = topModels
         self.quotas = quotas
         self.heatmap = heatmap
+        self.language = language
     }
 
     public static let empty = PulseWidgetSnapshot(
@@ -246,7 +267,7 @@ public struct PulseWidgetSnapshot: Codable, Equatable, Sendable {
                 PulseWidgetModelEntry(id: "b", name: "Codex", providerId: "codex", tokens: 77000, sharePercent: 39),
                 PulseWidgetModelEntry(id: "c", name: "DeepSeek", providerId: "deepseek", tokens: 16000, sharePercent: 8)
             ],
-            topModelsPeriodLabel: "近 7 天",
+            topModelsPeriodLabel: last7DaysLabel,
             topModels: [
                 PulseWidgetModelEntry(id: "codex:gpt-6.3-astra", name: "gpt-6.3-astra", providerId: "codex", tokens: 889_000_000, sharePercent: 55.7),
                 PulseWidgetModelEntry(id: "deepseek:deepseek-flash", name: "deepseek-flash", providerId: "deepseek", tokens: 218_500_000, sharePercent: 13.7),

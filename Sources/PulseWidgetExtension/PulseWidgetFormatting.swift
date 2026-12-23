@@ -1,41 +1,56 @@
+import AppKit
 import SwiftUI
 import WidgetKit
+#if canImport(PulseWidgetShared)
+import PulseWidgetShared
+#endif
 
 // Self-contained palette matching PulseTheme, calibrated for macOS Liquid Glass & desktop tint modes.
 enum PulseWidgetTheme {
     static let sapphire = Color.blue
-    static let oceanTeal = Color.teal
-    static let irisIndigo = Color.indigo
     static let warmAmber = Color.orange
     static let coralRose = Color.red
     static let emerald = Color.green
-    static let softViolet = Color.purple
     static let coolSlate = Color.secondary
 
     static let trackFill = Color.secondary.opacity(0.18)
 
+    /// The same hues, in the same order, as the main window.
+    private static let seriesHues: [Color] = [
+        adaptive(0x257DE0, 0x338CED), adaptive(0xF47230, 0xE76624), adaptive(0x00B894, 0x00A888), adaptive(0xF2A600, 0xD28E05),
+        adaptive(0xEE7FAC, 0xE24D8B), adaptive(0x008A17, 0x0AAC23), adaptive(0x6A4CE2, 0x9887EF), adaptive(0xEC4647, 0xEB6263)
+    ]
+
+    private static func adaptive(_ light: Int, _ dark: Int) -> Color {
+        func color(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+        }
+        let (day, night) = (color(light), color(dark))
+        return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? night : day })
+    }
+
     static func providerColor(_ providerId: String) -> Color {
         switch providerId.lowercased() {
-        case "codex": sapphire
-        case "antigravity": oceanTeal
-        case "deepseek": irisIndigo
-        case "claude": warmAmber
-        case "gemini": softViolet
-        case "opencode": emerald
+        case "codex": seriesHues[0]
+        case "claude": seriesHues[1]
+        case "antigravity": seriesHues[2]
+        case "gemini": seriesHues[4]
+        case "opencode": seriesHues[5]
+        case "deepseek": seriesHues[6]
         default: coolSlate
         }
     }
 
-    static func modelColor(index: Int) -> Color {
-        let palette: [Color] = [sapphire, oceanTeal, irisIndigo, warmAmber, coralRose, softViolet]
-        return palette[index % palette.count]
+    /// A model keeps the colour it has in the main window. Older snapshots carry no colour and use the rank.
+    static func modelColor(_ model: PulseWidgetModelEntry, rank: Int) -> Color {
+        seriesHues[(model.colorSlot ?? rank) % seriesHues.count]
     }
 
+    /// Same steps as the main window: calm above 40 % left, orange to 15 %, then red.
     static func quotaStatusColor(remainingPercent: Double, isAtRisk: Bool, isStale: Bool) -> Color {
         if isStale { return coolSlate }
-        if remainingPercent <= 10 || isAtRisk { return coralRose }
-        if remainingPercent <= 25 { return warmAmber }
-        return emerald
+        if remainingPercent <= 15 || isAtRisk { return coralRose }
+        return remainingPercent <= 40 ? warmAmber : .teal
     }
 
     static func heatmapColor(level: Int, scheme: ColorScheme) -> Color {
@@ -101,23 +116,33 @@ enum PulseWidgetFormat {
         return (value < 0 ? "-" : "") + String(out.reversed())
     }
 
+    static func share(_ percent: Double) -> String {
+        percent > 0 && percent < 0.5 ? "<1%" : "\(Int(min(100, max(0, percent)).rounded()))%"
+    }
+
     static func delta(_ percent: Double?) -> String {
         guard let p = percent else { return "—" }
         let rounded = Int(p.rounded())
-        if rounded == 0 { return "持平" }
+        if rounded == 0 { return L("持平") }
         let arrow = rounded > 0 ? "▲" : "▼"
         return "\(arrow) \(abs(rounded))%"
     }
 
-    static func deltaColor(_ percent: Double?) -> Color {
-        guard let p = percent, Int(p.rounded()) != 0 else { return .secondary }
-        return p > 0 ? PulseWidgetTheme.emerald : .secondary
+    /// "刚刚", "12 分钟前", "3 小时前", "2 天前".
+    static func age(_ date: Date, now: Date) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        switch minutes {
+        case ..<1: return L("刚刚")
+        case ..<60: return L("\(minutes) 分钟前")
+        case ..<1440: return L("\(minutes / 60) 小时前")
+        default: return L("\(minutes / 1440) 天前")
+        }
     }
 
     static func resetCountdown(_ date: Date?, from now: Date = .now) -> String? {
         guard let date else { return nil }
         let interval = date.timeIntervalSince(now)
-        if interval <= 0 { return "即将重置" }
+        if interval <= 0 { return L("即将重置") }
         let totalMinutes = Int(ceil(interval / 60))
         if totalMinutes < 60 {
             return "\(max(1, totalMinutes))m"

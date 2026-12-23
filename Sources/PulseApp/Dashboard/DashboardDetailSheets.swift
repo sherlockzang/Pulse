@@ -29,10 +29,10 @@ private struct CostGroup: Identifiable {
         }
         return order.map { key in
             let items = buckets[key] ?? []
-            return Self(id: key, models: items,
+            return Self(id: items.count == 1 ? "single:" + items[0].id : key, models: items,
                         tokens: items.reduce(Int64(0)) { $0 + $1.totalTokens },
                         usd: items.reduce(0.0) { $0 + $1.estimatedAPIEquivalentUSD },
-                        unpriced: items.contains { !$0.isPriced && $0.totalTokens > 0 })
+                        unpriced: items.contains { $0.unpricedTokens > 0 })
         }.sorted { $0.usd > $1.usd }
     }
 }
@@ -51,7 +51,7 @@ struct CostAnalysisContent: View {
         let hasUnpriced = report.cost.hasUnpricedUsage
         let totalText: String = {
             if hasUnpriced && report.cost.estimatedAPIEquivalentUSD == 0 {
-                return "未定价"
+                return L("未定价")
             }
             let prefix = hasUnpriced ? "≥" : ""
             return prefix + PulseDateHelpers.formatCurrency(report.cost.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate)
@@ -62,7 +62,7 @@ struct CostAnalysisContent: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(hasUnpriced ? "已定价小计" : "API 合计")
+                            Text(hasUnpriced ? L("已定价小计") : L("API 合计"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Text(totalText)
@@ -73,25 +73,25 @@ struct CostAnalysisContent: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        Picker("分组", selection: $ui.costSheetGroupMode) {
+                        Picker(L("分组"), selection: $ui.costSheetGroupMode) {
                             ForEach(HeroGroupMode.allCases) { m in
-                                Text(m.rawValue).tag(m)
+                                Text(m.title).tag(m)
                             }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 144)
+                        .frame(width: Localization.isEnglish ? 176 : 144)
                     }
 
                     if report.cost.cacheSavingsUSD > 0 {
                         HStack(spacing: 6) {
                             Image(systemName: "bolt.fill")
                                 .font(.caption2.weight(.semibold))
-                            Text("缓存已省 \(PulseDateHelpers.formatCurrency(report.cost.cacheSavingsUSD, currency: cur, rateFromUSD: rate))")
+                            Text(L("缓存估省 \(PulseDateHelpers.formatCurrency(report.cost.cacheSavingsUSD, currency: cur, rateFromUSD: rate))"))
                                 .monospacedDigit()
                             Text("·")
                                 .foregroundStyle(PulseTheme.cacheTeal.opacity(0.6))
-                            Text(String(format: "命中率 %.1f%%", report.cacheHitRate * 100))
+                            Text(String(format: L("命中率 %.1f%%"), report.cacheHitRate * 100))
                                 .monospacedDigit()
                         }
                         .font(.caption.weight(.medium))
@@ -105,23 +105,23 @@ struct CostAnalysisContent: View {
                 }
             } else {
                 HStack(alignment: .center, spacing: 12) {
-                    Text("模型成本明细")
+                    Text(L("模型成本明细"))
                         .font(.headline)
                     Spacer()
-                    Picker("分组", selection: $ui.costSheetGroupMode) {
+                    Picker(L("分组"), selection: $ui.costSheetGroupMode) {
                         ForEach(HeroGroupMode.allCases) { m in
-                            Text(m.rawValue).tag(m)
+                            Text(m.title).tag(m)
                         }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 144)
+                    .frame(width: Localization.isEnglish ? 176 : 144)
                 }
             }
 
             Text(hasUnpriced
-                ? "≥ 表示仅计入已定价用量。金额为估算，展开模型可查看单价。"
-                : "金额按模型单价估算，实际扣费以账单为准。展开模型可查看单价。")
+                ? L("≥ 表示仅计入已定价用量。金额为估算，展开模型可查看单价。")
+                : L("金额按模型单价估算，实际扣费以账单为准。展开模型可查看单价。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -130,35 +130,22 @@ struct CostAnalysisContent: View {
             Divider()
 
             HStack {
-                Text("分组 / 模型").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Tokens").frame(width: 78, alignment: .trailing)
-                Text("API").frame(width: 82, alignment: .trailing).help("按模型单价估算的 API 费用")
+                Text(L("分组 / 模型")).frame(maxWidth: .infinity, alignment: .leading)
+                Text(L("Token")).frame(width: 84, alignment: .trailing)
+                Text(L("API 估算")).frame(width: 92, alignment: .trailing).help(L("按模型单价估算的 API 费用"))
             }
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.tertiary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
 
             if ui.costSheetGroupMode == .byCompany {
                 let groups = report.companyShares().sorted { $0.estimatedUSD > $1.estimatedUSD }
                 ForEach(groups) { g in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            CompanyIconView(company: g.company, size: 15)
-                            Text(g.company.displayName)
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text(PulseDateHelpers.formatCompactTokens(g.totalTokens, unitStyle: unit))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .trailing)
-                            Text(groupCostText(usd: g.estimatedUSD, hasUnpriced: g.hasUnpricedModels, cur: cur, rate: rate))
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                                .frame(width: 82, alignment: .trailing)
+                    VStack(alignment: .leading, spacing: 2) {
+                        costLine(tokens: g.totalTokens, cost: groupCostText(usd: g.estimatedUSD, hasUnpriced: g.hasUnpricedModels, cur: cur, rate: rate), unit: unit, strong: true) {
+                            CompanyIconView(company: g.company, size: 16)
+                            Text(g.company.displayName).fontWeight(.semibold)
                         }
-                        .padding(.horizontal, 4)
-                        .padding(.top, 4)
-
                         costRows(g.models, showToolBadge: true, cur: cur, rate: rate, unit: unit)
                     }
                     Divider()
@@ -174,25 +161,12 @@ struct CostAnalysisContent: View {
                     let list = (grouped[pid] ?? []).sorted { $0.estimatedAPIEquivalentUSD > $1.estimatedAPIEquivalentUSD }
                     let tok = list.reduce(Int64(0)) { $0 + $1.totalTokens }
                     let usd = list.reduce(0.0) { $0 + $1.estimatedAPIEquivalentUSD }
-                    let unpriced = list.contains { !$0.isPriced && $0.totalTokens > 0 }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            ProviderIconView(provider: pid, size: 15, colored: true)
-                            Text(pid.displayName)
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text(PulseDateHelpers.formatCompactTokens(tok, unitStyle: unit))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .trailing)
-                            Text(groupCostText(usd: usd, hasUnpriced: unpriced, cur: cur, rate: rate))
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                                .frame(width: 82, alignment: .trailing)
+                    let unpriced = list.contains { $0.unpricedTokens > 0 }
+                    VStack(alignment: .leading, spacing: 2) {
+                        costLine(tokens: tok, cost: groupCostText(usd: usd, hasUnpriced: unpriced, cur: cur, rate: rate), unit: unit, strong: true) {
+                            ProviderIconView(provider: pid, size: 16, colored: true)
+                            Text(pid.displayName).fontWeight(.semibold)
                         }
-                        .padding(.horizontal, 4)
-                        .padding(.top, 4)
-
                         costRows(list, showToolBadge: false, cur: cur, rate: rate, unit: unit)
                     }
                     Divider()
@@ -202,14 +176,40 @@ struct CostAnalysisContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func costExpansion(_ key: String) -> Binding<Bool> {
-        Binding(
-            get: { ui.expandedCostModelKeys.contains(key) },
-            set: { show in
-                if show { ui.expandedCostModelKeys.insert(key) }
-                else { ui.expandedCostModelKeys.remove(key) }
+    /// One line of the list. All levels share the same two number columns.
+    private func costLine(tokens: Int64, cost: String, unit: TokenUnitStyle, strong: Bool = false, @ViewBuilder name: () -> some View) -> some View {
+        HStack(spacing: 6) {
+            name()
+            Spacer(minLength: 6)
+            Text(PulseDateHelpers.formatCompactTokens(tokens, unitStyle: unit))
+                .foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
+            Group {
+                if strong { Text(cost).fontWeight(.semibold) } else { EstimateLabel(text: cost) }
             }
-        )
+            .frame(width: 92, alignment: .trailing)
+        }
+        .font(.callout).monospacedDigit()
+        .padding(.horizontal, 4)
+    }
+
+    private func expandable(_ key: String, @ViewBuilder label: () -> some View, @ViewBuilder detail: () -> some View) -> some View {
+        let open = ui.expandedCostModelKeys.contains(key)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if open { ui.expandedCostModelKeys.remove(key) } else { ui.expandedCostModelKeys.insert(key) }
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
+                    label()
+                }
+                .frame(minHeight: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? L("已展开") : L("已收起"))
+            if open { detail().padding(.leading, 18) }
+        }
     }
 
     private func costRows(_ models: [ModelSummary], showToolBadge: Bool, cur: CurrencyCode, rate: Double?, unit: TokenUnitStyle) -> some View {
@@ -218,29 +218,24 @@ struct CostAnalysisContent: View {
                 costModelRow(m: model, showToolBadge: showToolBadge, cur: cur, rate: rate, unit: unit)
             } else {
                 let scope = showToolBadge ? "company" : (group.models.first?.provider.rawValue ?? "")
-                let key = "family:\(scope):\(group.id)"
-                DisclosureGroup(isExpanded: costExpansion(key)) {
-                    ForEach(group.models) { model in
-                        costModelRow(m: model, showToolBadge: showToolBadge, cur: cur, rate: rate, unit: unit)
+                expandable("family:\(scope):\(group.id)") {
+                    costLine(tokens: group.tokens, cost: groupCostText(usd: group.usd, hasUnpriced: group.unpriced, cur: cur, rate: rate), unit: unit) {
+                        Text(group.id).lineLimit(1)
+                        Text(L("\(group.models.count) 档")).font(.caption).foregroundStyle(.secondary)
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(group.id).font(.caption.monospaced()).lineLimit(1)
-                        Spacer()
-                        Text(PulseDateHelpers.formatCompactTokens(group.tokens, unitStyle: unit))
-                            .foregroundStyle(.secondary).frame(width: 78, alignment: .trailing)
-                        Text(groupCostText(usd: group.usd, hasUnpriced: group.unpriced, cur: cur, rate: rate))
-                            .frame(width: 82, alignment: .trailing)
+                } detail: {
+                    VStack(spacing: 0) {
+                        ForEach(group.models) { model in
+                            costModelRow(m: model, showToolBadge: showToolBadge, cur: cur, rate: rate, unit: unit)
+                        }
                     }
-                    .font(.caption.monospacedDigit())
-                    .padding(.vertical, 4).padding(.horizontal, 6).contentShape(Rectangle())
                 }
             }
         }
     }
 
     private func groupCostText(usd: Double, hasUnpriced: Bool, cur: CurrencyCode, rate: Double?) -> String {
-        if hasUnpriced && usd == 0 { return "未定价" }
+        if hasUnpriced && usd == 0 { return L("未定价") }
         let prefix = hasUnpriced ? "≥" : ""
         return prefix + PulseDateHelpers.formatCurrency(usd, currency: cur, rateFromUSD: rate)
     }
@@ -251,71 +246,35 @@ struct CostAnalysisContent: View {
         let fresh = max(0, m.inputTokens - m.cachedInputTokens - m.cacheWriteTokens)
         let rule = appState.pricingEngine.resolveRule(for: m.modelId, provider: m.provider, at: Date())
 
-        DisclosureGroup(isExpanded: costExpansion(key)) {
+        expandable(key) {
+            costLine(tokens: m.totalTokens, cost: m.costLabel(currency: cur, rate: rate), unit: unit) {
+                Text(TrendColumns.name(m.modelId)).lineLimit(1).truncationMode(.middle)
+                if showToolBadge { Text(m.provider.displayName).font(.caption).foregroundStyle(.secondary) }
+            }
+        } detail: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 12) {
-                    tokenMini("新输入", fresh, unit)
-                    tokenMini("缓存读", m.cachedInputTokens, unit)
-                    tokenMini("缓存写", m.cacheWriteTokens, unit)
-                    tokenMini("输出", m.outputTokens, unit)
-                    tokenMini("推理", m.reasoningTokens, unit)
+                    tokenMini(L("新输入"), fresh, unit)
+                    tokenMini(L("缓存读"), m.cachedInputTokens, unit)
+                    tokenMini(L("缓存写"), m.cacheWriteTokens, unit)
+                    tokenMini(L("输出"), m.outputTokens, unit)
+                    tokenMini(L("其中推理"), m.reasoningTokens, unit)
                 }
                 if let r = rule {
-                    Text(String(
-                        format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）",
-                        r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source
-                    ))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
-                HStack(spacing: 12) {
-                    Text("缓存节省：\(PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate))")
-                    Text("会话 \(m.sessionCount) · 调用 \(m.eventCount)")
-                }
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.tertiary)
-            }
-            .padding(.leading, 4)
-            .padding(.trailing, 8)
-            .padding(.vertical, 6)
-            .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
-        } label: {
-            HStack(spacing: 6) {
-                Text(m.modelId)
-                    .font(.caption.monospaced())
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if showToolBadge {
-                    Text(m.provider.displayName)
-                        .font(.caption2.weight(.medium))
+                    Text(String(format: L("每百万 Token：输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）"),
+                                r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, Localization.display(r.source)))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(PulseTheme.insetSurface, in: Capsule())
-                }
-                Spacer(minLength: 6)
-                Text(PulseDateHelpers.formatCompactTokens(m.totalTokens, unitStyle: unit))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 78, alignment: .trailing)
-                if m.isPriced {
-                    Text(PulseDateHelpers.formatCurrency(m.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate))
-                        .font(.caption.monospacedDigit())
-                        .frame(width: 82, alignment: .trailing)
                 } else {
-                    Text("未定价")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .frame(width: 82, alignment: .trailing)
+                    Text(L("没有这个模型的价格。可在设置的「模型价格」中补充或同步 OpenRouter。")).foregroundStyle(PulseTheme.warmAmber)
                 }
+                Text(L("缓存估省 \(PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)) · \(m.sessionCount) 个会话 · \(m.eventCount.formatted()) 次调用"))
+                    .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 4)
-            .padding(.horizontal, 6)
-            .contentShape(Rectangle())
+            .font(.caption).monospacedDigit()
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
+            .padding(.bottom, 6)
         }
     }
 
@@ -338,10 +297,10 @@ struct CostAnalysisSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("API 明细", systemImage: "dollarsign.circle.fill")
+                Label(L("API 明细"), systemImage: "dollarsign.circle.fill")
                     .font(.headline)
                 Spacer()
-                Button("完成") { dismiss() }
+                Button(L("完成")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
@@ -392,14 +351,14 @@ struct InlineModelBreakdownDrawer: View {
                 }
                 Text(resolved.title)
                     .font(.subheadline.weight(.semibold))
-                Text("\(resolved.models.count) 个模型")
+                Text(L("\(resolved.models.count) 个模型"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(PulseTheme.insetSurface, in: Capsule())
                 Spacer()
-                Button("收起") {
+                Button(L("收起")) {
                     ui.expandedCardKey = nil
                 }
                 .font(.caption)
@@ -408,7 +367,7 @@ struct InlineModelBreakdownDrawer: View {
 
             if inputTotal > 0 {
                 Text(String(
-                    format: "缓存命中率 %.1f%% · 复用 %@ / 总输入 %@ · 缓存节省 %@",
+                    format: L("缓存命中率 %.1f%% · 复用 %@ / 总输入 %@ · 缓存节省 %@"),
                     hitRate,
                     PulseDateHelpers.formatCompactTokens(resolved.cachedInput, unitStyle: unit),
                     PulseDateHelpers.formatCompactTokens(inputTotal, unitStyle: unit),
@@ -430,22 +389,22 @@ struct InlineModelBreakdownDrawer: View {
                         DisclosureGroup(isExpanded: ui.modelExpansion(rowKey)) {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 12) {
-                                    splitItem("新输入", fresh, unit)
-                                    splitItem("缓存读", m.cachedInputTokens, unit)
-                                    splitItem("缓存写", m.cacheWriteTokens, unit)
-                                    splitItem("输出", m.outputTokens, unit)
-                                    splitItem("推理", m.reasoningTokens, unit)
+                                    splitItem(L("新输入"), fresh, unit)
+                                    splitItem(L("缓存读"), m.cachedInputTokens, unit)
+                                    splitItem(L("缓存写"), m.cacheWriteTokens, unit)
+                                    splitItem(L("输出"), m.outputTokens, unit)
+                                    splitItem(L("其中推理"), m.reasoningTokens, unit)
                                 }
                                 if let r = rule {
                                     Text(String(
-                                        format: "每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@",
+                                        format: L("每百万 Token · 输入 $%.3f · 缓存读 $%.4f · 输出 $%.3f（%@）· 省 %@"),
                                         r.inputPerMTok, r.cacheReadPerMTok, r.outputPerMTok, r.source,
                                         PulseDateHelpers.formatCurrency(m.cacheSavingsUSD, currency: cur, rateFromUSD: rate)
                                     ))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 } else {
-                                    Text("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。")
+                                    Text(L("未定价。可在「设置 → 模型价格」补充或同步 OpenRouter。"))
                                         .font(.caption2)
                                         .foregroundStyle(.orange)
                                 }
@@ -472,17 +431,9 @@ struct InlineModelBreakdownDrawer: View {
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .frame(width: 72, alignment: .trailing)
-                                if m.isPriced {
-                                    Text(PulseDateHelpers.formatCurrency(m.estimatedAPIEquivalentUSD, currency: cur, rateFromUSD: rate))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 68, alignment: .trailing)
-                                } else {
-                                    Text("未定价")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.orange)
-                                        .frame(width: 68, alignment: .trailing)
-                                }
+                                EstimateLabel(text: m.costLabel(currency: cur, rate: rate))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 76, alignment: .trailing)
                                 Text(String(format: "%.1f%%", pct))
                                     .font(.caption.monospacedDigit().weight(.semibold))
                                     .frame(width: 46, alignment: .trailing)
@@ -499,7 +450,7 @@ struct InlineModelBreakdownDrawer: View {
                 if resolved.models.count > 8 {
                     HStack {
                         Spacer()
-                        Button(ui.showAllDrawerModels ? "仅显示前 8 个模型" : "展开其余 \(hiddenCount) 个模型（共 \(resolved.models.count)）") {
+                        Button(ui.showAllDrawerModels ? L("仅显示前 8 个模型") : L("展开其余 \(hiddenCount) 个模型（共 \(resolved.models.count)）")) {
                             ui.showAllDrawerModels.toggle()
                         }
                         .font(.caption)
@@ -532,7 +483,7 @@ struct InlineModelBreakdownDrawer: View {
            let company = ModelCompany(rawValue: raw),
            let group = report.companyShares().first(where: { $0.company == company }) {
             return ResolvedGroup(
-                title: "\(company.displayName) 模型明细",
+                title: L("\(company.displayName) 模型明细"),
                 company: company,
                 provider: nil,
                 models: group.models,
@@ -554,7 +505,7 @@ struct InlineModelBreakdownDrawer: View {
             let cacheWrite = list.reduce(Int64(0)) { $0 + $1.cacheWriteTokens }
             let savings = list.reduce(0.0) { $0 + $1.cacheSavingsUSD }
             return ResolvedGroup(
-                title: "\(pid.displayName) 模型明细",
+                title: L("\(pid.displayName) 模型明细"),
                 company: nil,
                 provider: pid,
                 models: list,
@@ -568,7 +519,7 @@ struct InlineModelBreakdownDrawer: View {
         }
         let all = report.models.sorted { $0.totalTokens > $1.totalTokens }
         return ResolvedGroup(
-            title: "全部模型明细（跨工具汇总）",
+            title: L("全部模型明细（跨工具汇总）"),
             company: nil,
             provider: nil,
             models: all,
@@ -619,33 +570,33 @@ struct UsageComparisonTable: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Picker("对比维度", selection: $ui.analysisGroupMode) {
+                Picker(L("对比维度"), selection: $ui.analysisGroupMode) {
                     ForEach(AnalysisGroupMode.allCases) { m in
-                        Text(m.rawValue).tag(m)
+                        Text(m.title).tag(m)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 210)
+                .frame(width: Localization.isEnglish ? 270 : 210)
 
                 Spacer()
 
-                Toggle("缓存命中", isOn: $ui.analysisShowCache)
+                Toggle(L("缓存命中"), isOn: $ui.analysisShowCache)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
 
-                Button("复制 CSV", systemImage: "doc.on.doc") {
+                Button(L("复制 CSV"), systemImage: "doc.on.doc") {
                     copyCSV(rows)
                 }
                 .controlSize(.small)
             }
 
             if rows.isEmpty {
-                ContentUnavailableView("当前时间范围暂无对比数据", systemImage: "tablecells")
+                ContentUnavailableView(L("当前时间范围暂无对比数据"), systemImage: "tablecells")
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 Table(rows, selection: $ui.selectedComparisonId, sortOrder: $ui.comparisonSortOrder) {
-                    TableColumn("名称", value: \.name) { r in
+                    TableColumn(L("名称"), value: \.name) { r in
                         HStack(spacing: 6) {
                             if let c = r.company {
                                 CompanyIconView(company: c, size: 13)
@@ -660,14 +611,14 @@ struct UsageComparisonTable: View {
                     }
                     .width(min: 140, ideal: 220)
 
-                    TableColumn("总 Token", value: \.tokens) { r in
+                    TableColumn(L("总 Token"), value: \.tokens) { r in
                         Text(PulseDateHelpers.formatCompactTokens(r.tokens, unitStyle: unit))
                             .font(.caption.monospacedDigit().weight(.semibold))
                     }
                     .width(min: 76, ideal: 90)
                     .alignment(.trailing)
 
-                    TableColumn("输出", value: \.output) { r in
+                    TableColumn(L("输出"), value: \.output) { r in
                         Text(PulseDateHelpers.formatCompactTokens(r.output, unitStyle: unit))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -676,7 +627,7 @@ struct UsageComparisonTable: View {
                     .alignment(.trailing)
 
                     if ui.analysisShowCache {
-                        TableColumn("缓存命中", value: \.cacheHitSortValue) { r in
+                        TableColumn(L("缓存命中"), value: \.cacheHitSortValue) { r in
                             Text(r.cacheHitRate.map { String(format: "%.1f%%", $0 * 100) } ?? "—")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -685,7 +636,7 @@ struct UsageComparisonTable: View {
                         .alignment(.trailing)
                     }
 
-                    TableColumn("缓存节省", value: \.cacheSavingsUSD) { r in
+                    TableColumn(L("缓存节省"), value: \.cacheSavingsUSD) { r in
                         Text(r.cacheSavingsUSD > 0 ? PulseDateHelpers.formatCurrency(r.cacheSavingsUSD, currency: cur, rateFromUSD: rate) : "—")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(PulseTheme.cacheTeal)
@@ -695,7 +646,7 @@ struct UsageComparisonTable: View {
 
                     TableColumn("API", value: \.costUSD) { r in
                         if r.isPartial && r.costUSD == 0 {
-                            Text("未定价")
+                            Text(L("未定价"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(PulseTheme.warmAmber)
                         } else {
@@ -707,7 +658,7 @@ struct UsageComparisonTable: View {
                     .width(min: 72, ideal: 88)
                     .alignment(.trailing)
 
-                    TableColumn("调用数", value: \.events) { r in
+                    TableColumn(L("调用数"), value: \.events) { r in
                         Text("\(r.events)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -717,16 +668,16 @@ struct UsageComparisonTable: View {
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let r = rows.first(where: { $0.id == id }) {
-                        Button("拷贝此行摘要") {
-                            let summary = "\(r.name) · \(r.tokens.formatted()) Token · \(r.events) 次调用"
+                        Button(L("拷贝此行摘要")) {
+                            let summary = L("\(r.name) · \(r.tokens.formatted()) Token · \(r.events) 次调用")
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(summary, forType: .string)
-                            ui.statusBanner = "已拷贝摘要"
+                            ui.statusBanner = StatusNote(L("已拷贝摘要"))
                         }
                     }
-                    Button("复制全部 CSV") { copyCSV(rows) }
+                    Button(L("复制全部 CSV")) { copyCSV(rows) }
                 }
-                .frame(height: min(380, max(160, CGFloat(rows.count) * 28 + 36)))
+                .frame(height: PulseTheme.tableHeight(rows: rows.count, limit: 380))
             }
         }
     }
@@ -763,7 +714,7 @@ struct UsageComparisonTable: View {
                 let savings = list.reduce(0.0) { $0 + $1.cacheSavingsUSD }
                 let usd = list.reduce(0.0) { $0 + $1.estimatedAPIEquivalentUSD }
                 let evs = list.reduce(0) { $0 + $1.eventCount }
-                let partial = list.contains { !$0.isPriced && $0.totalTokens > 0 }
+                let partial = list.contains { $0.unpricedTokens > 0 }
                 let hit = inp > 0 ? Double(cached) / Double(inp) : nil
                 return ComparisonRow(
                     id: "t:\(pid.rawValue)",
@@ -794,7 +745,7 @@ struct UsageComparisonTable: View {
                     cacheHitSortValue: hit ?? -1,
                     cacheSavingsUSD: m.cacheSavingsUSD,
                     costUSD: m.estimatedAPIEquivalentUSD,
-                    isPartial: !m.isPriced && m.totalTokens > 0,
+                    isPartial: m.unpricedTokens > 0,
                     events: m.eventCount
                 )
             }
@@ -803,7 +754,7 @@ struct UsageComparisonTable: View {
     }
 
     private func copyCSV(_ rows: [ComparisonRow]) {
-        var lines = ["名称,总Token,输出,缓存命中率,缓存节省USD,估算成本USD,调用数"]
+        var lines = [L("名称,总Token,输出,缓存命中率,缓存节省USD,估算成本USD,调用数")]
         for r in rows {
             let safeName = r.name.replacingOccurrences(of: "\"", with: "\"\"")
             let cacheStr = r.cacheHitRate.map { String(format: "%.1f%%", $0 * 100) } ?? ""
@@ -811,281 +762,8 @@ struct UsageComparisonTable: View {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        ui.statusBanner = "已复制对比表 CSV（共 \(rows.count) 行）到剪贴板。"
+        ui.statusBanner = StatusNote(L("已复制对比表 CSV（共 \(rows.count) 行）到剪贴板。"))
     }
 }
 
 // MARK: - 4. Session Master-Detail Inspector Panel & Modal Sheet
-
-struct SessionInspectorPanel: View {
-    let session: SessionSummary
-    let currency: CurrencyCode
-    let exchangeRate: Double?
-    let unitStyle: TokenUnitStyle
-    var embeddedInInspector: Bool = false
-    var onCopyNotice: ((String) -> Void)? = nil
-
-    var body: some View {
-        let company = ModelCompany.resolve(modelId: session.primaryModel, fallbackProvider: session.provider)
-        let splitTotal = max(Int64(1), session.freshInputTokens + session.cachedInputTokens + session.cacheWriteTokens + session.outputTokens + session.reasoningTokens)
-        let hasSplit = (session.freshInputTokens + session.cachedInputTokens + session.cacheWriteTokens + session.outputTokens + session.reasoningTokens) > 0
-
-        let content = VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
-                ProviderIconView(provider: session.provider, size: 22, colored: true)
-                    .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(session.projectDisplayName)
-                        .font(.headline)
-                        .lineLimit(2)
-                    HStack(spacing: 5) {
-                        Text(session.provider.displayName)
-                        Text("·")
-                        CompanyIconView(company: company, size: 11)
-                        Text(company.displayName)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                if let path = session.projectPath, !path.isEmpty {
-                    ControlGroup {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                        } label: {
-                            Image(systemName: "folder")
-                        }
-                        .help("在访达中显示项目目录")
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(path, forType: .string)
-                            onCopyNotice?("已拷贝项目路径")
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                        }
-                        .help("拷贝项目路径")
-                    }
-                    .controlSize(.small)
-                    .fixedSize()
-                }
-            }
-
-            if let path = session.projectPath, !path.isEmpty {
-                Text(path)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
-                    .textSelection(.enabled)
-            }
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                kpiTile("总 Token", PulseDateHelpers.formatCompactTokens(session.totalTokens, unitStyle: unitStyle), .primary)
-                kpiTile("API", session.costLabel(currency: currency, rate: exchangeRate), PulseTheme.costGreen)
-                kpiTile("缓存命中率", hasSplit ? String(format: "%.1f%%", session.cacheHitRate * 100) : "—", PulseTheme.cacheTeal)
-                kpiTile("缓存已节省", session.cacheSavingsUSD > 0 ? PulseDateHelpers.formatCurrency(session.cacheSavingsUSD, currency: currency, rateFromUSD: exchangeRate) : "—", PulseTheme.cacheTeal)
-                kpiTile("调用 / 轮次", session.turnCount > 0 ? "\(session.eventCount) / \(session.turnCount)" : "\(session.eventCount)", .primary)
-                kpiTile("活跃时段", activeSpanText, .secondary)
-            }
-
-            if hasSplit {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Token 构成")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    GeometryReader { geo in
-                        HStack(spacing: 1.5) {
-                            segment(geo.size.width, session.freshInputTokens, splitTotal, PulseTheme.sapphire)
-                            segment(geo.size.width, session.cachedInputTokens, splitTotal, PulseTheme.oceanTeal)
-                            segment(geo.size.width, session.cacheWriteTokens, splitTotal, PulseTheme.softViolet)
-                            segment(geo.size.width, session.outputTokens, splitTotal, PulseTheme.warmAmber)
-                            segment(geo.size.width, session.reasoningTokens, splitTotal, PulseTheme.coralRose)
-                        }
-                    }
-                    .frame(height: 9)
-                    .clipShape(Capsule())
-
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
-                        legendItem("新输入", session.freshInputTokens, splitTotal, PulseTheme.sapphire)
-                        legendItem("缓存读", session.cachedInputTokens, splitTotal, PulseTheme.oceanTeal)
-                        legendItem("缓存写", session.cacheWriteTokens, splitTotal, PulseTheme.softViolet)
-                        legendItem("输出", session.outputTokens, splitTotal, PulseTheme.warmAmber)
-                        if session.reasoningTokens > 0 {
-                            legendItem("推理", session.reasoningTokens, splitTotal, PulseTheme.coralRose)
-                        }
-                    }
-                }
-            }
-
-            if !session.modelsUsed.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("使用模型（\(session.modelsUsed.count)）")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    ForEach(session.modelsUsed) { ms in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(ms.modelId)
-                                    .font(.caption2.monospaced().weight(.medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(PulseDateHelpers.formatCompactTokens(ms.tokens, unitStyle: unitStyle))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Text(String(format: "%.1f%%", ms.share * 100))
-                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                    .frame(width: 42, alignment: .trailing)
-                            }
-                            ProgressView(value: min(1, max(0, ms.share)))
-                                .progressViewStyle(.linear)
-                                .controlSize(.mini)
-                        }
-                    }
-                }
-            }
-
-            if session.avgTTFTMs != nil || session.avgTokensPerSec != nil || session.compactionCount > 0 {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("性能与上下文")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 12) {
-                        if let ttft = session.avgTTFTMs {
-                            Label(String(format: "TTFT %.0f ms", ttft), systemImage: "timer")
-                        }
-                        if let tps = session.avgTokensPerSec {
-                            Label(String(format: "%.1f tok/s", tps), systemImage: "speedometer")
-                        }
-                        if session.compactionCount > 0 {
-                            Label("压缩 \(session.compactionCount) 次", systemImage: "arrow.down.right.and.arrow.up.left")
-                                .foregroundStyle(session.compactionCount >= 3 ? Color.orange : Color.secondary)
-                        }
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
-            }
-
-            Divider()
-            HStack(spacing: 6) {
-                Text("ID：\(session.sessionId)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                Spacer()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(session.sessionId, forType: .string)
-                    onCopyNotice?("已拷贝会话 ID")
-                } label: {
-                    Label("拷贝 ID", systemImage: "doc.on.doc")
-                        .font(.caption2)
-                }
-                .buttonStyle(.borderless)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-
-        if embeddedInInspector {
-            content
-        } else {
-            GroupBox {
-                content.padding(4)
-            }
-        }
-    }
-
-    private var activeSpanText: String {
-        let sameMinute = abs(session.lastActive.timeIntervalSince(session.firstActive)) < 60
-        if sameMinute {
-            return PulseDateHelpers.formatLocalClock(session.lastActive)
-        }
-        let mins = Int(session.lastActive.timeIntervalSince(session.firstActive) / 60)
-        if mins < 60 {
-            return "\(mins) 分"
-        }
-        let hours = mins / 60
-        if hours < 24 {
-            return "\(hours)h \(mins % 60)m"
-        }
-        return "\(hours / 24) 天 \(hours % 24)h"
-    }
-
-    private func kpiTile(_ title: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(PulseTheme.insetSurface, in: PulseTheme.concentricShape)
-    }
-
-    private func segment(_ width: CGFloat, _ value: Int64, _ total: Int64, _ color: Color) -> some View {
-        let frac = CGFloat(value) / CGFloat(total)
-        return value > 0 ? AnyView(Rectangle().fill(color).frame(width: max(2, width * frac))) : AnyView(EmptyView())
-    }
-
-    private func legendItem(_ label: String, _ value: Int64, _ total: Int64, _ color: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6.5, height: 6.5)
-            Text(label).foregroundStyle(.secondary)
-            Spacer(minLength: 2)
-            Text(PulseDateHelpers.formatCompactTokens(value, unitStyle: unitStyle))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-            Text(String(format: "%.0f%%", Double(value) / Double(total) * 100))
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
-                .frame(width: 30, alignment: .trailing)
-        }
-        .font(.caption2)
-    }
-}
-
-struct SessionDetailSheet: View {
-    let session: SessionSummary
-    let currency: CurrencyCode
-    let exchangeRate: Double?
-    let unitStyle: TokenUnitStyle
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("会话详情").font(.headline)
-                Spacer()
-                Button("完成") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding()
-            Divider()
-            ScrollView(.vertical) {
-                SessionInspectorPanel(
-                    session: session,
-                    currency: currency,
-                    exchangeRate: exchangeRate,
-                    unitStyle: unitStyle
-                )
-                .padding()
-            }
-        }
-        .frame(width: 520, height: 560)
-    }
-}

@@ -7,7 +7,21 @@ import SwiftUI
 @main
 struct PulseLauncher {
     static func main() {
+        // Info.plist asks for the compact memory allocator. It is already in use now, and the tools that Pulse starts need not follow.
+        unsetenv("MallocSpaceEfficient")
         let args = CommandLine.arguments
+        let hasEarlierData = FileManager.default.fileExists(atPath: PulseSQLiteStore.defaultDatabaseURL().path)
+        let language = AppLanguage.saved(in: .standard, hasEarlierData: hasEarlierData)
+
+        if args.dropFirst().first == "--claude-statusline" {
+            umask(0o077)
+            Localization.select(language)
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            if let text = try? ClaudeStatusLine.capture(data, home: FileManager.default.homeDirectoryForCurrentUser, now: Date()) {
+                print(text.isEmpty ? "Claude Code" : L("剩余 \(text)"))
+            }
+            return
+        }
 
         // CLI mode 1: Read-only verification probe (never touches other apps or credentials)
         if args.contains("--verify-probe") {
@@ -60,6 +74,7 @@ struct PulseLauncher {
         }
 
         // Normal native macOS SwiftUI App lifecycle
+        language.apply(to: .standard)
         PulseSwiftUIApp.main()
     }
 
@@ -221,17 +236,33 @@ struct PulseSwiftUIApp: App {
     }
 }
 
+extension View {
+    /// Builds the content again when the language changes, and gives system controls such as date pickers the same one.
+    func localized(_ appState: PulseAppState) -> some View {
+        id(appState.preferences.language).environment(\.locale, Localization.locale)
+    }
+}
+
 private struct DashboardSceneBridge: View {
     let runtime: PulseRuntime
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        DashboardView(
-            appState: runtime.appState,
-            ui: runtime.dashboardUI,
-            openSettings: { runtime.showSettings() }
-        )
+        // SwiftUI keeps the content of a closed window alive. Taking the pages out gives back most of what they used.
+        Group {
+            if runtime.appState.isDashboardVisible {
+                DashboardView(
+                    appState: runtime.appState,
+                    ui: runtime.dashboardUI,
+                    openSettings: { runtime.showSettings() }
+                )
+                .localized(runtime.appState)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(minWidth: DashboardView.minimumSize.width, minHeight: DashboardView.minimumSize.height)
         .onAppear {
             runtime.openDashboardScene = { openWindow(id: "dashboard") }
             runtime.openSettingsScene = { openSettings() }
@@ -250,6 +281,7 @@ private struct SettingsSceneBridge: View {
 
     var body: some View {
         SettingsView(appState: runtime.appState, ui: runtime.settingsUI)
+            .localized(runtime.appState)
             .onAppear {
                 runtime.openDashboardScene = { openWindow(id: "dashboard") }
                 runtime.openSettingsScene = { openSettings() }
@@ -263,50 +295,53 @@ struct PulseCommands: Commands {
     @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
+        let _ = runtime.appState.preferences.language
         CommandGroup(replacing: .appInfo) {
-            Button("关于 Pulse") {
+            Button(L("关于 Pulse")) {
                 runtime.openDashboardScene = { openWindow(id: "dashboard") }
                 runtime.openSettingsScene = { openSettings() }
                 runtime.showSettings(section: .about)
             }
         }
         CommandGroup(after: .appInfo) {
-            Button("检查更新…") {
+            Button(L("检查更新…")) {
                 runtime.appState.updater.checkForUpdates()
             }
             .disabled(!runtime.appState.updater.isAvailableInCurrentBundle)
         }
         CommandGroup(after: .sidebar) {
-            Section("导航") {
-                Button("总览") { runtime.showDashboard(page: .overview) }
+            Section(L("导航")) {
+                Button(L("总览")) { runtime.showDashboard(page: .overview) }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("实时配额") { runtime.showDashboard(page: .quotas) }
+                Button(L("实时配额")) { runtime.showDashboard(page: .quotas) }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("会话与项目") { runtime.showDashboard(page: .sessions) }
+                Button(L("会话与项目")) { runtime.showDashboard(page: .sessions) }
                     .keyboardShortcut("3", modifiers: .command)
-                Button("时段与热力图") { runtime.showDashboard(page: .activity) }
+                Button(L("时段与热力图")) { runtime.showDashboard(page: .activity) }
                     .keyboardShortcut("4", modifiers: .command)
-                Button("成本与订阅") { runtime.showDashboard(page: .costs) }
+                Button(L("成本与订阅")) { runtime.showDashboard(page: .costs) }
                     .keyboardShortcut("5", modifiers: .command)
-                Button("洞察与诊断") { runtime.showDashboard(page: .insights) }
+                Button(L("洞察与诊断")) { runtime.showDashboard(page: .insights) }
                     .keyboardShortcut("6", modifiers: .command)
+                Button(L("使用回顾")) { runtime.showDashboard(page: .recap) }
+                    .keyboardShortcut("7", modifiers: .command)
             }
             Divider()
-            Button("显示或隐藏检查器") {
+            Button(L("显示或隐藏检查器")) {
                 runtime.dashboardUI.showInspector.toggle()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
-            Button("刷新数据") {
+            Button(L("刷新数据")) {
                 Task { await runtime.appState.refreshAll(force: true) }
             }
             .keyboardShortcut("r", modifiers: .command)
-            Button("切换币种 (USD / CNY)") {
-                runtime.appState.preferences.currency = runtime.appState.preferences.currency == .USD ? .CNY : .USD
+            Button(L("切换币种 (USD / \(runtime.appState.preferences.localCurrency.rawValue))")) {
+                runtime.appState.preferences.toggleCurrency()
             }
             .keyboardShortcut("c", modifiers: [.shift, .command])
         }
         CommandGroup(before: .windowArrangement) {
-            Button("显示主窗口") {
+            Button(L("显示主窗口")) {
                 runtime.openDashboardScene = { openWindow(id: "dashboard") }
                 runtime.openSettingsScene = { openSettings() }
                 NSApp.setActivationPolicy(.regular)
@@ -323,6 +358,7 @@ final class PulseAppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarController?
     private var pendingWidgetURL: URL?
     private var windowCloseObserver: NSObjectProtocol?
+    private var notificationClicks: NotificationClicks?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -356,6 +392,16 @@ final class PulseAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         bar.start()
+        notificationClicks = NotificationClicks { kind, provider in
+            switch AlertKind(rawValue: kind) {
+            case .unusualUsage:
+                runtime.appState.selectedRangePreset = .today
+                runtime.showDashboard(page: .sessions, providerFilter: provider)
+                Task { await runtime.appState.reloadReports(refreshData: false) }
+            case nil: runtime.showSettings(section: .alerts)
+            default: runtime.showDashboard(page: .quotas)
+            }
+        }
 
         let isProfileMode = CommandLine.arguments.contains("--profile-exercise")
         if isProfileMode {

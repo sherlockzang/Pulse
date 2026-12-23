@@ -148,17 +148,18 @@ public struct AntigravityScanner: Sendable {
         return path.isEmpty ? nil : path
     }
 
+    static func isUnchanged(_ url: URL, since cursor: FileCursor?) -> Bool {
+        guard let cursor, let st = statFile(at: url.path) else { return false }
+        return cursor.dev == st.dev && cursor.ino == st.ino && cursor.fileSize == st.size && cursor.mtimeNs == st.mtimeNs
+    }
+
     public func parseFile(
         at url: URL,
         previousCursor: FileCursor?,
         workspaceMap: [String: String] = [:]
     ) throws -> AntigravityParsedBatch? {
         guard let st = Self.statFile(at: url.path) else { return nil }
-        if let prev = previousCursor,
-           prev.dev == st.dev, prev.ino == st.ino,
-           prev.fileSize == st.size, prev.mtimeNs == st.mtimeNs {
-            return nil // unchanged
-        }
+        if Self.isUnchanged(url, since: previousCursor) { return nil }
 
         // .../brain/<conversation_id>/.system_generated/logs/transcript.jsonl
         let sessionId = url
@@ -169,7 +170,10 @@ public struct AntigravityScanner: Sendable {
         let workspacePath = workspaceMap[sessionId]
 
         let fd = Darwin.open(url.path, O_RDONLY)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         defer { Darwin.close(fd) }
 
         var eventsByKey: [String: UsageEvent] = [:]

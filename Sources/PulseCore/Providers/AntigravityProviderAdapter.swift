@@ -4,6 +4,7 @@ public struct AntigravitySyncSummary: Sendable {
     public let filesDiscovered: Int
     public let filesParsed: Int
     public let eventsIngested: Int
+    public var errors: [String] = []
 }
 
 /// Unified Antigravity adapter:
@@ -72,24 +73,30 @@ public actor AntigravityProviderAdapter: ProviderAdapter {
 
         var parsed = 0
         var ingested = 0
-        for url in files {
+        var errors: [String] = []
+        let known: [String: FileCursor]
+        do {
+            known = try await store.fetchCursors(for: .antigravity)
+        } catch {
+            return AntigravitySyncSummary(filesDiscovered: files.count, filesParsed: 0, eventsIngested: 0, errors: [error.localizedDescription])
+        }
+        let changed = await Task.detached(priority: .utility) {
+            files.filter { !AntigravityScanner.isUnchanged($0, since: known[$0.path]) }
+        }.value
+        for url in changed {
             do {
-                let prev = try await store.fetchCursor(for: url.path)
                 let batch = try await Task.detached(priority: .utility) {
-                    try scanner.parseFile(at: url, previousCursor: prev, workspaceMap: workspaceMap)
+                    try scanner.parseFile(at: url, previousCursor: known[url.path], workspaceMap: workspaceMap)
                 }.value
                 guard let batch else { continue }
+                try await store.ingest(events: batch.events, quotas: [], cursor: batch.updatedCursor)
                 parsed += 1
-                if !batch.events.isEmpty {
-                    try await store.upsertUsageEvents(batch.events)
-                    ingested += batch.events.count
-                }
-                try await store.upsertCursor(batch.updatedCursor)
+                ingested += batch.events.count
             } catch {
-                // Skip unreadable individual transcript cleanly
+                errors.append("\(url.lastPathComponent)：\(error.localizedDescription)")
             }
         }
-        return AntigravitySyncSummary(filesDiscovered: files.count, filesParsed: parsed, eventsIngested: ingested)
+        return AntigravitySyncSummary(filesDiscovered: files.count, filesParsed: parsed, eventsIngested: ingested, errors: errors)
     }
 
     public func fetchQuota(now: Date) async -> ProviderFetchResult {
@@ -100,6 +107,11 @@ public actor AntigravityProviderAdapter: ProviderAdapter {
     /// refresh doubles startup work, and some CLI builds send help only to stderr.
     public func fetchQuota(now: Date, force: Bool) async -> ProviderFetchResult {
         let sync = await syncLocalTranscripts()
+        return await readQuota(now: now, force: force, sync: sync)
+            .noting(usageIssue: UsageLogSummary.issue(tool: "Antigravity", errors: sync.errors))
+    }
+
+    private func readQuota(now: Date, force: Bool, sync: AntigravitySyncSummary) async -> ProviderFetchResult {
         let syncNote = "已扫描 \(sync.filesDiscovered) 个转录文件，更新 \(sync.filesParsed) 个。"
         pendingUsage = pendingUsage || sync.filesParsed > 0
         var problem: String?

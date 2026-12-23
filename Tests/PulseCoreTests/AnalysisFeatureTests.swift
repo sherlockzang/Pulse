@@ -1,0 +1,203 @@
+import Foundation
+import Testing
+@testable import PulseCore
+
+private var utc: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }
+private func date(_ text: String) -> Date { PulseDateHelpers.parseISO8601(text + "Z")! }
+
+private func event(_ id: String, _ time: String, provider: ProviderID = .codex, session: String = "s1", project: String? = nil, model: String = "model-a",
+                   input: Int64 = 1000, cached: Int64 = 0, output: Int64 = 0, tier: String? = nil) -> UsageEvent {
+    let stamp = date(time)
+    return UsageEvent(eventId: id, provider: provider, accountHash: "a", sourceKind: "test", sessionId: session, projectPath: project, modelId: model,
+                      timestamp: stamp, localDay: PulseDateHelpers.localDayString(from: stamp, calendar: utc), localHour: utc.component(.hour, from: stamp),
+                      inputTokens: input, cachedInputTokens: cached, outputTokens: output, totalTokens: input + output, serviceTier: tier)
+}
+
+private func makeStore(_ events: [UsageEvent]) async throws -> PulseSQLiteStore {
+    let store = try PulseSQLiteStore(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent("analysis-\(UUID().uuidString).sqlite"))
+    try await store.upsertUsageEvents(events)
+    return store
+}
+
+private let prices = PricingEngine(builtInRules: [
+    PricingRule(model: "model-a", inputPerMTok: 10, outputPerMTok: 50, cacheReadPerMTok: 1, cacheWritePerMTok: 0, effectiveDate: "2026-01-01", source: "test"),
+    PricingRule(model: "model-b", inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.2, cacheWritePerMTok: 0, effectiveDate: "2026-01-01", source: "test"),
+    PricingRule(model: "model-long", inputPerMTok: 1, outputPerMTok: 1, cacheReadPerMTok: 1, cacheWritePerMTok: 0, longContextThresholdInputTokens: 5000,
+                longContextInputMultiplier: 2, longContextOutputMultiplier: 2, effectiveDate: "2026-01-01", source: "test")
+])
+
+@Suite("Growth, recap and price comparison")
+struct AnalysisFeatureTests {
+    private let engine = AnalyticsEngine(pricing: prices, calendar: utc)
+    private func range(_ from: String, _ to: String) -> DateInterval { DateInterval(start: date(from + "T00:00:00"), end: date(to + "T00:00:00")) }
+
+    @Test("The parts of a change add up to it, and name the factor that really changed")
+    func growth() async throws {
+        var events = (0..<10).map { event("a\($0)", "2026-12-01T10:00:0\($0)", session: "old\($0 % 2)", project: "/work/one") }
+        events += (0..<30).map { event("b\($0)", "2026-12-08T10:00:\($0 + 10)", session: "new\($0 % 6)", project: $0 < 10 ? "/work/one" : "/work/two", model: $0 < 10 ? "model-a" : "model-b") }
+        let store = try await makeStore(events)
+        func profile(_ from: String, _ to: String) async throws -> UsageProfile {
+            try await engine.profile(store: store, in: range(from, to), selection: UsageSelection(), projectGroups: [])
+        }
+        let growth = GrowthAnalysis(before: try await profile("2026-12-01", "2026-12-08"), after: try await profile("2026-12-08", "2026-12-15"))
+        #expect(growth.change == 20_000)
+        #expect(growth.effects.reduce(0) { $0 + $1.tokens } == 20_000)
+        #expect(growth.mainEffect?.factor == .sessions)      // 2 to 6 sessions, five calls each, 1000 tokens per call
+        #expect(growth.effects.first { $0.factor == .tokensPerCall }?.tokens == 0)
+        #expect(growth.models.map(\.id) == ["model-b"])      // model-a did not change
+        #expect(growth.models.first?.isNew == true)
+        #expect(growth.projects.map(\.name) == ["two"])
+        let cost = try #require(growth.cost)
+        #expect(abs(cost.volume + cost.rate - cost.change) < 1e-12)
+        #expect(abs(cost.change - (0.1 + 0.04 - 0.1)) < 1e-9)
+        #expect(cost.volume > 0 && cost.rate < 0 && !cost.leavesOut)            // more tokens, cheaper model
+    }
+
+    @Test("Nothing is explained without an earlier period, and a cost change leaves out usage without a price")
+    func growthLimits() async throws {
+        let store = try await makeStore([event("a", "2026-12-08T10:00:00"), event("b", "2026-12-15T10:00:00", model: "unknown-model"),
+                                         event("c", "2026-12-22T10:00:00", input: 2000), event("d", "2026-12-22T11:00:00", model: "unknown-model", input: 9000)])
+        let empty = UsageProfile()
+        let first = try await engine.profile(store: store, in: range("2026-12-08", "2026-12-15"), selection: UsageSelection(), projectGroups: [])
+        let second = try await engine.profile(store: store, in: range("2026-12-15", "2026-12-22"), selection: UsageSelection(), projectGroups: [])
+        #expect(GrowthAnalysis(before: empty, after: first).effects.isEmpty)
+        #expect(GrowthAnalysis(before: empty, after: first).ratio == nil)
+        #expect(GrowthAnalysis(before: first, after: second).cost == nil)
+        #expect(GrowthAnalysis(before: first, after: first).mainEffect == nil)
+        let third = try await engine.profile(store: store, in: range("2026-12-22", "2026-12-29"), selection: UsageSelection(), projectGroups: [])
+        let cost = try #require(GrowthAnalysis(before: first, after: third).cost)
+        #expect(cost.leavesOut && abs(cost.volume - 0.01) < 1e-12 && abs(cost.rate) < 1e-12)
+    }
+
+    @Test("Calls above the long context limit are counted with what they cost extra")
+    func longContext() async throws {
+        let store = try await makeStore([event("a", "2026-12-08T10:00:00", model: "model-long", input: 6000), event("b", "2026-12-08T11:00:00", model: "model-long", input: 4000)])
+        let profile = try await engine.profile(store: store, in: range("2026-12-08", "2026-12-09"), selection: UsageSelection(), projectGroups: [])
+        #expect(profile.longContextCalls == 1)
+        #expect(abs(profile.longContextUSD - 0.006) < 1e-12)
+    }
+
+    @Test("Another model is priced for the same tokens, and a model without a price stays without one")
+    func simulation() async throws {
+        let store = try await makeStore([
+            event("a", "2026-12-08T10:00:00", input: 1_000_000, cached: 500_000, output: 100_000),
+            event("b", "2026-12-08T11:00:00", model: "model-b", input: 1_000_000)
+        ])
+        let day = range("2026-12-08", "2026-12-09"), now = date("2026-12-09T00:00:00")
+        func run(_ replacing: Set<String>?, _ targets: [String]) async throws -> CostSimulation {
+            try await engine.simulate(store: store, in: day, selection: UsageSelection(), projectGroups: [], replacing: replacing, targets: targets, now: now)
+        }
+        let one = try await run(["model-a"], ["model-a", "model-b", "secret-model"])
+        #expect(one.actual.tokens == 1_100_000 && one.calls == 1)
+        #expect(one.rows.map(\.model) == ["model-b", "model-a", "secret-model"])
+        #expect(abs(one.rows[0].usd - 2.1) < 1e-9)
+        #expect(abs(one.rows[1].usd - one.actual.usd) < 1e-9)      // the same model costs the same
+        #expect(one.rows[2].rule == nil && one.difference(one.rows[2]) == nil)
+        #expect(abs(one.difference(one.rows[0])! + 8.4) < 1e-9)
+        #expect(try await run(nil, ["model-b"]).actual.tokens == 2_100_000)
+    }
+
+    @Test("A comparison uses list prices, without a surcharge for a faster tier, and refuses a difference to unpriced usage")
+    func simulationLimits() async throws {
+        let store = try await makeStore([event("a", "2026-12-08T10:00:00", input: 1_000_000, tier: "fast"), event("b", "2026-12-08T11:00:00", model: "unknown", input: 10)])
+        let day = range("2026-12-08", "2026-12-09")
+        let fast = try await engine.simulate(store: store, in: day, selection: UsageSelection(), projectGroups: [], replacing: ["model-a"], targets: ["model-a"])
+        #expect(abs(fast.actual.usd - 20) < 1e-9 && abs(fast.rows[0].usd - 10) < 1e-9)
+        let all = try await engine.simulate(store: store, in: day, selection: UsageSelection(), projectGroups: [], targets: ["model-a"])
+        #expect(all.actual.unpricedTokens == 10)
+        #expect(all.difference(all.rows[0]) == nil)
+    }
+
+    @Test("Weeks start on Monday, and periods move across month and year ends")
+    func periods() {
+        let day = date("2026-12-23T12:00:00")
+        #expect(RecapPeriod.week.interval(containing: day, calendar: utc) == range("2026-12-21", "2026-12-28"))
+        #expect(RecapPeriod.month.interval(containing: day, calendar: utc) == range("2026-12-01", "2027-01-01"))
+        #expect(RecapPeriod.year.interval(containing: day, calendar: utc) == range("2026-01-01", "2027-01-01"))
+        #expect(RecapPeriod.month.moved(range("2027-01-01", "2027-02-01"), by: -1, calendar: utc) == range("2026-12-01", "2027-01-01"))
+        #expect(RecapPeriod.week.moved(range("2026-12-28", "2027-01-04"), by: 1, calendar: utc) == range("2027-01-04", "2027-01-11"))
+    }
+
+    @Test("A recap says what the records cover and leaves gaps before them empty instead of zero")
+    func recap() async throws {
+        let store = try await makeStore([
+            event("a", "2026-06-13T09:00:00", session: "s1", project: "/work/one", input: 100), event("b", "2026-06-14T10:00:00", session: "s2", project: "/work/two", input: 300),
+            event("c", "2026-08-02T23:00:00", session: "s2", project: nil, model: "model-b", input: 50)
+        ])
+        let now = date("2026-08-10T12:00:00")
+        let interval = RecapPeriod.year.interval(containing: now, calendar: utc)
+        let recap = try #require(try await engine.buildRecap(store: store, period: .year, interval: interval, firstDay: "2026-06-13", projectGroups: [], now: now))
+        #expect(recap.startsLate && recap.isInProgress)
+        #expect(recap.covered == DateInterval(start: date("2026-06-13T00:00:00"), end: now))
+        #expect(recap.bars.map(\.tokens) == [nil, nil, nil, nil, nil, 400, 0, 50, nil, nil, nil, nil])
+        #expect(recap.use.tokens == 450 && recap.sessions == 2 && recap.calls == 3 && recap.activeDays == 3 && recap.longestStreak == 2)
+        #expect(recap.busiestDay?.date == date("2026-06-14T00:00:00"))
+        #expect(recap.models.map(\.id) == ["model-a", "model-b"])
+        #expect(recap.projects.map(\.name) == ["two", "one"])
+        #expect(recap.previous == nil && recap.change == nil)
+        let empty = RecapPeriod.month.interval(containing: date("2026-07-05T00:00:00"), calendar: utc)
+        #expect(try await engine.buildRecap(store: store, period: .month, interval: empty, firstDay: "2026-06-13", projectGroups: [], now: now) == nil)
+    }
+
+    @Test("A running week is compared with the same part of the week before")
+    func recapComparison() async throws {
+        let store = try await makeStore([
+            event("a", "2026-12-07T09:00:00", input: 1), event("b", "2026-12-15T09:00:00", input: 100), event("c", "2026-12-18T09:00:00", input: 900),
+            event("d", "2026-12-21T09:00:00", input: 150)
+        ])
+        let now = date("2026-12-23T12:00:00"), week = RecapPeriod.week.interval(containing: now, calendar: utc)
+        let recap = try #require(try await engine.buildRecap(store: store, period: .week, interval: week, firstDay: "2026-12-07", projectGroups: [], now: now))
+        #expect(recap.previous?.tokens == 100)
+        #expect(recap.change == 0.5)
+        let last = try #require(try await engine.buildRecap(store: store, period: .week, interval: RecapPeriod.week.moved(week, by: -1, calendar: utc),
+                                                            firstDay: "2026-12-07", projectGroups: [], now: now))
+        #expect(!last.isInProgress && last.previous?.tokens == 1)
+        #expect(try await engine.buildRecap(store: store, period: .week, interval: RecapPeriod.week.moved(week, by: -2, calendar: utc),
+                                            firstDay: "2026-12-07", projectGroups: [], now: now)?.previous == nil)
+    }
+}
+
+@Suite("Dashboard layout")
+struct DashboardLayoutTests {
+    @Test("The standard layout keeps the page as it was before it could be changed")
+    func standard() {
+        #expect(DashboardLayout(saved: nil).rows == [[.summary, .lifetime], [.distribution], [.trend, .heatmap], [.details]])
+    }
+
+    @Test("Halves share a row, and a half without a neighbour takes the whole width")
+    func rows() {
+        var layout = DashboardLayout.standard
+        layout[.lifetime].isVisible = false
+        #expect(layout.rows == [[.summary], [.distribution], [.trend, .heatmap], [.details]])
+        layout[.distribution].isHalf = true        // needs the width
+        #expect(!layout[.distribution].isHalf)
+        layout.move(.heatmap, to: .summary)
+        #expect(layout.rows == [[.heatmap, .summary], [.distribution], [.trend], [.details]])
+        for module in DashboardModule.allCases { layout[module].isVisible = false }
+        #expect(layout.rows.isEmpty)
+    }
+
+    @Test("Moving works like a list")
+    func move() {
+        var layout = DashboardLayout.standard
+        layout.move(from: [0], to: 3)
+        #expect(layout.items.prefix(3).map(\.module) == [.lifetime, .distribution, .summary])
+        layout.move(from: [2], to: 0)
+        #expect(layout == .standard)
+    }
+
+    @Test("Saved layouts come back, and unknown, repeated or missing entries do no harm")
+    func saving() {
+        var layout = DashboardLayout.standard
+        layout.move(.details, to: .summary)
+        layout[.quotas].isVisible = true
+        layout[.trend].isHalf = false
+        #expect(DashboardLayout(saved: layout.saved) == layout)
+        let strange = DashboardLayout(saved: ["heatmap:full", "weather:half", "heatmap:half:hidden", "", "trend:huge", "details:half"])
+        #expect(strange.items.count == DashboardModule.allCases.count)
+        #expect(strange.items.prefix(3).map(\.module) == [.heatmap, .trend, .details])
+        #expect(strange[.heatmap].isVisible && !strange[.heatmap].isHalf && strange[.trend].isHalf && !strange[.details].isHalf)
+        #expect(!strange[.quotas].isVisible)
+        #expect(DashboardLayout(saved: []) == .standard)
+    }
+}

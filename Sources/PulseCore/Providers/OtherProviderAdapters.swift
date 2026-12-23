@@ -8,124 +8,188 @@ public actor ClaudeProviderAdapter: ProviderAdapter {
     public let http: any HTTPClientProtocol
     public let commandRunner: any CommandRunnerProtocol
     public let autoAuthEnabled: @Sendable () -> Bool
+    public let sourceOptions: @Sendable () -> ClaudeSourceOptions
+    private let home: URL
     public nonisolated let disclosedEndpoints: [NetworkEndpointDisclosure] = NetworkDisclosures.all.filter { $0.provider == .claude }
 
     private var lastOAuthAttempt: Date?
     private var backoffUntil: Date?
-    private static let minOAuthInterval: TimeInterval = 15 * 60
+    private var failures = 0
+    /// A login the server turned down. Asking again is pointless until Claude Code has replaced it.
+    private var rejected: (token: String, status: Int)?
+    private static let minOAuthInterval: TimeInterval = 60
 
     public init(
         store: PulseSQLiteStore,
         http: any HTTPClientProtocol,
         commandRunner: any CommandRunnerProtocol,
-        autoAuthEnabled: @escaping @Sendable () -> Bool = { true }
+        autoAuthEnabled: @escaping @Sendable () -> Bool = { false },
+        sourceOptions: @escaping @Sendable () -> ClaudeSourceOptions = { ClaudeSourceOptions() },
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
+        self.home = home
         self.store = store
         self.http = http
         self.commandRunner = commandRunner
         self.autoAuthEnabled = autoAuthEnabled
+        self.sourceOptions = sourceOptions
     }
 
     public func fetchQuota(now: Date) async -> ProviderFetchResult {
-        // 1. Incrementally scan local ~/.claude/projects/**/*.jsonl
+        // 1. Discover local sources (CLI roots, user-chosen roots, opt-in Desktop metadata)
+        //    and incrementally ingest transcripts. Local data only feeds usage statistics.
         let env: [String: String] = [
             "XDG_CONFIG_HOME": commandRunner.environmentValue("XDG_CONFIG_HOME") ?? "",
             "CLAUDE_CONFIG_DIR": commandRunner.environmentValue("CLAUDE_CONFIG_DIR") ?? ""
         ]
-        let files = await Task.detached(priority: .utility) {
-            ClaudeJSONLParser.discoverJSONLFiles(in: ClaudeJSONLParser.defaultProjectRoots(env: env))
+        let options = sourceOptions()
+        let home = self.home
+        let probe = await Task.detached(priority: .utility) {
+            ClaudeSourceDiscovery.probe(env: env, options: options, home: home)
         }.value
-        let parser = ClaudeJSONLParser()
-        var parsed = 0
-        var ingested = 0
-        for url in files {
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { continue }
-            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-            let mtimeNs = Int64(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1_000_000_000)
-            if let prev = try? await store.fetchCursor(for: url.path), prev.fileSize == size, prev.mtimeNs == mtimeNs {
-                continue
-            }
-            if let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) {
-                let sid = url.deletingPathExtension().lastPathComponent
-                let events = parser.parse(data: data, sessionId: sid)
-                parsed += 1
-                if !events.isEmpty {
-                    try? await store.upsertUsageEvents(events)
-                    ingested += events.count
-                }
-                let cursor = FileCursor(filePath: url.path, provider: .claude, dev: 0, ino: 0, byteOffset: size, fileSize: size, mtimeNs: mtimeNs, hasTUR: false)
-                try? await store.upsertCursor(cursor)
-            }
+        // The same message copied into a resumed session, or seen through two roots, has one id and counts once.
+        let sync = await UsageLogSync.read(probe.jsonlFiles, provider: .claude, store: store) { url in
+            ClaudeJSONLParser().parse(data: try Data(contentsOf: url, options: [.mappedIfSafe]),
+                                      sessionId: url.deletingPathExtension().lastPathComponent)
         }
-        let note = "本地 Claude 日志 \(files.count) 个，更新 \(parsed) 个（新增 \(ingested) 条）。"
-
-        // 2. Read-only OAuth usage API (strict 15m floor, never rotates refresh token)
-        if autoAuthEnabled() {
-            if let b = backoffUntil, now < b {
-                let cached = (try? await store.fetchLatestQuotaSnapshots(for: .claude)) ?? []
-                return ProviderFetchResult(provider: .claude, status: cached.isEmpty ? .stale : .normal, sourceLabel: "Claude OAuth 缓存", windows: cached, retryAfter: b, errorMessage: "受速率限制退避中", diagnosticsDetail: note)
-            }
-            let canCallOAuth = lastOAuthAttempt.map { now.timeIntervalSince($0) >= Self.minOAuthInterval } ?? true
-            if canCallOAuth, let token = await readClaudeAccessToken() {
-                lastOAuthAttempt = now
-                if let url = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1") {
-                    if let resp = try? await http.send(PulseHTTPRequest(
-                        method: "GET",
-                        url: url,
-                        headers: [
-                            "Authorization": "Bearer \(token)",
-                            "anthropic-beta": "oauth-2025-04-20",
-                            "User-Agent": "claude-cli/2.1.318 (external, cli)",
-                            "Accept": "application/json"
-                        ],
-                        timeoutSeconds: 10
-                    )) {
-                        if (200..<300).contains(resp.statusCode) {
-                            let windows = AdditionalQuotaMappers.fromClaudeOAuthUsage(resp.body, capturedAt: now)
-                            if !windows.isEmpty {
-                                return ProviderFetchResult(provider: .claude, status: .normal, sourceLabel: "Claude OAuth + 本地日志", windows: windows, diagnosticsDetail: note)
-                            }
-                        } else if resp.statusCode == 429 {
-                            let retry = resp.retryAfterDate(now: now) ?? now.addingTimeInterval(300)
-                            backoffUntil = retry
-                            let cached = (try? await store.fetchLatestQuotaSnapshots(for: .claude)) ?? []
-                            return ProviderFetchResult(provider: .claude, status: .stale, sourceLabel: "Claude OAuth", windows: cached, retryAfter: retry, errorMessage: "请求频率受限（HTTP 429）", diagnosticsDetail: note)
-                        } else if resp.statusCode == 401 || resp.statusCode == 403 {
-                            return ProviderFetchResult(provider: .claude, status: .permissionDenied, sourceLabel: "Claude OAuth", errorMessage: "Claude 登录已过期（HTTP \(resp.statusCode)）", diagnosticsDetail: note)
-                        }
-                    }
-                }
-            }
-        }
-
-        if let cached = try? await store.fetchLatestQuotaSnapshots(for: .claude), !cached.isEmpty {
-            return ProviderFetchResult(provider: .claude, status: .normal, sourceLabel: "Claude OAuth 缓存 + 本地日志", windows: cached, diagnosticsDetail: note)
-        }
-        if !files.isEmpty {
-            return ProviderFetchResult(provider: .claude, status: .normal, sourceLabel: "Claude Code 本地日志", diagnosticsDetail: note)
-        }
-        return ProviderFetchResult(provider: .claude, status: .disconnected, sourceLabel: "Claude Code", errorMessage: "未检测到 ~/.claude 本地日志或登录凭据", diagnosticsDetail: note)
+        let issue = UsageLogSummary.issue(tool: "Claude", errors: sync.errors)
+        let localNote = "\(probe.summary)，本次更新 \(sync.parsed) 个（解析 \(sync.events) 条）。\(issue ?? "")本地统计仅用于用量与估算费用，不代表订阅额度。"
+        return await readQuota(now: now, options: options, probe: probe, localNote: localNote).noting(usageIssue: issue).pacingItself()
     }
 
-    private func readClaudeAccessToken() async -> String? {
-        if let raw = await commandRunner.readExternalKeychainPassword(service: "Claude Code-credentials", account: NSUserName()),
-           let token = Self.extractAccessToken(from: raw) {
-            return token
+    /// Every source is read each time and the newest reading per window wins. Age only decides the label.
+    private func readQuota(now: Date, options: ClaudeSourceOptions, probe: ClaudeSourceProbe, localNote: String) async -> ProviderFetchResult {
+        var readings = ClaudeStatusLine.windows(home: home, now: now)
+        if options.readUsageCache, let profile = try? Data(contentsOf: home.appendingPathComponent(".claude.json")) {
+            readings += ClaudeUsageCache.windows(data: profile, now: now)
+            readings += ClaudeDesktopUsage.windows(home: home, profile: profile, now: now)
         }
-        let credsURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/.credentials.json")
+        // Read-only usage API, only after opt-in. Never rotates the refresh token.
+        let quota = await fetchOnlineQuota(now: now)
+        readings += quota.windows
+        readings += (try? await store.fetchLatestQuotaSnapshots(for: .claude)) ?? []
+
+        let note = localNote + " 在线额度：" + quota.outcome.message + "。"
+        let windows = ClaudeQuotaMerge.newest(readings, now: now)
+        let main = windows.filter { $0.poolId == "claude" }
+        if let latest = (main.isEmpty ? windows : main).max(by: { $0.capturedAt < $1.capturedAt }) {
+            let oldest = main.map(\.capturedAt).min() ?? latest.capturedAt
+            let fresh = now.timeIntervalSince(oldest) <= ClaudeStatusResolver.cacheFreshness
+            var retry: Date?
+            if case .rateLimited(let until) = quota.outcome { retry = until }
+            return ProviderFetchResult(
+                provider: .claude,
+                status: fresh ? .normal : .stale,
+                sourceLabel: Self.sourceLabel(latest, fresh: fresh, hasLogs: probe.state == .ready),
+                windows: windows,
+                retryAfter: retry,
+                errorMessage: fresh ? nil : await staleMessage(latest, outcome: quota.outcome),
+                diagnosticsDetail: note
+            )
+        }
+        if case .unauthorized = quota.outcome {
+            return ProviderFetchResult(provider: .claude, status: .permissionDenied, sourceLabel: "Claude OAuth", errorMessage: quota.outcome.message, diagnosticsDetail: note)
+        }
+        if probe.state == .ready {
+            return ProviderFetchResult(provider: .claude, status: .normal, sourceLabel: "Claude Code 本地日志（仅用量统计）", errorMessage: quota.outcome.message, diagnosticsDetail: note)
+        }
+        let resolved = ClaudeStatusResolver.unavailable(probe: probe, quota: quota.outcome, options: options)
+        return ProviderFetchResult(provider: .claude, status: resolved.status, sourceLabel: "Claude Code", errorMessage: resolved.message, diagnosticsDetail: note)
+    }
+
+    private func fetchOnlineQuota(now: Date) async -> (outcome: ClaudeQuotaOutcome, windows: [QuotaWindowSnapshot]) {
+        guard autoAuthEnabled() else { return (.disabled, []) }
+        if let b = backoffUntil, now < b { return (.rateLimited(until: b), []) }
+        if let last = lastOAuthAttempt, now.timeIntervalSince(last) < Self.minOAuthInterval {
+            return (.throttled(until: last.addingTimeInterval(Self.minOAuthInterval)), [])
+        }
+        // Existing behaviour, unchanged: only the official Claude Code CLI login is used.
+        // Claude Desktop's own login is deliberately not read.
+        guard let login = await readClaudeLogin() else { return (.noCredential, []) }
+        if let expiry = login.expiry, expiry <= now { return (.expired(at: expiry), []) }
+        let token = login.token
+        if let rejected, rejected.token == token { return (.unauthorized(status: rejected.status), []) }
+        rejected = nil
+        lastOAuthAttempt = now
+        guard let url = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1") else { return (.networkError, []) }
+        let resp: PulseHTTPResponse
+        do {
+            resp = try await http.send(PulseHTTPRequest(
+                method: "GET",
+                url: url,
+                headers: [
+                    "Authorization": "Bearer \(token)",
+                    "anthropic-beta": "oauth-2025-04-20",
+                    "User-Agent": "claude-cli/2.1.318 (external, cli)",
+                    "Accept": "application/json"
+                ],
+                timeoutSeconds: 10
+            ))
+        } catch {
+            backOff(now)
+            return (.networkError, [])
+        }
+        switch resp.statusCode {
+        case 200..<300:
+            failures = 0
+            let windows = AdditionalQuotaMappers.fromClaudeOAuthUsage(resp.body, capturedAt: now)
+            return windows.isEmpty ? (.unrecognizedPayload, []) : (.success, windows)
+        case 429:
+            let retry = resp.retryAfterDate(now: now) ?? now.addingTimeInterval(300)
+            backoffUntil = retry
+            return (.rateLimited(until: retry), [])
+        case 401, 403:
+            rejected = (token, resp.statusCode)
+            return (.unauthorized(status: resp.statusCode), [])
+        default:
+            backOff(now)
+            return (.httpError(status: resp.statusCode), [])
+        }
+    }
+
+    /// Spreads out requests while the server or the network keeps failing: 1, 2, 5, then 15 minutes.
+    private func backOff(_ now: Date) {
+        let delays: [TimeInterval] = [60, 120, 300, 900]
+        lastOAuthAttempt = now.addingTimeInterval(delays[min(failures, delays.count - 1)] - Self.minOAuthInterval)
+        failures += 1
+    }
+
+    private static func sourceLabel(_ window: QuotaWindowSnapshot, fresh: Bool, hasLogs: Bool) -> String {
+        let time = " · " + PulseDateHelpers.formatLocalClock(window.capturedAt)
+        return switch window.sourceKind {
+        case "claude_statusline": "Claude StatusLine" + time
+        case "claude_usage_cache": "Claude Code 额度缓存" + time
+        case "claude_desktop_history": "Claude Desktop 本地额度" + time
+        default: (fresh ? "Claude 官方额度" : "Claude 官方额度缓存") + (hasLogs ? " + 本地日志" : "")
+        }
+    }
+
+    private func staleMessage(_ window: QuotaWindowSnapshot, outcome: ClaudeQuotaOutcome) async -> String {
+        let since = (try? await store.fetchProviderRecentTotals(since: window.capturedAt))?[.claude]?.tokens ?? 0
+        let activity = since > 0 ? "此后本机又用了 \(PulseDateHelpers.formatCompactTokens(since)) Token。" : ""
+        return "\(PulseDateHelpers.formatLocalClock(window.capturedAt)) 的记录，非实时。\(activity)\(outcome.message)"
+    }
+
+    private func readClaudeLogin() async -> (token: String, expiry: Date?)? {
+        if let raw = await commandRunner.readExternalKeychainPassword(service: "Claude Code-credentials", account: NSUserName()),
+           let login = Self.extractLogin(from: raw) {
+            return login
+        }
+        let credsURL = home.appendingPathComponent(".claude/.credentials.json")
         if let text = try? String(contentsOf: credsURL, encoding: .utf8),
-           let token = Self.extractAccessToken(from: text) {
-            return token
+           let login = Self.extractLogin(from: text) {
+            return login
         }
         return nil
     }
 
-    private static func extractAccessToken(from raw: String) -> String? {
+    private static func extractLogin(from raw: String) -> (token: String, expiry: Date?)? {
         guard let data = raw.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         let oauth = (root["claudeAiOauth"] as? [String: Any]) ?? root
         guard let token = oauth["accessToken"] as? String, !token.isEmpty else { return nil }
-        return token
+        let expiry = (oauth["expiresAt"] as? Double).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil }
+        return (token, expiry)
     }
 }
 
@@ -145,29 +209,13 @@ public struct GeminiCLIProviderAdapter: ProviderAdapter {
         guard !files.isEmpty else {
             return ProviderFetchResult(provider: .gemini, status: .disconnected, sourceLabel: "Gemini CLI 本地日志", errorMessage: "未检测到 ~/.gemini/tmp 会话日志")
         }
-        let parser = GeminiCLISessionParser()
-        var parsed = 0
-        var ingested = 0
-        for url in files {
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { continue }
-            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-            let mtimeNs = Int64(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1_000_000_000)
-            if let prev = try? await store.fetchCursor(for: url.path), prev.fileSize == size, prev.mtimeNs == mtimeNs {
-                continue
-            }
-            let events = parser.parseFile(at: url)
-            parsed += 1
-            if !events.isEmpty {
-                try? await store.upsertUsageEvents(events)
-                ingested += events.count
-            }
-            try? await store.upsertCursor(FileCursor(filePath: url.path, provider: .gemini, dev: 0, ino: 0, byteOffset: size, fileSize: size, mtimeNs: mtimeNs, hasTUR: false))
-        }
+        let sync = await UsageLogSync.read(files, provider: .gemini, store: store) { try GeminiCLISessionParser().parseFile(at: $0) }
         return ProviderFetchResult(
             provider: .gemini,
             status: .normal,
             sourceLabel: "Gemini CLI 本地日志",
-            diagnosticsDetail: "已扫描 \(files.count) 个会话文件，更新 \(parsed) 个（新增 \(ingested) 条）。"
+            diagnosticsDetail: "已扫描 \(files.count) 个会话文件，更新 \(sync.parsed) 个（新增 \(sync.events) 条）。",
+            usageIssue: UsageLogSummary.issue(tool: "Gemini CLI", errors: sync.errors)
         )
     }
 }
@@ -199,10 +247,14 @@ public struct OpenCodeProviderAdapter: ProviderAdapter {
             return ProviderFetchResult(provider: .opencode, status: .normal, sourceLabel: "OpenCode 本地数据库")
         }
         let events = OpenCodeSQLiteScanner().readEvents(dbURL: dbURL)
-        if !events.isEmpty {
-            try? await store.upsertUsageEvents(events)
+        do {
+            try await store.ingest(events: events, quotas: [], cursor: FileCursor(
+                filePath: dbURL.path, provider: .opencode, dev: 0, ino: 0, byteOffset: fingerprintSize,
+                fileSize: fingerprintSize, mtimeNs: mtimeNs, hasTUR: false))
+        } catch {
+            return ProviderFetchResult(provider: .opencode, status: .stale, sourceLabel: "OpenCode 本地数据库",
+                                       errorMessage: "用量未能保存", usageIssue: UsageLogSummary.issue(tool: "OpenCode", errors: [error.localizedDescription]))
         }
-        try? await store.upsertCursor(FileCursor(filePath: dbURL.path, provider: .opencode, dev: 0, ino: 0, byteOffset: fingerprintSize, fileSize: fingerprintSize, mtimeNs: mtimeNs, hasTUR: false))
         return ProviderFetchResult(provider: .opencode, status: .normal, sourceLabel: "OpenCode 本地数据库", diagnosticsDetail: "同步 \(events.count) 条消息事件。")
     }
 }
@@ -227,24 +279,18 @@ public struct CommandCodeProviderAdapter: ProviderAdapter {
     public func fetchQuota(now: Date) async -> ProviderFetchResult {
         // Sync local Command Code JSONL if present
         let files = CommandCodeJSONLParser.discoverFiles()
-        if !files.isEmpty {
-            let parser = CommandCodeJSONLParser()
-            for url in files {
-                guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { continue }
-                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-                let mtimeNs = Int64(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1_000_000_000)
-                if let prev = try? await store.fetchCursor(for: url.path), prev.fileSize == size, prev.mtimeNs == mtimeNs { continue }
-                let events = parser.parseFile(at: url)
-                if !events.isEmpty { try? await store.upsertUsageEvents(events) }
-                try? await store.upsertCursor(FileCursor(filePath: url.path, provider: .commandCode, dev: 0, ino: 0, byteOffset: size, fileSize: size, mtimeNs: mtimeNs, hasTUR: false))
-            }
-        }
+        let sync = await UsageLogSync.read(files, provider: .commandCode, store: store) { try CommandCodeJSONLParser().parseFile(at: $0) }
+        return await readCredits(now: now, hasLogs: !files.isEmpty)
+            .noting(usageIssue: UsageLogSummary.issue(tool: "Command Code", errors: sync.errors))
+    }
+
+    private func readCredits(now: Date, hasLogs: Bool) async -> ProviderFetchResult {
 
         let apiKey = commandRunner.environmentValue("COMMAND_CODE_API_KEY")
             ?? credentials.readSecret(account: "commandCode.apiKey")
             ?? readLocalAuthKey()
         guard let apiKey, !apiKey.isEmpty else {
-            return ProviderFetchResult(provider: .commandCode, status: files.isEmpty ? .disconnected : .normal, sourceLabel: "Command Code", errorMessage: files.isEmpty ? "未配置 Command Code API Key" : nil)
+            return ProviderFetchResult(provider: .commandCode, status: hasLogs ? .normal : .disconnected, sourceLabel: "Command Code", errorMessage: hasLogs ? nil : "未配置 Command Code API Key")
         }
         let headers = ["Authorization": "Bearer \(apiKey)", "Accept": "application/json", "User-Agent": "Pulse/2.0"]
         var orgQuery = ""
