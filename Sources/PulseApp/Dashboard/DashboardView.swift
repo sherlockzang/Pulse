@@ -530,6 +530,7 @@ struct DashboardView: View {
     var sidebarContent: some View {
         let risk = activeQuotaRiskCount
         let primary = appState.primaryWindow(for: .codex)?.remainingPercent.map { PulseDateHelpers.percentNumber($0) + "%" }
+        let quotas = quotaCardRows
         return List(selection: Binding<DashboardPage?>(
             get: { ui.activePage },
             set: { if let page = $0 { ui.activePage = page } }
@@ -549,7 +550,7 @@ struct DashboardView: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if [.antigravity, .codex].contains(where: { appState.preferences.trackedProviders.contains($0) && appState.primaryWindow(for: $0) != nil }) {
+                if !quotas.isEmpty {
                     Button { ui.activePage = .quotas } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -560,20 +561,17 @@ struct DashboardView: View {
                             }
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                            ForEach([ProviderID.codex, .antigravity]) { pid in
-                                if appState.preferences.trackedProviders.contains(pid), let st = appState.quotaStates[pid], !st.windows.isEmpty {
-                                    let pool = pid == .codex ? "codex" : appState.preferences.antigravityPinnedPoolId
-                                    HStack {
-                                        ProviderIconView(provider: pid, size: 14, colored: true)
-                                        Text(pid == .codex ? (appState.codexStatusTag.map { "Codex · " + $0 } ?? "Codex") : (pool == "3p" ? "Claude / GPT" : pool == "argon" ? "Argon" : "AG · Gemini"))
-                                            .font(.caption.weight(.medium))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.75)
-                                            .help(pid.displayName)
-                                        Spacer(minLength: 0)
-                                        quotaNumber(st, pool, "session").frame(width: 40)
-                                        quotaNumber(st, pool, "weekly").frame(width: 37)
-                                    }
+                            ForEach(quotas, id: \.state.provider) { state, summary in
+                                HStack {
+                                    ProviderIconView(provider: state.provider, size: 14, colored: true)
+                                    Text(quotaCardName(state.provider))
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                        .help(state.provider.displayName)
+                                    Spacer(minLength: 0)
+                                    quotaNumber(state, summary.session).frame(width: 40)
+                                    quotaNumber(state, summary.weekly).frame(width: 37)
                                 }
                             }
                         }
@@ -608,8 +606,30 @@ struct DashboardView: View {
         }
     }
 
-    @ViewBuilder func quotaNumber(_ state: ProviderQuotaState, _ pool: String, _ kind: String) -> some View {
-        if let w = state.windows.first(where: { $0.poolId == pool && $0.windowId == kind }), let pct = w.remainingPercent {
+    /// Every tracked tool with a 5-hour or weekly percentage, in the order set in Settings.
+    private var quotaCardRows: [(state: ProviderQuotaState, summary: QuotaSummary)] {
+        appState.trackedQuotaProviders.compactMap { id in
+            guard let state = appState.quotaStates[id],
+                  let summary = state.summaryWindows(antigravityPool: appState.preferences.antigravityPinnedPoolId) else { return nil }
+            return (state, summary)
+        }
+    }
+
+    private func quotaCardName(_ provider: ProviderID) -> String {
+        switch provider {
+        case .codex: appState.codexStatusTag.map { "Codex · " + $0 } ?? "Codex"
+        case .antigravity:
+            switch appState.preferences.antigravityPinnedPoolId {
+            case "3p": "Claude / GPT"
+            case "argon": "Argon"
+            default: "AG · Gemini"
+            }
+        default: provider.displayName
+        }
+    }
+
+    @ViewBuilder func quotaNumber(_ state: ProviderQuotaState, _ window: QuotaWindowSnapshot?) -> some View {
+        if let w = window, let pct = w.remainingPercent {
             let ended = w.resetsAt.map { $0 <= Date() } ?? false
             Text(ended ? L("待刷新") : quotaPercentage(pct))
                 .font(.caption.monospacedDigit().weight(.semibold))
@@ -617,7 +637,7 @@ struct DashboardView: View {
                 .help((state.hasRefreshIssue || ended ? L("\(PulseDateHelpers.age(of: w.capturedAt))的记录，等待刷新 · ") : "")
                       + L("重置 \(PulseDateHelpers.formatLocalClock(w.resetsAt))"))
         } else {
-            Text("—").foregroundStyle(.secondary)
+            Text("—").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
     }
 

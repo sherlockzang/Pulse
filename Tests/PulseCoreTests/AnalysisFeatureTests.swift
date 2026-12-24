@@ -201,3 +201,57 @@ struct DashboardLayoutTests {
         #expect(DashboardLayout(saved: []) == .standard)
     }
 }
+
+@Suite("One-line quota summary")
+struct QuotaSummaryTests {
+    private func state(_ provider: ProviderID, _ windows: [(pool: String, window: String, left: Double?)]) -> ProviderQuotaState {
+        ProviderQuotaState(
+            provider: provider,
+            health: .init(provider: provider, status: .normal, sourceLabel: "test"),
+            windows: windows.map {
+                QuotaWindowSnapshot(provider: provider, accountHash: "a", poolId: $0.pool, poolName: $0.pool, windowId: $0.window,
+                                    windowLabel: $0.window, remainingPercent: $0.left, creditsRemaining: 5,
+                                    sourceKind: "test", capturedAt: Date(timeIntervalSince1970: 1_800_000_000))
+            }
+        )
+    }
+
+    private func left(_ state: ProviderQuotaState, pool: String = "gemini") -> [Double?]? {
+        state.summaryWindows(antigravityPool: pool).map { [$0.session?.remainingPercent, $0.weekly?.remainingPercent] }
+    }
+
+    @Test("Every tool with a 5-hour or weekly percentage has a summary")
+    func toolsWithQuota() {
+        #expect(left(state(.claude, [("claude", "session", 73), ("claude", "weekly", 86)])) == [73, 86])
+        #expect(left(state(.commandCode, [("commandcode", "session", 40), ("commandcode", "credits", nil)])) == [40, nil])
+        #expect(left(state(.tokenHarbor, [("tokenharbor", "weekly", 12)])) == [nil, 12])
+    }
+
+    @Test("The limit of a single model never stands in for the tool's own quota")
+    func modelLimits() {
+        #expect(left(state(.claude, [("sonnet", "weekly", 5), ("claude", "session", 73)])) == [73, nil])
+        #expect(left(state(.claude, [("sonnet", "weekly", 5), ("fable", "weekly", 9)])) == nil)
+        #expect(left(state(.codex, [("spark", "session", 100), ("spark", "weekly", 100)])) == nil)
+    }
+
+    @Test("Antigravity shows the chosen model group")
+    func antigravityPool() {
+        let both = state(.antigravity, [("gemini", "session", 3), ("gemini", "weekly", 28), ("3p", "session", 60), ("3p", "weekly", 70)])
+        #expect(left(both) == [3, 28])
+        #expect(left(both, pool: "3p") == [60, 70])
+        #expect(left(both, pool: "argon") == nil)
+    }
+
+    @Test("The daily budget of a credit gateway is not shown as a 5-hour quota")
+    func gatewayBudget() {
+        #expect(left(state(.customCredits, [("gateway", "session", 80), ("gateway", "weekly", 50)])) == [nil, 50])
+        #expect(left(state(.customCredits, [("gateway", "session", 80)])) == nil)
+    }
+
+    @Test("Balances and unknown percentages are left out instead of shown as zero")
+    func withoutPercentages() {
+        #expect(left(state(.deepseek, [("balance-usd", "balance", nil)])) == nil)
+        #expect(left(state(.codex, [("codex", "session", nil), ("codex", "weekly", nil)])) == nil)
+        #expect(left(state(.claude, [])) == nil)
+    }
+}

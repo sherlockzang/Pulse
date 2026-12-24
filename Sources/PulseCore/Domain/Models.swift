@@ -502,6 +502,12 @@ public struct ProviderHealthRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// The 5-hour and weekly windows of a tool's main quota, for places with room for one line per tool.
+public struct QuotaSummary: Equatable, Sendable {
+    public let session: QuotaWindowSnapshot?
+    public let weekly: QuotaWindowSnapshot?
+}
+
 public struct ProviderQuotaState: Equatable, Identifiable, Sendable {
     public var id: ProviderID { provider }
     public let provider: ProviderID
@@ -512,6 +518,22 @@ public struct ProviderQuotaState: Equatable, Identifiable, Sendable {
     public var displayWindows: [QuotaWindowSnapshot] {
         guard provider.showsQuota else { return [] }
         return windows.filter { !$0.isEmptyPool }.sorted { $0.presentationOrder < $1.presentationOrder }
+    }
+
+    /// The main quota in one line, or `nil` when neither percentage is known. The limit of a single model,
+    /// such as Sonnet or Spark, never stands in for the tool's own.
+    public func summaryWindows(antigravityPool: String) -> QuotaSummary? {
+        let known = displayWindows.filter { $0.remainingPercent != nil }
+        let pool = switch provider {
+        case .codex: "codex"
+        case .claude: "claude"
+        case .antigravity: antigravityPool
+        default: known.first?.poolId
+        }
+        // A credit gateway calls its daily budget "session".
+        let session = provider == .customCredits ? nil : known.first { $0.poolId == pool && $0.windowId == "session" }
+        let weekly = known.first { $0.poolId == pool && $0.windowId == "weekly" }
+        return session == nil && weekly == nil ? nil : QuotaSummary(session: session, weekly: weekly)
     }
 
     /// A single account-level balance; never add the same cards across two periods.
