@@ -6,6 +6,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.2.3</title>
+      <pubDate>Thu, 24 Dec 2026 05:25:09 +0000</pubDate>
+      <sparkle:version>31</sparkle:version>
+      <sparkle:shortVersionString>3.2.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.3</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.2.3 · 侧边栏额度卡片</strong></p>
+        <ul>
+          <li><strong>改进</strong>：仪表盘侧边栏的「剩余额度」卡片会显示所有已启用、有额度数据的工具，包括 Claude Code，顺序与设置中的一致。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li><strong>Improved</strong>: the Quota left card in the dashboard sidebar shows every tracked tool that has quota data, including Claude Code, in the order you set in Settings.</li>
+        </ul>
+        <p>从 3.2.1 或更早版本更新时，还包括 3.2.2 的内存修复。<br>Coming from 3.2.1 or earlier, you also get the memory fix of 3.2.2.</p>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.2.3/Pulse-3.2.3.zip" length="4949182" type="application/octet-stream" sparkle:edSignature="cVJyJgrvaKaCEQrhJcFS+u5YKAqKcqCLiEleoXmxf+Hf8KIym0daYoAkriYAzmiyQYwy1/HoyFtR3WBPJFfqDQ=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.2.2</title>
       <pubDate>Wed, 23 Dec 2026 14:05:07 +0000</pubDate>
       <sparkle:version>30</sparkle:version>
@@ -318,6 +339,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: SlJFJDxXaxeyzzG4XemfJTfxn6+ZSVjc/Yuxb9Gd4mQhn0M8NfnDzbPl7R8h5HAnbe99lgueaPUFVqkWj91LCQ==
-length: 25598
+edSignature: I37k2dc1xzvlAcn+9DkY9FJykad9dn6KqaY3pfmWT2KyDHj1ksgbBBuueHhsMRRq+F19qIctPdyOSLIPUdIvAQ==
+length: 27118
 -->
