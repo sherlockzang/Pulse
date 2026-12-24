@@ -142,11 +142,11 @@ extension DashboardView {
                     ui.requestModelList = true
                 }
             }
-            if let project = report.projects.first(where: { !$0.isUnclassified }) {
-                leader(L("最多项目"), project.displayName, project.totalTokens, total) { ui.inspectingProject = project }
+            if let project = report.projects.first(where: \.isChosenProject) {
+                leader(L("最多项目"), project.headline, project.totalTokens, total) { ui.inspectingProject = project }
             }
             if let session = report.sessions.first {
-                leader(L("最多会话"), session.projectDisplayName + " · " + PulseDateHelpers.formatLocalClock(session.lastActive), session.totalTokens, total) {
+                leader(L("最多会话"), session.headline + " · " + PulseDateHelpers.formatLocalClock(session.lastActive), session.totalTokens, total) {
                     ui.inspectingSession = session
                 }
             }

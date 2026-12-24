@@ -255,3 +255,58 @@ struct QuotaSummaryTests {
         #expect(left(state(.claude, [])) == nil)
     }
 }
+
+@Suite("Names of the top project and session")
+struct UsageHeadlineTests {
+    private let harness = "/Users/me/Documents/deepseek-harness/default-workspace"
+
+    private func project(_ path: String?, group: String? = nil) -> ProjectSummary {
+        ProjectSummary(id: path ?? "none", displayName: group ?? path.map { ($0 as NSString).lastPathComponent } ?? "未归类用量",
+                       paths: path.map { [$0] } ?? [], isUnclassified: path == nil, isGrouped: group != nil, totalTokens: 1,
+                       cachedInputTokens: 0, outputTokens: 0, eventCount: 1, estimatedAPIEquivalentUSD: 0)
+    }
+
+    private func session(_ provider: ProviderID, _ path: String?, group: String? = nil) -> SessionSummary {
+        SessionSummary(provider: provider, sessionId: "s", projectDisplayName: group ?? path.map { ($0 as NSString).lastPathComponent } ?? "未归类用量",
+                       projectPath: path, primaryModel: "m", lastActive: Date(), totalTokens: 1, eventCount: 1, estimatedAPIEquivalentUSD: 0)
+    }
+
+    @Test("The folder a tool uses when no project is chosen is not a project")
+    func defaultFolder() {
+        #expect(!project(harness).isChosenProject)
+        #expect(!project(nil).isChosenProject)
+        #expect(project("/Users/me/Documents/apex44").isChosenProject)
+    }
+
+    @Test("A session without a project goes by its tool")
+    func sessionWithoutProject() {
+        #expect(session(.deepseek, harness).headline == "DeepSeek")
+        #expect(session(.antigravity, nil).headline == "Antigravity")
+        #expect(session(.antigravity, "  ").headline == "Antigravity")
+        #expect(session(.codex, "/Users/me/Documents/apex44").headline == "apex44")
+    }
+
+    @Test("A folder such as app goes by the parent that tells it apart")
+    func genericFolder() {
+        let path = "/Users/me/Documents/Codex/2026-12-20/macstat-ui/work/app"
+        #expect(project(path).headline == "macstat-ui")
+        #expect(session(.claude, path).headline == "macstat-ui")
+        #expect(project("/Users/me/myproject/src").headline == "myproject")
+        #expect(project("/Users/me/Documents/pulse-polish/Pulse").headline == "Pulse")
+    }
+
+    @Test("The folder keeps its own name when no parent says more", arguments: [
+        "/Users/me/app", "/Users/me/Documents/app", "/Users/me/Documents/Codex/2026-12-20/app", "/app", "/srv/work/app"
+    ])
+    func noBetterParent(path: String) {
+        #expect(project(path).headline == "app")
+    }
+
+    @Test("A name the user gave a project group always wins")
+    func groupName() {
+        #expect(project(harness, group: "日常问答").isChosenProject)
+        #expect(project(harness, group: "日常问答").headline == "日常问答")
+        #expect(session(.deepseek, harness, group: "日常问答").headline == "日常问答")
+        #expect(project("/Users/me/x/work/app", group: "主应用").headline == "主应用")
+    }
+}

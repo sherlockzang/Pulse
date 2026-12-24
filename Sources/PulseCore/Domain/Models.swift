@@ -2347,3 +2347,41 @@ extension QuotaWindowSnapshot {
     public var windowText: String { Localization.display(windowLabel) }
     public var poolText: String { Localization.display(displayPoolName) }
 }
+
+/// Reads a project folder the way a person would name it.
+private enum ProjectFolder {
+    /// DeepSeek Harness keeps every session without a chosen project here.
+    private static let defaults: Set<String> = ["default-workspace"]
+    private static let generic: Set<String> = ["app", "work", "src", "source", "repo", "code", "project", "workspace"]
+    private static let shared: Set<String> = ["documents", "desktop", "downloads", "developer", "projects", "codex"]
+
+    static func isDefault(_ path: String) -> Bool { defaults.contains((path as NSString).lastPathComponent.lowercased()) }
+
+    /// The folder's own name. A folder such as `work/app` goes by the nearest parent that tells it apart, if there is one.
+    static func name(_ path: String) -> String {
+        let own = (path as NSString).lastPathComponent
+        let parts = path.split(separator: "/").map(String.init)
+        guard let index = parts.lastIndex(where: { !generic.contains($0.lowercased()) }), index >= 2, index < parts.count - 1,
+              !shared.contains(parts[index].lowercased()), parts[index].contains(where: \.isLetter) else { return own }
+        return parts[index]
+    }
+}
+
+extension ProjectSummary {
+    /// False for usage without a project, including the folder a tool uses when none is chosen.
+    public var isChosenProject: Bool { !isUnclassified && (isGrouped || !paths.allSatisfy(ProjectFolder.isDefault)) }
+
+    /// A short name that tells the project apart. The name of a project group is the user's own.
+    public var headline: String { isGrouped ? displayName : paths.first.map(ProjectFolder.name) ?? displayName }
+}
+
+extension SessionSummary {
+    /// The project the session belongs to, or its tool when it has none.
+    public var headline: String {
+        let path = projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if path.isEmpty { return provider.displayName }
+        // Any other name comes from a project group.
+        guard projectDisplayName == (path as NSString).lastPathComponent else { return projectDisplayName }
+        return ProjectFolder.isDefault(path) ? provider.displayName : ProjectFolder.name(path)
+    }
+}
