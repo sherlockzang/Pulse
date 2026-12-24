@@ -21,6 +21,8 @@ struct PopoverView: View {
     // Sample the two collapsed layouts before the panel is presented. Measuring
     // must leave the saved tab, expansion and scroll position untouched.
     var measuringToday: Bool? = nil
+    /// Called when the cards get taller or shorter while the panel is open.
+    var contentHeightChanged: () -> Void = {}
     private var todayMode: Bool { measuringToday ?? savedTodayMode }
 
     private func selectTab(_ today: Bool) {
@@ -36,7 +38,11 @@ struct PopoverView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 8)
             ScrollView {
+                // The height of the cards themselves, which does not depend on the height of the panel.
                 providerRowsContent
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { old, new in
+                        if old != new { contentHeightChanged() }
+                    }
             }
             .scrollIndicators(.automatic)
             .scrollBounceBehavior(.basedOnSize)
@@ -49,6 +55,8 @@ struct PopoverView: View {
         .frame(width: 392)
         .frame(maxHeight: maxHeight, alignment: .top)
         .fixedSize(horizontal: false, vertical: measuringToday != nil)
+        // The other tab may have changed while it was hidden.
+        .onChange(of: todayMode) { contentHeightChanged() }
     }
 
     private var displayedProviders: [ProviderID] {

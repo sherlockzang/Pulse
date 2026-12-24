@@ -242,6 +242,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var popoverUI: PopoverUIState?
+    private var fitTask: Task<Void, Never>?
     private var isStarted = false
 
     init(
@@ -423,27 +424,46 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             openSettings: { [weak self] in
                 self?.releasePopover()
                 self?.openSettings()
-            }
+            },
+            contentHeightChanged: { [weak self] in self?.scheduleFit(heightLimit: heightLimit) }
         )
-        // Measure both collapsed states once so switching tabs does not jump the popover height.
-        let proposal = NSSize(width: Self.panelWidth, height: heightLimit)
-        var height = min(heightLimit, Self.panelMinHeight)
-        for today in [false, true] {
-            var sample = view
-            sample.measuringToday = today
-            let measured = NSHostingController(rootView: sample.localized(appState)).sizeThatFits(in: proposal)
-            height = min(heightLimit, max(height, measured.height))
-            if height >= heightLimit { break }
-        }
         let host = NSHostingController(rootView: view.localized(appState))
         host.sizingOptions = []
         pop.contentViewController = host
-        pop.contentSize = NSSize(width: Self.panelWidth, height: ceil(height))
+        pop.contentSize = panelSize(heightLimit: heightLimit)
         popover = pop
         button.highlight(true)
         pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
         pop.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Measures both collapsed tabs and takes the taller one, so switching tabs does not jump the popover height.
+    private func panelSize(heightLimit: CGFloat) -> NSSize {
+        let proposal = NSSize(width: Self.panelWidth, height: heightLimit)
+        var height = min(heightLimit, Self.panelMinHeight)
+        for today in [false, true] {
+            let sample = PopoverView(
+                appState: appState, ui: PopoverUIState(), maxHeight: heightLimit,
+                openDashboard: { _, _ in }, openSettings: {}, measuringToday: today
+            )
+            let measured = NSHostingController(rootView: sample.localized(appState)).sizeThatFits(in: proposal)
+            height = min(heightLimit, max(height, measured.height))
+            if height >= heightLimit { break }
+        }
+        return NSSize(width: Self.panelWidth, height: ceil(height))
+    }
+
+    /// A refresh can add or remove lines while the panel is open. Follow it, or the panel keeps empty space below the cards.
+    /// Measuring takes a few frames, so it waits until the change is on screen and covers several changes at once.
+    private func scheduleFit(heightLimit: CGFloat) {
+        fitTask?.cancel()
+        fitTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, let popover, popover.isShown else { return }
+            let size = panelSize(heightLimit: heightLimit)
+            if popover.contentSize != size { popover.contentSize = size }
+        }
     }
 
     func popoverDidShow(_ notification: Notification) {
