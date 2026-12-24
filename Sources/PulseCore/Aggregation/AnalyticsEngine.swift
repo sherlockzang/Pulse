@@ -465,7 +465,7 @@ public struct AnalyticsEngine: Sendable {
             }
 
             update(&sessionMap[sessionKey, default: SessionAcc(
-                provider: ev.provider, sessionId: ev.sessionId, projectDisplayName: project.name, projectPath: ev.projectPath,
+                provider: ev.provider, sessionId: ev.sessionId, projectDisplayName: project.name, projectPath: ev.projectPath, isGrouped: project.group != nil,
                 primaryModel: ev.modelId, firstActive: ev.timestamp, lastActive: ev.timestamp
             )]) { s in
                 s.total += ev.totalTokens
@@ -664,6 +664,7 @@ public struct AnalyticsEngine: Sendable {
                         sessionId: s.sessionId,
                         projectDisplayName: s.projectDisplayName,
                         projectPath: s.projectPath,
+                        isGrouped: s.isGrouped,
                         primaryModel: primary,
                         lastActive: s.lastActive,
                         totalTokens: s.total,
@@ -938,6 +939,7 @@ public struct AnalyticsEngine: Sendable {
         let sessionId: String
         let projectDisplayName: String
         let projectPath: String?
+        let isGrouped: Bool
         var primaryModel: String
         var unpriced: Int64 = 0
         var firstActive: Date

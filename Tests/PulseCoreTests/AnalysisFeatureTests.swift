@@ -268,7 +268,7 @@ struct UsageHeadlineTests {
 
     private func session(_ provider: ProviderID, _ path: String?, group: String? = nil) -> SessionSummary {
         SessionSummary(provider: provider, sessionId: "s", projectDisplayName: group ?? path.map { ($0 as NSString).lastPathComponent } ?? "未归类用量",
-                       projectPath: path, primaryModel: "m", lastActive: Date(), totalTokens: 1, eventCount: 1, estimatedAPIEquivalentUSD: 0)
+                       projectPath: path, isGrouped: group != nil, primaryModel: "m", lastActive: Date(), totalTokens: 1, eventCount: 1, estimatedAPIEquivalentUSD: 0)
     }
 
     @Test("The folder a tool uses when no project is chosen is not a project")
@@ -276,6 +276,25 @@ struct UsageHeadlineTests {
         #expect(!project(harness).isChosenProject)
         #expect(!project(nil).isChosenProject)
         #expect(project("/Users/me/Documents/apex44").isChosenProject)
+    }
+
+    @Test("A project of the same name somewhere else is still a project")
+    func sameNameElsewhere() {
+        let own = "/Users/me/projects/default-workspace"
+        #expect(project(own).isChosenProject)
+        #expect(session(.codex, own).headline == "default-workspace")
+    }
+
+    @Test("A group keeps its name even when it matches the folder")
+    func groupNamedLikeFolder() async throws {
+        let store = try await makeStore([event("1", "2026-12-20T01:00:00", project: "/Users/me/myproject/app"),
+                                         event("2", "2026-12-20T02:00:00", session: "s2", project: "/Users/me/other/app")])
+        let report = try await AnalyticsEngine(pricing: prices, calendar: utc).buildReport(
+            store: store, startDate: date("2026-12-20T00:00:00"), endDate: date("2026-12-21T00:00:00"), isHourly: true,
+            projectGroups: [ProjectGroup(id: "g", displayName: "app", paths: ["/Users/me/myproject/app"])], subscriptions: [])
+        #expect(report.sessions.first { $0.sessionId == "s1" }?.headline == "app")
+        #expect(report.sessions.first { $0.sessionId == "s2" }?.headline == "other")
+        #expect(Set(report.projects.map(\.headline)) == ["app", "other"])
     }
 
     @Test("A session without a project goes by its tool")

@@ -1535,6 +1535,8 @@ public struct SessionSummary: Equatable, Identifiable, Sendable {
     public let sessionId: String
     public let projectDisplayName: String
     public let projectPath: String?
+    /// Whether the name above is the one the user gave a project group.
+    public let isGrouped: Bool
     public let primaryModel: String
     public let firstActive: Date
     public let lastActive: Date
@@ -1568,6 +1570,7 @@ public struct SessionSummary: Equatable, Identifiable, Sendable {
         sessionId: String,
         projectDisplayName: String,
         projectPath: String?,
+        isGrouped: Bool = false,
         primaryModel: String,
         lastActive: Date,
         totalTokens: Int64,
@@ -1591,6 +1594,7 @@ public struct SessionSummary: Equatable, Identifiable, Sendable {
         self.sessionId = sessionId
         self.projectDisplayName = projectDisplayName
         self.projectPath = projectPath
+        self.isGrouped = isGrouped
         self.primaryModel = primaryModel
         self.firstActive = firstActive ?? lastActive
         self.lastActive = lastActive
@@ -2350,12 +2354,11 @@ extension QuotaWindowSnapshot {
 
 /// Reads a project folder the way a person would name it.
 private enum ProjectFolder {
-    /// DeepSeek Harness keeps every session without a chosen project here.
-    private static let defaults: Set<String> = ["default-workspace"]
     private static let generic: Set<String> = ["app", "work", "src", "source", "repo", "code", "project", "workspace"]
     private static let shared: Set<String> = ["documents", "desktop", "downloads", "developer", "projects", "codex"]
 
-    static func isDefault(_ path: String) -> Bool { defaults.contains((path as NSString).lastPathComponent.lowercased()) }
+    /// DeepSeek Harness keeps every session without a chosen project here.
+    static func isDefault(_ path: String) -> Bool { path.lowercased().hasSuffix("/deepseek-harness/default-workspace") }
 
     /// The folder's own name. A folder such as `work/app` goes by the nearest parent that tells it apart, if there is one.
     static func name(_ path: String) -> String {
@@ -2379,9 +2382,7 @@ extension SessionSummary {
     /// The project the session belongs to, or its tool when it has none.
     public var headline: String {
         let path = projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if path.isEmpty { return provider.displayName }
-        // Any other name comes from a project group.
-        guard projectDisplayName == (path as NSString).lastPathComponent else { return projectDisplayName }
-        return ProjectFolder.isDefault(path) ? provider.displayName : ProjectFolder.name(path)
+        if isGrouped { return projectDisplayName }
+        return path.isEmpty || ProjectFolder.isDefault(path) ? provider.displayName : ProjectFolder.name(path)
     }
 }
