@@ -467,10 +467,24 @@ public static class UiSmokeRunner
                     FlushLayout(mainWin);
                     return CountDescendants<TextBlock>(mainWin.SidebarQuotaCard, tb => tb.Text == name) == 1;
                 }
+                string DescribeCard()
+                {
+                    var card = (Button)mainWin.SidebarQuotaCard;
+                    var built = (card.Content as Grid)?.Children.OfType<TextBlock>().Select(t => t.Text) ?? [$"{card.Content}"];
+                    var hidden = new List<string>();
+                    NavigationView? nav = null;
+                    for (DependencyObject? e = card; e is not null; e = VisualTreeHelper.GetParent(e))
+                    {
+                        if (e is UIElement { Visibility: Visibility.Collapsed } u) hidden.Add($"{u.GetType().Name}:{(u as FrameworkElement)?.Name}");
+                        nav ??= e as NavigationView;
+                    }
+                    return $"built=[{string.Join("|", built)}], drawn={CountDescendants<TextBlock>(card, _ => true)}, children={VisualTreeHelper.GetChildrenCount(card)}, " +
+                        $"size={card.ActualWidth}x{card.ActualHeight}, loaded={card.IsLoaded}, collapsed=[{string.Join("|", hidden)}], pane={nav?.IsPaneOpen}/{nav?.DisplayMode}, tracked={string.Join("|", state.TrackedQuotaProviders)}";
+                }
                 var claude = ProviderId.Claude.DisplayName();
-                Assert(HasQuotaRow("Codex") && HasQuotaRow("AG · Gemini") && HasQuotaRow(claude), $"c{cycle}.sidebar.quota_rows");
+                Assert(HasQuotaRow("Codex") && HasQuotaRow("AG · Gemini") && HasQuotaRow(claude), $"c{cycle}.sidebar.quota_rows", DescribeCard());
                 state.Preferences.TrackedProviders = tracked.Where(p => p != ProviderId.Claude.ToIdString()).ToList();
-                Assert(!HasQuotaRow(claude) && HasQuotaRow("Codex"), $"c{cycle}.sidebar.untracked_tool_hidden");
+                Assert(!HasQuotaRow(claude) && HasQuotaRow("Codex"), $"c{cycle}.sidebar.untracked_tool_hidden", DescribeCard());
                 state.Preferences.TrackedProviders = tracked;
 
                 // Quick panel: as tall as its cards, so neither blank space below them nor a needless scroll bar
