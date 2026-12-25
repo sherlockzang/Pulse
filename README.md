@@ -72,7 +72,7 @@ Pulse recognizes the default Codex login and connected AI Switcher desktop profi
 > Pulse for Windows (x64) is currently in **Beta** on the separate [`feat/pulse-windows`](https://github.com/sherlockzang/Pulse/tree/feat/pulse-windows) branch and uses an independent update channel.
 
 - **首次安装 · First install**　从 [win-v3.0.0-beta.1](https://github.com/sherlockzang/Pulse/releases/tag/win-v3.0.0-beta.1) 下载 `Pulse-win-x64-beta-Setup.exe` 安装（无需管理员权限），或解压 Portable ZIP 直接运行。<br>Download `Pulse-win-x64-beta-Setup.exe` from [win-v3.0.0-beta.1](https://github.com/sherlockzang/Pulse/releases/tag/win-v3.0.0-beta.1) (per-user install, no admin required), or extract the Portable ZIP.
-- **已有用户 · Existing users**　通过独立的 **Velopack Beta 通道**自动检查并增量更新，更新过程完整保留本地数据库与个人设置。<br>Updates arrive automatically via the independent **Velopack Beta** delta channel while preserving your local database and settings.
+- **已有用户 · Existing users**　通过独立的 **Velopack Beta 通道**自动检查并更新，更新过程完整保留本地数据库与个人设置。<br>Updates arrive automatically via the independent **Velopack Beta** channel while preserving your local database and settings.
 - **签名 · Signing**　安装包暂未进行 Authenticode 代码签名，首次运行可能触发 Windows SmartScreen 提示；应用内更新清单使用 ECDSA P-256 签名并校验 SHA-256。<br>The installer is not yet Authenticode-signed, so Windows SmartScreen may warn on first run. In-app update manifests are signed with ECDSA P-256 and verified with SHA-256.
 
 ## 数据来源 · Data sources

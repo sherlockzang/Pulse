@@ -35,6 +35,19 @@ try {
     if (-not $FullV2) { throw "Velopack upgrade FULL .nupkg not generated!" }
     $DeltaV2 = Get-ChildItem $RelDir -Filter "*2.6.3-beta.1*delta.nupkg" | Select-Object -First 1
 
+    # Updates use the full package because one rebuilt from a delta is zipped anew. Show that this is still so.
+    if ($DeltaV2) {
+        $FullV1 = Get-ChildItem $RelDir -Filter "*2.6.2-beta.1*full.nupkg" | Select-Object -First 1
+        $PortableDir = Join-Path $WorkDir "portable"
+        Expand-Archive (Get-ChildItem $RelDir -Filter "*Portable.zip" | Select-Object -First 1).FullName $PortableDir
+        $Rebuilt = Join-Path $WorkDir "rebuilt.nupkg"
+        $patch = Start-Process (Join-Path $PortableDir "Update.exe") -Wait -PassThru -ArgumentList `
+            "patch", "--old", "`"$($FullV1.FullName)`"", "--output", "`"$Rebuilt`"", "--delta", "`"$($DeltaV2.FullName)`""
+        if ($patch.ExitCode -ne 0 -or -not (Test-Path $Rebuilt)) { throw "Update.exe could not rebuild the package (exit $($patch.ExitCode))" }
+        $same = (Get-FileHash $Rebuilt -Algorithm SHA256).Hash -eq (Get-FileHash $FullV2.FullName -Algorithm SHA256).Hash
+        Write-Host "  INFO: Package rebuilt from the delta has the signed SHA-256: $same"
+    }
+
     # 3. Create ECDSA-signed manifest for v2.6.3-beta.1
     Write-Host "[3/4] Testing authentic signature PASS + forged signature REJECT + tampered byte REJECT..."
     $sha = (Get-FileHash $FullV2.FullName -Algorithm SHA256).Hash.ToLowerInvariant()

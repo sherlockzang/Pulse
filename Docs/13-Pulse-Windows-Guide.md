@@ -57,7 +57,9 @@ Pulse for Windows 使用 **Velopack 1.2.161** + **ECDSA P-256 分离签名清单
    ```
 2. 将公钥内容填入 `Windows/Config/version.json` 的 `updateManifestPublicKeyPem`。
 3. 将私钥内容存入 GitHub 仓库 Secrets：`PULSE_WIN_UPDATE_SIGNING_KEY`（可选 Authenticode 商业代码签名证书存入 `PULSE_WIN_CODESIGN_PFX_BASE64` 与 `PULSE_WIN_CODESIGN_PASSWORD`）。
-4. 发布新版：推送 `win-v2.7.0` 标签或在 GitHub Actions 手动运行 **Windows Release (Velopack)**，自动产出带签名清单的 Draft Release 供审阅发布。发布后所有已安装客户端将在启动/后台自动检测更新、验证 ECDSA 签名及 SHA-256、增量下载并一键重启。
+4. 发布新版：推送 `win-v2.7.0` 标签或在 GitHub Actions 手动运行 **Windows Release (Velopack)**，自动产出带签名清单的 Draft Release 供审阅发布。发布后所有已安装客户端将在启动/后台自动检测更新、验证 ECDSA 签名及 SHA-256、下载完整包并一键重启。
+
+检查更新时只看带有本通道更新列表（`releases.<通道>.json`）的发布，仓库里有多少个 macOS 发布都不影响（`WindowsReleaseSource`）。更新只用完整包：Velopack 用增量包重拼出的安装包会重新压缩，SHA-256 与签名清单对不上，所以发布时也不再生成增量包。
 
 ---
 

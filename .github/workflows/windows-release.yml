@@ -58,29 +58,6 @@ jobs:
           "runtime=$rt" >> $env:GITHUB_OUTPUT
           "vpkChannel=$vpkCh" >> $env:GITHUB_OUTPUT
           "draft=$isDraft" >> $env:GITHUB_OUTPUT
-      - name: Download previous release for delta generation (best effort)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $out = "Windows/dist/${{ steps.meta.outputs.runtime }}/velopack"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          $argsList = @(
-            "download", "github",
-            "--repoUrl", "https://github.com/${{ github.repository }}",
-            "--token", $env:GH_TOKEN,
-            "--channel", "${{ steps.meta.outputs.vpkChannel }}",
-            "--outputDir", $out
-          )
-          if ("${{ steps.meta.outputs.channel }}" -eq "beta") {
-            $argsList += "--pre"
-          }
-          try {
-            & vpk @argsList
-            Get-ChildItem $out -File | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
-          } catch {
-            Write-Host "No previous release found for channel ${{ steps.meta.outputs.vpkChannel }} (first release will be full-only)."
-          }
       - name: Restore, test, build, pack & ECDSA-sign Windows release
         shell: pwsh
         env:
@@ -101,10 +78,6 @@ jobs:
             -Version ${{ steps.meta.outputs.version }} `
             -Channel ${{ steps.meta.outputs.channel }} `
             -RequireSignature
-          # Remove stale prior-version .nupkg files downloaded for delta diffing before uploading release assets
-          Get-ChildItem "Windows/dist/${{ steps.meta.outputs.runtime }}/velopack" -Filter "*.nupkg" |
-            Where-Object { $_.Name -notlike "*${{ steps.meta.outputs.version }}*" } |
-            Remove-Item -Force
           Write-Host "=== Final release assets ==="
           Get-ChildItem "Windows/dist/${{ steps.meta.outputs.runtime }}/velopack" -File | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
       - name: Publish isolated GitHub Release (never displaces macOS Latest or appcast.xml)

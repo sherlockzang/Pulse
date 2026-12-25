@@ -108,7 +108,7 @@ if (-not $SkipPack) {
     $VpkChannel = if ($Channel -eq "beta") { "$Runtime-beta" } else { $Runtime }
     $IconPath = Join-Path $Root "src\Pulse.Windows.App\Assets\Pulse.ico"
 
-    Write-Host "[5/5] Packing Velopack installer & delta release (channel=$VpkChannel)..."
+    Write-Host "[5/5] Packing Velopack installer & full package (channel=$VpkChannel)..."
     $VpkArgs = @(
         "pack",
         "--packId", $VersionCfg.packId,
@@ -117,6 +117,9 @@ if (-not $SkipPack) {
         "--mainExe", "Pulse.exe",
         "--packTitle", "Pulse",
         "--channel", $VpkChannel,
+        # No deltas: a package rebuilt from them never has the signed SHA-256. Without them, installed copies up to
+        # 3.2.7-beta.1, which still try deltas, also download the full package.
+        "--delta", "None",
         "--outputDir", $VelopackOut
     )
     if (Test-Path $IconPath) {

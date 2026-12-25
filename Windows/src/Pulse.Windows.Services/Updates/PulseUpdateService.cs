@@ -31,7 +31,9 @@ public sealed record PulseUpdateStatus(
 /// </summary>
 public sealed class PulseUpdateService : IDisposable
 {
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly HttpClient _http;
+    private readonly IVelopackLocator? _locator;
+    private readonly IFileDownloader? _downloader;
     private UpdateManager? _manager;
     private UpdateInfo? _pendingInfo;
     private SignedUpdateManifest? _verifiedManifest;
@@ -52,7 +54,15 @@ public sealed class PulseUpdateService : IDisposable
     public event Action<PulseUpdateStatus>? StatusChanged;
 
     public PulseUpdateService(string currentVersion, string githubRepo, string publicKeyPem, string customFeedUrl = "")
+        : this(currentVersion, githubRepo, publicKeyPem, customFeedUrl, null, null, new HttpClientHandler()) { }
+
+    /// <summary>Lets a test stand in for the installation and for GitHub.</summary>
+    internal PulseUpdateService(string currentVersion, string githubRepo, string publicKeyPem, string customFeedUrl,
+        IVelopackLocator? locator, IFileDownloader? downloader, HttpMessageHandler http)
     {
+        _http = new HttpClient(http) { Timeout = TimeSpan.FromSeconds(20) };
+        _locator = locator;
+        _downloader = downloader;
         CurrentVersion = currentVersion;
         GitHubRepo = githubRepo;
         PublicKeyPem = publicKeyPem;
@@ -75,10 +85,10 @@ public sealed class PulseUpdateService : IDisposable
             AllowVersionDowngrade = true
         };
         if (!string.IsNullOrWhiteSpace(CustomFeedUrl))
-            return new UpdateManager(new SimpleWebSource(CustomFeedUrl.TrimEnd('/')), opts);
+            return new UpdateManager(new SimpleWebSource(CustomFeedUrl.TrimEnd('/')), opts, _locator);
 
         var repoUrl = $"https://github.com/{GitHubRepo}";
-        return new UpdateManager(new GithubSource(repoUrl, null, Channel == UpdateChannel.Beta), opts);
+        return new UpdateManager(new WindowsReleaseSource(repoUrl, Channel == UpdateChannel.Beta, GetEffectiveVelopackChannel(), _downloader), opts, _locator);
     }
 
     public async Task CheckForUpdatesAsync(bool manual = false, CancellationToken ct = default)
@@ -138,7 +148,7 @@ public sealed class PulseUpdateService : IDisposable
                 return;
             }
 
-            // Pre-download verification: full package (and every delta) MUST appear in the signed manifest
+            // Pre-download verification: the package MUST appear in the signed manifest
             var fullAsset = verify.Manifest.Assets.FirstOrDefault(a =>
                 string.Equals(a.FileName, info.TargetFullRelease.FileName, StringComparison.OrdinalIgnoreCase));
             if (fullAsset is null)
@@ -152,23 +162,10 @@ public sealed class PulseUpdateService : IDisposable
                 RejectUpdate("目标安装包 SHA-256 与签名清单不一致，已拒绝。");
                 return;
             }
-            if (info.DeltasToTarget is not null)
-            {
-                foreach (var delta in info.DeltasToTarget)
-                {
-                    var dAsset = verify.Manifest.Assets.FirstOrDefault(a =>
-                        string.Equals(a.FileName, delta.FileName, StringComparison.OrdinalIgnoreCase));
-                    if (dAsset is null
-                        || (!string.IsNullOrWhiteSpace(delta.SHA256)
-                            && !string.Equals(delta.SHA256, dAsset.Sha256, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        RejectUpdate($"增量更新包 {delta.FileName} 未通过签名清单校验，已拒绝。");
-                        return;
-                    }
-                }
-            }
 
-            _pendingInfo = info;
+            // Always the full package. Velopack zips the package it builds from deltas anew, so it never has the signed
+            // SHA-256, and the manifest of this version does not list the deltas of versions the user skipped.
+            _pendingInfo = new UpdateInfo(info.TargetFullRelease, info.IsDowngrade);
             _verifiedManifest = verify.Manifest;
             _downloadedVerified = false;
             UpdateStatus(Status with
@@ -272,11 +269,11 @@ public sealed class PulseUpdateService : IDisposable
         }
     }
 
-    private static string ResolvePackagesDir()
+    private string ResolvePackagesDir()
     {
         try
         {
-            var located = VelopackLocator.Current.PackagesDir;
+            var located = (_locator ?? VelopackLocator.Current).PackagesDir;
             if (!string.IsNullOrWhiteSpace(located) && Directory.Exists(located))
                 return located;
         }
