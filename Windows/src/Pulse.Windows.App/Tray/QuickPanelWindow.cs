@@ -380,14 +380,14 @@ public sealed class QuickPanelWindow : Window
         }
     }
 
+    public bool IsOpenForTest => AppWindow.IsVisible;
+
+    /// <summary>Whether the content has the size of the window. Only reads, so it cannot hide a layout that never catches up.</summary>
+    public bool IsLaidOutForTest => Math.Abs(_frame.ActualHeight - AppWindow.ClientSize.Height / GetMonitorScaleAtPoint(_anchor)) <= 1.5;
+
     /// <summary>The height of the panel, of the room for the cards and of the cards of the taller tab.</summary>
-    public (double Panel, double Room, double Cards) FitForTest()
-    {
-        Fit();
-        _frame.UpdateLayout();
-        var scale = GetMonitorScaleAtPoint(_anchor);
-        return (AppWindow.ClientSize.Height / scale, ((Grid)_frame.Child).RowDefinitions[2].ActualHeight, MeasureCards(AppWindow.ClientSize.Width / scale));
-    }
+    public (double Panel, double Room, double Cards) HeightsForTest() =>
+        (_frame.ActualHeight, ((Grid)_frame.Child).RowDefinitions[2].ActualHeight, MeasureCards(_frame.ActualWidth));
 
     private void SwitchTab(bool todayMode)
     {

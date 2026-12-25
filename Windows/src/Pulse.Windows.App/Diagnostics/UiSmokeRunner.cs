@@ -481,15 +481,23 @@ public static class UiSmokeRunner
                 state.Preferences.TrackedProviders = tracked;
 
                 // Quick panel: as tall as its cards, so neither blank space below them nor a needless scroll bar
-                quickPanel.ToggleNearCursor();
-                await PumpAsync(250);
                 async Task<double> AssertFitsAsync(string name)
                 {
-                    quickPanel.RenderForTest();
-                    await PumpAsync(150);
-                    var fit = quickPanel.FitForTest();
-                    Assert((fit.Room - fit.Cards <= 3 || fit.Panel <= QuickPanelWindow.PanelMinHeight + 1)
-                           && (fit.Cards - fit.Room <= 3 || fit.Panel >= QuickPanelWindow.PanelMaxHeight - 1), name, $"{fit}");
+                    var (open, laidOut, tries) = (false, false, 0);
+                    while (!open && tries++ < 4)
+                    {
+                        // Like any flyout it closes when another window comes to the front, and it does not reopen within 250 ms.
+                        if (quickPanel.IsOpenForTest) quickPanel.RenderForTest();
+                        else { await PumpAsync(300); quickPanel.ToggleNearCursor(); }
+                        await PumpAsync(200);
+                        laidOut = await WaitUntilAsync(() => Task.FromResult(!quickPanel.IsOpenForTest || quickPanel.IsLaidOutForTest));
+                        open = quickPanel.IsOpenForTest;
+                    }
+                    var fit = quickPanel.HeightsForTest();
+                    Assert(open && laidOut
+                           && (fit.Room - fit.Cards <= 3 || fit.Panel <= QuickPanelWindow.PanelMinHeight + 1)
+                           && (fit.Cards - fit.Room <= 3 || fit.Panel >= QuickPanelWindow.PanelMaxHeight - 1), name, $"{fit}, open={open}, laidOut={laidOut}, tries={tries}");
+                    memStages[name] = $"{fit}, tries={tries}";
                     return fit.Panel;
                 }
                 var allTools = await AssertFitsAsync($"c{cycle}.quickpanel.fits_all_tools");
