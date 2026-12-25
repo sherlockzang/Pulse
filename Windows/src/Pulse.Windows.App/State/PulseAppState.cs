@@ -193,14 +193,14 @@ public sealed class PulseAppState : IDisposable
                 using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
                 var r = doc.RootElement;
                 return (
-                    r.TryGetProperty("marketingVersion", out var v) ? v.GetString() ?? "3.2.7-beta.1" : "3.2.7-beta.1",
+                    r.TryGetProperty("marketingVersion", out var v) ? v.GetString() ?? "3.2.8-beta.1" : "3.2.8-beta.1",
                     r.TryGetProperty("githubRepo", out var g) ? g.GetString() ?? "sherlockzang/Pulse" : "sherlockzang/Pulse",
                     r.TryGetProperty("updateManifestPublicKeyPem", out var k) ? k.GetString() ?? "" : "",
                     r.TryGetProperty("channel", out var c) ? c.GetString() ?? "stable" : "stable");
             }
         }
         catch { }
-        return ("3.2.7-beta.1", "sherlockzang/Pulse", "", "stable");
+        return ("3.2.8-beta.1", "sherlockzang/Pulse", "", "stable");
     }
 
     public void Start()

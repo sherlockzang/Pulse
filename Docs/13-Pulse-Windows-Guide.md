@@ -1,6 +1,6 @@
 # Pulse for Windows 使用与构建发布指南
 
-**Pulse for Windows v3.2.7-beta.1（Build 35）** 是基于 **C# 12 + .NET 8 + WinUI 3 + Fluent Design + SQLite (Schema v6) + Velopack** 构建的纯原生 Windows 11 应用，与 Pulse macOS v3.2.7 共享数据库契约 (`Contracts/schema.sql`)、定价规则 (`Contracts/pricing-overrides.json`) 和英文本地化资源 (`Resources/Localization/en.lproj/Localizable.strings`)，但拥有完全独立的工程目录与更新通道。
+**Pulse for Windows v3.2.8-beta.1（Build 36）** 是基于 **C# 12 + .NET 8 + WinUI 3 + Fluent Design + SQLite (Schema v6) + Velopack** 构建的纯原生 Windows 11 应用，与 Pulse macOS v3.2.7 共享数据库契约 (`Contracts/schema.sql`)、定价规则 (`Contracts/pricing-overrides.json`) 和英文本地化资源 (`Resources/Localization/en.lproj/Localizable.strings`)，但拥有完全独立的工程目录与更新通道。
 
 ---
 

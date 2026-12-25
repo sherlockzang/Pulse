@@ -1,7 +1,7 @@
 # Pulse for Windows — macOS v3.2.7 (Build 35) 功能对照清单
 
 > 基准版本：**Pulse macOS v3.2.7（Build 35）**，仍有差异的界面功能见第八节  
-> 目标产品：**Pulse for Windows v3.2.7-beta.1（Build 35）**  
+> 目标产品：**Pulse for Windows v3.2.8-beta.1（Build 36）**  
 > 技术栈：**C# 12 + .NET 8 + WinUI 3（Windows App SDK 1.6）+ Fluent Design（Mica / Acrylic）+ SQLite (Schema v6) + Velopack 1.2 + 原生 Win11 Widgets Board + 可选轻量原生悬浮小组件**  
 > 红线约束：零 Electron、零 Chromium、零 WebView2 主界面、零 Node.js 常驻服务、不修改现有 macOS 代码及 `appcast.xml` 更新通道。
 

@@ -11,7 +11,7 @@
   <Identity
     Name="Pulse.Windows.Widgets"
     Publisher="CN=PulseLocal"
-    Version="3.2.7.35" />
+    Version="3.2.8.36" />
 
   <Properties>
     <DisplayName>Pulse 小组件</DisplayName>
