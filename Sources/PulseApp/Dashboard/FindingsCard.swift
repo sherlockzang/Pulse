@@ -91,7 +91,7 @@ struct FindingsCard: View {
         case let .expensiveModel(model, usd, share, other, otherUSD):
             return Finding(id: advice.id, symbol: "dollarsign.arrow.circlepath",
                            text: L("\(TrendColumns.name(model)) 占估算费用的 \(percent(share))，为 \(money(usd))"),
-                           detail: L("同样的 Token 按你也在用的 \(TrendColumns.name(other)) 标价约为 \(money(otherUSD))。两者能力不同，可以考虑把简单任务交给它。"),
+                           detail: L("同样的用量换成你也在用的 \(TrendColumns.name(other))，按标价约 \(money(otherUSD))。两个模型能力不同，简单的任务可以考虑换过去。"),
                            action: L("模拟比较")) {
                 ui.simulation.source = model
                 ui.activePage = .costs

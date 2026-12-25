@@ -256,6 +256,11 @@ public struct PricingEngine: Sendable {
         Self.rule(in: datedRules(for: modelId, provider: provider), at: timestamp)
     }
 
+    /// Whether a price for the model was published. A model with only the user's own price may be an internal one that nobody can choose.
+    func hasPublishedPrice(for modelId: String) -> Bool {
+        datedRules(for: modelId, provider: nil).contains { !$0.rule.isCustom }
+    }
+
     static func rule(in rules: [DatedRule], at timestamp: Date) -> PricingRule? {
         rules.first { timestamp >= $0.start && timestamp < $0.end }?.rule
     }

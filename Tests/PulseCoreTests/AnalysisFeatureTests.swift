@@ -108,6 +108,28 @@ struct AnalysisFeatureTests {
         #expect(all.difference(all.rows[0]) == nil)
     }
 
+    @Test("Only a model with a published price is suggested instead of the most expensive one")
+    func alternative() async throws {
+        func rule(_ model: String, _ input: Double) -> PricingRule {
+            PricingRule(model: model, inputPerMTok: input, outputPerMTok: input, cacheReadPerMTok: input, cacheWritePerMTok: 0, effectiveDate: "2026-01-01", source: "test")
+        }
+        func custom(_ model: String, _ input: Double) -> CustomPricingRecord {
+            CustomPricingRecord(modelPattern: model, inputPerMTok: input, outputPerMTok: input, cacheReadPerMTok: input, effectiveDate: "2026-01-01", sourceNote: "")
+        }
+        // Codex runs codex-auto-review by itself. Nobody can choose it, and its only price is the one the user entered.
+        func suggested(_ used: [String], custom prices: [CustomPricingRecord]) async throws -> String? {
+            let engine = AnalyticsEngine(pricing: PricingEngine(builtInRules: [rule("gpt-6.3-astra", 10), rule("gpt-6.2-sol", 2)], customRules: prices), calendar: utc)
+            let store = try await makeStore(used.enumerated().map { event("\($0.offset)", "2026-12-08T1\($0.offset):00:00", model: $0.element, input: 1_000_000) })
+            let day = range("2026-12-08", "2026-12-09")
+            let report = try await engine.buildReport(store: store, startDate: day.start, endDate: day.end, isHourly: true, projectGroups: [], subscriptions: [])
+            return try await engine.cheaperAlternative(store: store, in: day, selection: UsageSelection(), projectGroups: [], report: report)?.other
+        }
+        let review = custom("codex-auto-review", 0.2)
+        #expect(try await suggested(["gpt-6.3-astra", "gpt-6.2-sol", "codex-auto-review"], custom: [review]) == "gpt-6.2-sol")
+        #expect(try await suggested(["gpt-6.3-astra", "codex-auto-review"], custom: [review]) == nil)
+        #expect(try await suggested(["gpt-6.3-astra", "gpt-6.2-sol"], custom: [custom("gpt-6.2-sol", 1)]) == "gpt-6.2-sol")
+    }
+
     @Test("Weeks start on Monday, and periods move across month and year ends")
     func periods() {
         let day = date("2026-12-23T12:00:00")

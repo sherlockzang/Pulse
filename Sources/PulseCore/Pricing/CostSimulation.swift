@@ -91,7 +91,8 @@ extension AnalyticsEngine {
         guard let top = costs.filter({ $0.value.unpricedTokens == 0 }).max(by: { ($0.value.usd, $1.key) < ($1.value.usd, $0.key) }), top.value.usd > 0 else { return nil }
         let company = ModelCompany.resolve(modelId: top.key, fallbackProvider: .doubao)
         // Only models the user already works with. Pulse cannot judge whether another one is good enough for the task.
-        let targets = costs.filter { $0.key != top.key && $0.value.unpricedTokens == 0 && $0.value.usd > 0
+        // Tools also run models of their own, such as codex-auto-review. They have no published price and cannot be chosen.
+        let targets = costs.filter { $0.key != top.key && $0.value.unpricedTokens == 0 && $0.value.usd > 0 && pricing.hasPublishedPrice(for: $0.key)
             && ModelCompany.resolve(modelId: $0.key, fallbackProvider: .doubao) == company }.map(\.key)
         guard company != .other, !targets.isEmpty else { return nil }
         let result = try await simulate(store: store, in: range, selection: selection, projectGroups: projectGroups, replacing: [top.key], targets: targets, now: now)

@@ -318,7 +318,7 @@
 "这个时段共有 %@ 个会话" = "%@ {1|session|sessions} in this range";
 "查看会话" = "View Sessions";
 "%@ 占估算费用的 %@，为 %@" = "%@ makes up %@ of the estimated cost: %@";
-"同样的 Token 按你也在用的 %@ 标价约为 %@。两者能力不同，可以考虑把简单任务交给它。" = "At the list price of %@, which you also use, the same tokens would be about %@. The two differ in ability. Consider giving it the simpler tasks.";
+"同样的用量换成你也在用的 %@，按标价约 %@。两个模型能力不同，简单的任务可以考虑换过去。" = "At the list price of %@, which you also use, the same tokens would be about %@. The two differ in ability. Consider giving it the simpler tasks.";
 "模拟比较" = "Compare in Simulator";
 "%@ 次调用超过长上下文门槛，按更高单价估算" = "%@ {1|call|calls} went past the long-context threshold and {1|is|are} estimated at a higher price";
 "比普通单价多约 %@。及时压缩上下文或另开会话，可以避免越过门槛。" = "About %@ more than at the normal price. Compacting the context in time, or starting a new session, avoids crossing the threshold.";
