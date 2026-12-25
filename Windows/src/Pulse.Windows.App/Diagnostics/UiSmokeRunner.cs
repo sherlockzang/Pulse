@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Pulse.Core.Aggregation;
@@ -21,7 +22,8 @@ namespace Pulse.Windows.App.Diagnostics;
 /// <summary>
 /// Real live WinUI 3 GUI smoke runner executed via `Pulse.exe --ui-smoke-test`.
 /// Instantiates MainWindow, QuickPanelWindow, SettingsWindow, and all 6 FloatingWidgetWindows
-/// against an isolated temp PULSE_DATA_DIR with zero network calls and zero modal dialogs.
+/// against an isolated temp PULSE_DATA_DIR with zero network calls. The only dialog it opens is
+/// the confirmation before clearing data, which it also answers.
 /// Any unhandled exception or failed UI assertion fails the process with exit code 1.
 /// </summary>
 public static class UiSmokeRunner
@@ -107,6 +109,38 @@ public static class UiSmokeRunner
         {
             if (w?.Content is FrameworkElement fe)
                 fe.UpdateLayout();
+        }
+
+        async Task<bool> WaitUntilAsync(Func<Task<bool>> done, int timeoutMs = 4000)
+        {
+            for (var waited = 0; waited < timeoutMs; waited += 50)
+            {
+                if (await done()) return true;
+                await PumpAsync(50);
+            }
+            return await done();
+        }
+
+        static ContentDialog? OpenDialog(Window w) => w.Content?.XamlRoot is { } root
+            ? VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault()
+            : null;
+
+        // Clicks the real button on the diagnostics tab and returns the dialog it opens, if any.
+        async Task<ContentDialog?> ClickClearDataAsync(MainWindow w, string name)
+        {
+            w.Navigate("insights", null);
+            w.ViewState.InsightsTabIndex = 2;
+            await PumpAsync(150);
+            w.ForceRenderNow();
+            FlushLayout(w);
+            var button = FindDescendant<Button>(w.PageHostContent, b => b.Name == InsightsPage.ClearDataButtonName);
+            Assert(button is not null, $"{name}.button_found");
+            if (button is null) return null;
+            new ButtonAutomationPeer(button).Invoke();
+            await WaitUntilAsync(() => Task.FromResult(OpenDialog(w) is not null));
+            var dialog = OpenDialog(w);
+            Assert(dialog is { DefaultButton: ContentDialogButton.Close }, $"{name}.asks_first");
+            return dialog;
         }
 
         try
@@ -304,6 +338,15 @@ public static class UiSmokeRunner
                 FlushLayout(mainWin);
                 Assert(true, $"c{cycle}.insights.all_tabs");
 
+                // Clearing data asks first, and closing the dialog keeps everything
+                var eventsBefore = await state.Store.EventCountAsync();
+                var clearDialog = await ClickClearDataAsync(mainWin, $"c{cycle}.insights.clear");
+                clearDialog?.Hide();
+                Assert(await WaitUntilAsync(() => Task.FromResult(OpenDialog(mainWin) is null)), $"c{cycle}.insights.clear.dialog_closed");
+                await PumpAsync(150);
+                var eventsAfter = await state.Store.EventCountAsync();
+                Assert(eventsBefore > 0 && eventsAfter == eventsBefore, $"c{cycle}.insights.clear.cancel_keeps_data", $"before={eventsBefore}, after={eventsAfter}");
+
                 // Recap: Week/Month/Year, dark/light card, live signature, real RenderTargetBitmap check
                 mainWin.Navigate("recap", null);
                 foreach (var period in RecapPeriodExtensions.All)
@@ -415,6 +458,14 @@ public static class UiSmokeRunner
                 MemoryReclaimer.ReleaseUnusedMemory();
                 SnapMem($"c{cycle}_after_widgets_gc");
             }
+
+            // Confirming does clear. Last, because it removes the seeded data.
+            var confirmDialog = await ClickClearDataAsync(mainWin, "final.clear");
+            var confirmButton = FindDescendant<Button>(confirmDialog, b => b.Name == "PrimaryButton");
+            Assert(confirmButton is not null, "final.clear.confirm_button_found");
+            if (confirmButton is not null) new ButtonAutomationPeer(confirmButton).Invoke();
+            Assert(await WaitUntilAsync(async () => await state.Store.EventCountAsync() == 0), "final.clear.confirm_clears_data");
+            await PumpAsync(200);
 
             mainWin.Close();
             setWin.Close();

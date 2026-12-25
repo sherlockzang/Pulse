@@ -10,6 +10,8 @@ namespace Pulse.Windows.App.Views.Dashboard;
 
 public static class InsightsPage
 {
+    public const string ClearDataButtonName = "ClearDataButton";
+
     public static UIElement Build(
         PulseAppState state,
         DashboardViewState view,
@@ -136,10 +138,16 @@ public static class InsightsPage
             orBtn.Click += (_, _) => _ = state.SyncOpenRouterPricingAsync();
             var fxBtn = new Button { Content = PulseLocalization.L("同步实时汇率") };
             fxBtn.Click += (_, _) => _ = state.SyncExchangeRatesAsync();
-            var clearBtn = new Button { Content = PulseLocalization.L("清除 Pulse 数据") };
+            var clearBtn = new Button { Name = ClearDataButtonName, Content = PulseLocalization.L("清除 Pulse 数据") };
             clearBtn.Click += async (_, _) =>
             {
-                try { await state.Store.ClearAllPulseDataAsync(); await state.LoadCachedStateAsync(); }
+                try
+                {
+                    // Anything but the explicit choice keeps the data, including Esc and a dialog that cannot be shown.
+                    if (await BuildClearDataDialog(state, clearBtn.XamlRoot).ShowAsync() != ContentDialogResult.Primary) return;
+                    await state.Store.ClearAllPulseDataAsync();
+                    await state.LoadCachedStateAsync();
+                }
                 catch { /* Keep existing UI state visible if clear fails */ }
             };
             actions.Children.Add(orBtn);
@@ -154,4 +162,20 @@ public static class InsightsPage
 
         return root;
     }
+
+    /// <summary>Asks before the history, custom prices, project groups and subscriptions are deleted. Enter cancels.</summary>
+    private static ContentDialog BuildClearDataDialog(PulseAppState state, XamlRoot xamlRoot) => new()
+    {
+        XamlRoot = xamlRoot,
+        RequestedTheme = DashboardControls.IsDark(state) ? ElementTheme.Dark : ElementTheme.Light,
+        Title = PulseLocalization.L("确认清除全部 Pulse 历史统计与缓存？"),
+        Content = new TextBlock
+        {
+            Text = PulseLocalization.L("将删除 Pulse 保存的用量与额度历史、自定义价格、项目分组和订阅，无法撤销。各工具自己的日志不受影响，仍在本机的日志会在下次同步时重新读取。"),
+            TextWrapping = TextWrapping.Wrap
+        },
+        PrimaryButtonText = PulseLocalization.L("清除 Pulse 数据"),
+        CloseButtonText = PulseLocalization.L("取消"),
+        DefaultButton = ContentDialogButton.Close
+    };
 }
