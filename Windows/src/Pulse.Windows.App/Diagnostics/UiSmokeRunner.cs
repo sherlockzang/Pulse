@@ -467,20 +467,13 @@ public static class UiSmokeRunner
                     FlushLayout(mainWin);
                     return CountDescendants<TextBlock>(mainWin.SidebarQuotaCard, tb => tb.Text == name) == 1;
                 }
-                string DescribeCard()
-                {
-                    var card = (Button)mainWin.SidebarQuotaCard;
-                    var built = (card.Content as Grid)?.Children.OfType<TextBlock>().Select(t => t.Text) ?? [$"{card.Content}"];
-                    var hidden = new List<string>();
-                    NavigationView? nav = null;
-                    for (DependencyObject? e = card; e is not null; e = VisualTreeHelper.GetParent(e))
-                    {
-                        if (e is UIElement { Visibility: Visibility.Collapsed } u) hidden.Add($"{u.GetType().Name}:{(u as FrameworkElement)?.Name}");
-                        nav ??= e as NavigationView;
-                    }
-                    return $"built=[{string.Join("|", built)}], drawn={CountDescendants<TextBlock>(card, _ => true)}, children={VisualTreeHelper.GetChildrenCount(card)}, " +
-                        $"size={card.ActualWidth}x{card.ActualHeight}, loaded={card.IsLoaded}, collapsed=[{string.Join("|", hidden)}], pane={nav?.IsPaneOpen}/{nav?.DisplayMode}, tracked={string.Join("|", state.TrackedQuotaProviders)}";
-                }
+                string DescribeCard() => string.Join("|", ((mainWin.SidebarQuotaCard as Button)?.Content as Grid)?.Children.OfType<TextBlock>().Select(t => t.Text) ?? ["no rows"]);
+
+                // The quotas link above refreshed for real. Nobody is signed in to Codex on a test machine, which removes its quota.
+                Assert(await WaitUntilAsync(() => Task.FromResult(!state.IsRefreshing), 15_000), $"c{cycle}.sidebar.refresh_finished");
+                state.QuotaStates[ProviderId.Codex] = new ProviderQuotaState(
+                    ProviderId.Codex, new ProviderHealthRecord(ProviderId.Codex, ProviderHealthStatus.Normal, "wham"),
+                    [new QuotaWindowSnapshot(ProviderId.Codex, "acct-1", "codex", "Codex", "session", "5 小时", 300, 74, 26, DateTimeOffset.Now.AddHours(4), "Pro 200", null, null, null, null, "wham", DateTimeOffset.Now)]);
                 var claude = ProviderId.Claude.DisplayName();
                 Assert(HasQuotaRow("Codex") && HasQuotaRow("AG · Gemini") && HasQuotaRow(claude), $"c{cycle}.sidebar.quota_rows", DescribeCard());
                 state.Preferences.TrackedProviders = tracked.Where(p => p != ProviderId.Claude.ToIdString()).ToList();
