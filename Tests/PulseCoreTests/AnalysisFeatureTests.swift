@@ -319,6 +319,56 @@ struct UsageHeadlineTests {
         #expect(Set(report.projects.map(\.headline)) == ["app", "other"])
     }
 
+    @Test("The projects behind a change go by the same names, and the default folder counts as usage without a project")
+    func growthNames() async throws {
+        let app = "/Users/me/myproject/work/app"
+        let store = try await makeStore([
+            event("1", "2026-12-20T01:00:00", provider: .deepseek, project: harness, input: 500), event("2", "2026-12-20T02:00:00", input: 40),
+            event("3", "2026-12-20T03:00:00", project: app, input: 300), event("4", "2026-12-20T04:00:00", project: "/Users/me/apex44", input: 200),
+            event("5", "2026-12-20T05:00:00", project: "/Users/me/other/src", input: 100)
+        ])
+        func projects(_ groups: [ProjectGroup]) async throws -> [GrowthAnalysis.Shift] {
+            let day = DateInterval(start: date("2026-12-20T00:00:00"), end: date("2026-12-21T00:00:00"))
+            let profile = try await AnalyticsEngine(pricing: prices, calendar: utc).profile(store: store, in: day, selection: UsageSelection(), projectGroups: groups)
+            return GrowthAnalysis(before: UsageProfile(), after: profile).projects
+        }
+        let plain = try await projects([])
+        #expect(plain.map(\.name) == [L("未归类用量"), "myproject", "apex44", "other"])
+        #expect(plain.map(\.change) == [540, 300, 200, 100])
+        #expect(plain.map(\.fullName) == [L("未归类用量"), app, "/Users/me/apex44", "/Users/me/other/src"])
+        let grouped = try await projects([ProjectGroup(id: "g", displayName: "日常问答", paths: [harness]), ProjectGroup(id: "h", displayName: "src", paths: ["/Users/me/other/src"])])
+        #expect(grouped.map(\.name) == ["日常问答", "myproject", "apex44", "src", L("未归类用量")])
+    }
+
+    @Test("A recap and the advice about one large session use these names too")
+    func recapAndAdviceNames() async throws {
+        let app = "/Users/me/myproject/work/app", engine = AnalyticsEngine(pricing: prices, calendar: utc)
+        func store(largest path: String?) async throws -> PulseSQLiteStore {
+            try await makeStore([event("1", "2026-12-20T01:00:00", provider: .deepseek, session: "big", project: path, input: 900),
+                                 event("2", "2026-12-20T02:00:00", session: "s2", project: app, input: 300), event("3", "2026-12-20T03:00:00", session: "s3", project: "/Users/me/apex44", input: 200),
+                                 event("4", "2026-12-20T04:00:00", session: "s4", input: 100)])
+        }
+        let month = RecapPeriod.month.interval(containing: date("2026-12-20T00:00:00"), calendar: utc)
+        func recap(_ groups: [ProjectGroup]) async throws -> [UsageRecap.Ranked] {
+            try #require(try await engine.buildRecap(store: try await store(largest: harness), period: .month, interval: month, firstDay: "2026-12-01",
+                                                     projectGroups: groups, now: date("2026-12-21T00:00:00"))).projects
+        }
+        let plain = try await recap([])
+        #expect(plain.map(\.name) == ["myproject", "apex44"])
+        #expect(plain.map(\.fullName) == [app, "/Users/me/apex44"])
+        #expect(plain.first?.share == 0.2)      // still of everything in the period
+        #expect(try await recap([ProjectGroup(id: "g", displayName: "日常问答", paths: [harness])]).map(\.name) == ["日常问答", "myproject", "apex44"])
+
+        func advised(_ path: String?) async throws -> String? {
+            let report = try await engine.buildReport(store: try await store(largest: path), startDate: month.start, endDate: month.end, isHourly: false, projectGroups: [], subscriptions: [])
+            for case let .dominantSession(_, project, _, _) in UsageAdvice.find(report: report, scan: SessionScan(report.sessions), profile: nil, alternative: nil) { return project }
+            return nil
+        }
+        #expect(try await advised(harness) == "DeepSeek")
+        #expect(try await advised(nil) == "DeepSeek")
+        #expect(try await advised(app) == "myproject")
+    }
+
     @Test("A session without a project goes by its tool")
     func sessionWithoutProject() {
         #expect(session(.deepseek, harness).headline == "DeepSeek")

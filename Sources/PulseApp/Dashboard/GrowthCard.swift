@@ -75,7 +75,7 @@ struct GrowthCard: View {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(list.prefix(4)) { item in
                 HStack(spacing: 8) {
-                    Text(name(item.name)).lineLimit(1).truncationMode(.middle).help(item.name)
+                    Text(name(item.name)).lineLimit(1).truncationMode(.middle).help(item.fullName)
                     if item.isNew { tag(L("新增")) }
                     if item.isGone { tag(L("未再使用")) }
                     Spacer(minLength: 8)

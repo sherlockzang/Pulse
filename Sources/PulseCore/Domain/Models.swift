@@ -2353,7 +2353,7 @@ extension QuotaWindowSnapshot {
 }
 
 /// Reads a project folder the way a person would name it.
-private enum ProjectFolder {
+enum ProjectFolder {
     private static let generic: Set<String> = ["app", "work", "src", "source", "repo", "code", "project", "workspace"]
     private static let shared: Set<String> = ["documents", "desktop", "downloads", "developer", "projects", "codex"]
 

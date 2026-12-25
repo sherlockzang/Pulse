@@ -50,6 +50,8 @@ public struct UsageRecap: Equatable, Sendable {
         public let name: String
         public let tokens: Int64
         public let share: Double
+        /// The folder of a project that is not in a group, because two of them can share a name.
+        public var fullName: String { ProjectChoice(id: id, displayName: name).menuLabel }
     }
 
     public let period: RecapPeriod
@@ -139,7 +141,7 @@ public struct UsageRecap: Equatable, Sendable {
         models = ranked(byModel)
         modelCount = byModel.values.count { $0.tokens > 0 }
         tools = ranked(Dictionary(uniqueKeysWithValues: report.providerShares.map { ($0.provider.rawValue, (name: $0.provider.displayName, tokens: $0.totalTokens)) }))
-        projects = ranked(Dictionary(uniqueKeysWithValues: report.projects.filter { !$0.isUnclassified }.map { ($0.id, (name: $0.displayName, tokens: $0.totalTokens)) }))
+        projects = ranked(Dictionary(uniqueKeysWithValues: report.projects.filter(\.isChosenProject).map { ($0.id, (name: $0.headline, tokens: $0.totalTokens)) }))
         self.previous = previous
     }
 }

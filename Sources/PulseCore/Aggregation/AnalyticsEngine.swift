@@ -188,14 +188,15 @@ public struct AnalyticsEngine: Sendable {
                         projectGroups: [ProjectGroup]) async throws -> UsageProfile {
         var groups: [String: ProjectGroup] = [:]
         for group in projectGroups { for path in group.paths { groups[path] = group } }
-        var prices = PriceBook(pricing), profile = UsageProfile()
+        var prices = PriceBook(pricing), profile = UsageProfile(), projects: [String: (id: String, name: String)] = [:]
         try await store.streamUsageEvents(from: range.start, to: range.end, providers: selection.provider.map { [$0] }) { event in
             let path = event.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let group = groups[path]
             guard selection.includes(event, group: group) else { return }
             let price = prices.price(event)
-            let project = group.map { (id: "group:\($0.id)", name: $0.displayName) }
-                ?? (path.isEmpty ? (id: "__unclassified__", name: L("未归类用量")) : (id: "path:\(path)", name: (path as NSString).lastPathComponent))
+            let project = projects[path] ?? group.map { (id: "group:\($0.id)", name: $0.displayName) }
+                ?? (path.isEmpty || ProjectFolder.isDefault(path) ? (id: "__unclassified__", name: L("未归类用量")) : (id: "path:\(path)", name: ProjectFolder.name(path)))
+            projects[path] = project
             profile.add(event, price: price, surcharge: prices.longContextSurcharge(event, price: price), project: project)
         }
         return profile

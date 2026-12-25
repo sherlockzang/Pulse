@@ -77,6 +77,8 @@ public struct GrowthAnalysis: Equatable, Sendable {
         public let name: String
         public let before: ModelUse
         public let after: ModelUse
+        /// The folder of a project that is not in a group, because two of them can share a name.
+        public var fullName: String { ProjectChoice(id: id, displayName: name).menuLabel }
         public var change: Int64 { after.tokens - before.tokens }
         public var isNew: Bool { before.tokens == 0 && after.tokens > 0 }
         public var isGone: Bool { before.tokens > 0 && after.tokens == 0 }
@@ -211,7 +213,7 @@ public enum UsageAdvice: Equatable, Sendable, Identifiable {
         let large = report.sessions.filter { scan.contains($0, .largeCalls) }
         if !large.isEmpty { found.append(.largeCalls(sessions: large.count, tokens: large.reduce(0) { $0 + $1.totalTokens })) }
         if report.sessions.count >= 4, let top = report.sessions.first, Double(top.totalTokens) >= Double(total) * 0.25 {
-            found.append(.dominantSession(id: top.id, project: top.projectDisplayName, tokens: top.totalTokens, share: Double(top.totalTokens) / Double(total)))
+            found.append(.dominantSession(id: top.id, project: top.headline, tokens: top.totalTokens, share: Double(top.totalTokens) / Double(total)))
         }
         if report.cost.unpricedTokens > 0 {
             found.append(.unpriced(models: report.cost.unpricedModels, share: Double(report.cost.unpricedTokens) / Double(total)))

@@ -149,7 +149,7 @@ private struct RecapPage: View {
                 ForEach(list) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text(name(item.name)).lineLimit(1).truncationMode(.middle).help(item.name)
+                            Text(name(item.name)).lineLimit(1).truncationMode(.middle).help(item.fullName)
                             Spacer(minLength: 6)
                             Text(amount(item.tokens)).fontWeight(.medium)
                             Text(item.share.formatted(.percent.precision(.fractionLength(0)))).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
