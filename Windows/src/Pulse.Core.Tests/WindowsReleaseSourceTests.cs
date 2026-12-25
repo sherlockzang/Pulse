@@ -83,7 +83,8 @@ public sealed class WindowsReleaseSourceTests
     private static IEnumerable<(string, string[])> Mac(int count) =>
         Enumerable.Range(0, count).Select(i => ($"v4.0.{count - i}", new[] { "Pulse.dmg", "Pulse.zip" }));
 
-    private static (string, string[]) Windows(string version, string channel = Beta) => ($"win-v{version}", ["Setup.exe", $"releases.{channel}.json"]);
+    private static (string, string[]) Windows(string version, string channel = Beta) =>
+        ($"win-v{version}", ["Setup.exe", $"releases.{channel}.json", $"Pulse-{version}-full.nupkg", $"Pulse-{version}-delta.nupkg"]);
 
     private static async Task<string[]> VersionsAsync(IUpdateSource source, string channel = Beta) =>
         (await source.GetReleaseFeed(NullVelopackLogger.Instance, "Pulse", channel)).Assets.Where(a => a.Type == VelopackAssetType.Full).Select(a => a.Version.ToString()).ToArray();
