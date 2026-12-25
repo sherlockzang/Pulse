@@ -266,8 +266,9 @@ public sealed class AnalyticsEngine
 
         var company = ModelCompanyExtensions.Classify(top.Key, null);
         if (company == ModelCompany.Other) return null;
+        // Tools also run models of their own, such as codex-auto-review. They have no published price and cannot be chosen.
         var targets = costs
-            .Where(kv => kv.Key != top.Key && kv.Value.UnpricedTokens == 0 && kv.Value.Usd > 0
+            .Where(kv => kv.Key != top.Key && kv.Value.UnpricedTokens == 0 && kv.Value.Usd > 0 && Pricing.HasPublishedPrice(kv.Key)
                          && ModelCompanyExtensions.Classify(kv.Key, null) == company)
             .Select(kv => kv.Key).ToList();
         if (targets.Count == 0) return null;

@@ -30,6 +30,9 @@ public sealed class QuickPanelWindow : Window
 {
     private const int GwlExStyle = -20;
     private const int WsExToolWindow = 0x00000080;
+    private const double PanelWidth = 400;
+    public const double PanelMinHeight = 220;
+    public const double PanelMaxHeight = 620;
 
     private readonly PulseAppState _state;
     private readonly Action<string, ProviderId?> _openDashboard;
@@ -37,6 +40,9 @@ public sealed class QuickPanelWindow : Window
     private readonly Func<bool> _isShuttingDown;
     private readonly StackPanel _cardsHost = new() { Spacing = 10 };
     private readonly ScrollViewer _cardsScroll;
+    private readonly Border _frame;
+    /// <summary>Holds the cards of a tab only while they are measured.</summary>
+    private readonly StackPanel _sample = new();
     private readonly Border _serviceAlertBadge = new();
     private readonly TextBlock _serviceAlertText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _statusText = new() { FontSize = 11, Opacity = 0.72 };
@@ -51,6 +57,8 @@ public sealed class QuickPanelWindow : Window
     private DateTimeOffset _lastDeactivatedUtc = DateTimeOffset.MinValue;
     private ProviderId? _expandedProvider;
     private bool _dirty = true;
+    private bool _fitQueued;
+    private POINT _anchor;
 
     public QuickPanelWindow(PulseAppState state, Action<string, ProviderId?> openDashboard, Action openSettings, Func<bool> isShuttingDown)
     {
@@ -166,6 +174,9 @@ public sealed class QuickPanelWindow : Window
         };
         Grid.SetRow(_cardsScroll, 2);
         root.Children.Add(_cardsScroll);
+        var sampleHost = new Canvas { Opacity = 0, IsHitTestVisible = false, Children = { _sample } };
+        Grid.SetRow(sampleHost, 2);
+        root.Children.Add(sampleHost);
 
         // Footer
         var footer = new Grid { ColumnSpacing = 8, Padding = new Thickness(2, 6, 2, 0) };
@@ -220,14 +231,14 @@ public sealed class QuickPanelWindow : Window
         Grid.SetRow(footer, 3);
         root.Children.Add(footer);
 
-        var frame = new Border
+        _frame = new Border
         {
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
             BorderBrush = ResolveBrush("SurfaceStrokeColorFlyoutBrush", Color.FromArgb(64, 128, 128, 128)),
             Child = root
         };
-        Content = frame;
+        Content = _frame;
 
         Activated += (_, e) =>
         {
@@ -301,24 +312,81 @@ public sealed class QuickPanelWindow : Window
             _dirty = false;
         }
 
-        GetCursorPos(out var pt);
-        var display = DisplayArea.GetFromPoint(new PointInt32(pt.X, pt.Y), DisplayAreaFallback.Primary);
-        var work = display.WorkArea;
-        var scale = GetMonitorScaleAtPoint(pt);
-        var maxCards = Math.Clamp(Math.Max(_state.TrackedQuotaProviders.Count, _state.TrackedUsageProviders.Count), 1, 4);
-        var logicalHeight = Math.Clamp(165 + maxCards * 124, 360, 620);
-        var widthPx = Math.Min((int)(400 * scale), Math.Max(200, work.Width - 16));
-        var heightPx = Math.Min((int)(logicalHeight * scale), Math.Max(240, work.Height - 24));
-
-        var maxX = Math.Max(work.X + 8, work.X + work.Width - widthPx - 8);
-        var maxY = Math.Max(work.Y + 8, work.Y + work.Height - heightPx - 8);
-        var x = Math.Clamp(pt.X - widthPx / 2, work.X + 8, maxX);
-        var y = Math.Clamp(work.Y + work.Height - heightPx - 10, work.Y + 8, maxY);
-
-        AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
+        GetCursorPos(out _anchor);
+        Fit();
         AppWindow.Show();
         SetForegroundWindow(WindowNative.GetWindowHandle(this));
         Activate();
+        QueueFit(); // The first time, the controls get their final size only once they are on screen.
+    }
+
+    /// <summary>Makes the panel as tall as its cards. The bottom edge stays next to the taskbar.</summary>
+    private void Fit()
+    {
+        var work = DisplayArea.GetFromPoint(new PointInt32(_anchor.X, _anchor.Y), DisplayAreaFallback.Primary).WorkArea;
+        var scale = GetMonitorScaleAtPoint(_anchor);
+        var widthPx = Math.Min((int)(PanelWidth * scale), Math.Max(200, work.Width - 16));
+        var border = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
+        var heightPx = Math.Min((int)Math.Ceiling(MeasureHeight(widthPx / scale) * scale) + border, Math.Max(240, work.Height - 24));
+
+        var maxX = Math.Max(work.X + 8, work.X + work.Width - widthPx - 8);
+        var maxY = Math.Max(work.Y + 8, work.Y + work.Height - heightPx - 8);
+        var x = Math.Clamp(_anchor.X - widthPx / 2, work.X + 8, maxX);
+        var y = Math.Clamp(work.Y + work.Height - heightPx - 10, work.Y + 8, maxY);
+
+        if (AppWindow.Position.X == x && AppWindow.Position.Y == y && AppWindow.Size.Width == widthPx && AppWindow.Size.Height == heightPx) return;
+        AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
+    }
+
+    /// <summary>A refresh can add or remove lines while the panel is open. One pass covers all changes made until it runs.</summary>
+    private void QueueFit()
+    {
+        if (_fitQueued) return;
+        _fitQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _fitQueued = false;
+            if (AppWindow.IsVisible) Fit();
+        });
+    }
+
+    private double MeasureHeight(double width)
+    {
+        _frame.Measure(new global::Windows.Foundation.Size(width, double.PositiveInfinity));
+        var chrome = _frame.DesiredSize.Height - _cardsScroll.DesiredSize.Height;
+        _frame.InvalidateMeasure(); // The next layout pass uses the real size of the window again.
+        return Math.Clamp(Math.Ceiling(chrome + MeasureCards(width)), PanelMinHeight, PanelMaxHeight);
+    }
+
+    /// <summary>The height of the taller tab with every card collapsed, so that switching tabs does not move the buttons.</summary>
+    private double MeasureCards(double width)
+    {
+        var expanded = _expandedProvider;
+        _expandedProvider = null;
+        try
+        {
+            var tallest = 0.0;
+            foreach (var todayMode in new[] { false, true })
+            {
+                FillCards(_sample, todayMode);
+                _sample.Measure(new global::Windows.Foundation.Size(width - 30, double.PositiveInfinity)); // Padding and border of the panel
+                tallest = Math.Max(tallest, _sample.DesiredSize.Height);
+            }
+            return tallest;
+        }
+        finally
+        {
+            _sample.Children.Clear();
+            _expandedProvider = expanded;
+        }
+    }
+
+    /// <summary>The height of the panel, of the room for the cards and of the cards of the taller tab.</summary>
+    public (double Panel, double Room, double Cards) FitForTest()
+    {
+        Fit();
+        _frame.UpdateLayout();
+        var scale = GetMonitorScaleAtPoint(_anchor);
+        return (AppWindow.ClientSize.Height / scale, ((Grid)_frame.Child).RowDefinitions[2].ActualHeight, MeasureCards(AppWindow.ClientSize.Width / scale));
     }
 
     private void SwitchTab(bool todayMode)
@@ -393,20 +461,29 @@ public sealed class QuickPanelWindow : Window
         }
         else _updatePill.Visibility = Visibility.Collapsed;
 
-        _cardsHost.Spacing = _state.Preferences.TrayDensityEnum switch
+        FillCards(_cardsHost, todayMode);
+        if (AppWindow.IsVisible) QueueFit();
+    }
+
+    private void FillCards(StackPanel host, bool todayMode)
+    {
+        var showRem = _state.Preferences.ShowRemainingMode;
+        var pinnedOnly = _state.Preferences.QuickPanelPinnedOnly;
+        var now = DateTimeOffset.Now;
+        host.Spacing = _state.Preferences.TrayDensityEnum switch
         {
             TrayDisplayDensity.Minimal => 6,
             TrayDisplayDensity.Compact => 8,
             _ => 10
         };
-        _cardsHost.Children.Clear();
+        host.Children.Clear();
         var list = todayMode ? _state.TrackedUsageProviders : _state.TrackedQuotaProviders;
         if (pinnedOnly)
             list = list.Where(p => _state.Preferences.TrayVisibleProviders.Contains(p.ToIdString())).ToList();
 
         if (list.Count == 0)
         {
-            _cardsHost.Children.Add(new TextBlock
+            host.Children.Add(new TextBlock
             {
                 Text = pinnedOnly ? PulseLocalization.L("没有常显工具，点击右上角图钉切换全部") : (todayMode ? PulseLocalization.L("还没有追踪工具") : PulseLocalization.L("暂无订阅额度（切换至「今日用量」查看按量工具）")),
                 FontSize = 12,
@@ -419,10 +496,10 @@ public sealed class QuickPanelWindow : Window
         }
 
         foreach (var pid in list)
-            _cardsHost.Children.Add(BuildProviderCard(pid, todayMode, showRem, now));
+            host.Children.Add(BuildProviderCard(pid, todayMode, showRem, now));
 
         if (todayMode && _state.TodaySummary.TotalTokens > 0)
-            _cardsHost.Children.Insert(0, BuildTodayOverviewCard(now));
+            host.Children.Insert(0, BuildTodayOverviewCard(now));
     }
 
     private Border BuildTodayOverviewCard(DateTimeOffset now)

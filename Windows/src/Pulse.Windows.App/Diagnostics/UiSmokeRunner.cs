@@ -457,6 +457,42 @@ public static class UiSmokeRunner
                 await PumpAsync(80);
                 MemoryReclaimer.ReleaseUnusedMemory();
                 SnapMem($"c{cycle}_after_widgets_gc");
+
+                var tracked = state.Preferences.TrackedProviders;
+
+                // Sidebar: a row for every tracked tool with a percentage, not only Codex and Antigravity
+                bool HasQuotaRow(string name)
+                {
+                    mainWin.ForceRenderNow();
+                    FlushLayout(mainWin);
+                    return CountDescendants<TextBlock>(mainWin.SidebarQuotaCard, tb => tb.Text == name) == 1;
+                }
+                var claude = ProviderId.Claude.DisplayName();
+                Assert(HasQuotaRow("Codex") && HasQuotaRow("AG · Gemini") && HasQuotaRow(claude), $"c{cycle}.sidebar.quota_rows");
+                state.Preferences.TrackedProviders = tracked.Where(p => p != ProviderId.Claude.ToIdString()).ToList();
+                Assert(!HasQuotaRow(claude) && HasQuotaRow("Codex"), $"c{cycle}.sidebar.untracked_tool_hidden");
+                state.Preferences.TrackedProviders = tracked;
+
+                // Quick panel: as tall as its cards, so neither blank space below them nor a needless scroll bar
+                quickPanel.ToggleNearCursor();
+                await PumpAsync(250);
+                async Task<double> AssertFitsAsync(string name)
+                {
+                    quickPanel.RenderForTest();
+                    await PumpAsync(150);
+                    var fit = quickPanel.FitForTest();
+                    Assert((fit.Room - fit.Cards <= 3 || fit.Panel <= QuickPanelWindow.PanelMinHeight + 1)
+                           && (fit.Cards - fit.Room <= 3 || fit.Panel >= QuickPanelWindow.PanelMaxHeight - 1), name, $"{fit}");
+                    return fit.Panel;
+                }
+                var allTools = await AssertFitsAsync($"c{cycle}.quickpanel.fits_all_tools");
+                state.Preferences.TrackedProviders = [ProviderId.Codex.ToIdString()];
+                var oneTool = await AssertFitsAsync($"c{cycle}.quickpanel.fits_one_tool");
+                Assert(oneTool < allTools - 50, $"c{cycle}.quickpanel.shrinks_with_content", $"all={allTools}, one={oneTool}");
+                state.Preferences.TrackedProviders = tracked;
+                var restored = await AssertFitsAsync($"c{cycle}.quickpanel.fits_after_growing");
+                Assert(Math.Abs(restored - allTools) <= 1, $"c{cycle}.quickpanel.grows_with_content", $"all={allTools}, restored={restored}");
+                quickPanel.HidePanel();
             }
 
             // Confirming does clear. Last, because it removes the seeded data.

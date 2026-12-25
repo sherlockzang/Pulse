@@ -170,7 +170,7 @@ public sealed class UsageRecap
             bars,
             Rank(byModel),
             Rank(report.ProviderShares.Select(p => (p.Provider.ToIdString(), p.Provider.DisplayName(), p.TotalTokens))),
-            Rank(report.Projects.Where(p => !p.IsUnclassified).Select(p => (p.Id, p.DisplayName, p.TotalTokens))),
+            Rank(report.Projects.Where(p => p.IsChosenProject).Select(p => (p.Id, p.Headline, p.TotalTokens))),
             byModel.Count(m => m.Item3 > 0),
             previous);
     }

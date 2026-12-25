@@ -381,6 +381,10 @@ public sealed class PricingEngine
         return outList;
     }
 
+    /// <summary>Whether a price for the model was published. A model with only the user's own price may be an internal one that nobody can choose.</summary>
+    internal bool HasPublishedPrice(string modelId) =>
+        NormalizedCandidates(modelId).Any(c => (_builtInIndex.TryGetValue(c, out var rules) && rules.Count > 0) || _openRouterIndex.ContainsKey(c));
+
     public PricingRule? ResolveRule(string modelId, ProviderId? provider, DateTimeOffset at) =>
         PickRule(DatedRulesFor(modelId, provider), at);
 

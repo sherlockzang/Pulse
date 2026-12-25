@@ -609,6 +609,9 @@ public sealed record ProviderHealthRecord(
     string? ErrorMessage = null,
     string? DiagnosticsJson = null);
 
+/// <summary>The 5-hour and weekly windows of a tool's main quota, for places with room for one line per tool.</summary>
+public sealed record QuotaSummary(QuotaWindowSnapshot? Session, QuotaWindowSnapshot? Weekly);
+
 public sealed record ProviderQuotaState(
     ProviderId Provider,
     ProviderHealthRecord Health,
@@ -618,6 +621,26 @@ public sealed record ProviderQuotaState(
         !Provider.ShowsQuota()
             ? []
             : Windows.Where(w => !w.IsEmptyPool).OrderBy(w => w.PresentationOrder).ToList();
+
+    /// <summary>
+    /// The main quota in one line, or null when neither percentage is known. The limit of a single model,
+    /// such as Sonnet or Spark, never stands in for the tool's own.
+    /// </summary>
+    public QuotaSummary? SummaryWindows(string antigravityPool)
+    {
+        var known = DisplayWindows.Where(w => w.EffectiveRemainingPercent.HasValue).ToList();
+        var pool = Provider switch
+        {
+            ProviderId.Codex => "codex",
+            ProviderId.Claude => "claude",
+            ProviderId.Antigravity => antigravityPool,
+            _ => known.FirstOrDefault()?.PoolId
+        };
+        // A credit gateway calls its daily budget "session".
+        var session = Provider == ProviderId.CustomCredits ? null : known.FirstOrDefault(w => w.PoolId == pool && w.WindowId == "session");
+        var weekly = known.FirstOrDefault(w => w.PoolId == pool && w.WindowId == "weekly");
+        return session is null && weekly is null ? null : new QuotaSummary(session, weekly);
+    }
 
     /// <summary>Account-level single-balance Codex reset card accessor (never summed across pools/windows).</summary>
     public QuotaWindowSnapshot? ResetCardWindow =>
@@ -1072,6 +1095,12 @@ public sealed record ProjectSummary(
 {
     public ProjectChoice Choice => new(Id, DisplayName);
 
+    /// <summary>False for usage without a project, including the folder a tool uses when none is chosen.</summary>
+    public bool IsChosenProject => !IsUnclassified && (IsGrouped || !Paths.All(ProjectFolder.IsDefault));
+
+    /// <summary>A short name that tells the project apart. The name of a project group is the user's own.</summary>
+    public string Headline => !IsGrouped && Paths.Count > 0 ? ProjectFolder.Name(Paths[0]) : DisplayName;
+
     public string CostLabel(CurrencyCode currency, IReadOnlyDictionary<CurrencyCode, double>? fxRates)
     {
         if (EventCount > 0 && UnpricedEvents >= EventCount) return PulseLocalization.L("未定价");
@@ -1120,6 +1149,13 @@ public sealed record SessionSummary(
     IReadOnlyList<SessionModelShare> ModelsUsed)
 {
     public string Id => $"{Provider.ToIdString()}:{SessionId}";
+
+    /// <summary>The project the session belongs to, or its tool when it has none.</summary>
+    public string Headline =>
+        ProjectKey.StartsWith("group:", StringComparison.Ordinal) ? ProjectDisplayName
+        : string.IsNullOrWhiteSpace(ProjectPath) || ProjectFolder.IsDefault(ProjectPath) ? Provider.DisplayName()
+        : ProjectFolder.Name(ProjectPath);
+
     public double CacheHitRate
     {
         get

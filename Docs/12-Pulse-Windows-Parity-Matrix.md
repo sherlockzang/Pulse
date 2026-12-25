@@ -1,7 +1,7 @@
-# Pulse for Windows — macOS v3.2.1 (Build 29) 功能对照清单
+# Pulse for Windows — macOS v3.2.7 (Build 35) 功能对照清单
 
-> 基准版本：**Pulse macOS v3.2.1（Build 29，含 v3.2.0–v3.2.1）**  
-> 目标产品：**Pulse for Windows v3.2.1-beta.1（Build 29）**  
+> 基准版本：**Pulse macOS v3.2.7（Build 35）**，仍有差异的界面功能见第八节  
+> 目标产品：**Pulse for Windows v3.2.7-beta.1（Build 35）**  
 > 技术栈：**C# 12 + .NET 8 + WinUI 3（Windows App SDK 1.6）+ Fluent Design（Mica / Acrylic）+ SQLite (Schema v6) + Velopack 1.2 + 原生 Win11 Widgets Board + 可选轻量原生悬浮小组件**  
 > 红线约束：零 Electron、零 Chromium、零 WebView2 主界面、零 Node.js 常驻服务、不修改现有 macOS 代码及 `appcast.xml` 更新通道。
 
@@ -106,7 +106,30 @@
 | 状态检测与存储风险修正 | Next.js `active_changes` 解析、风险级别细化 | `ServiceStatusClient.DeepSeekHealth` + `LocalDiskStorageScanner`（`archived_sessions`/`Gemini tmp` 为 `ReviewFirst`，`Codex cache` 为 `SafeToClear`） | xUnit (`Pulse321Tests`) |
 | 设置与快速面板完善 | 托盘样式/符号/多账号/卡片排序/AG 池显隐/自定义路径/Claude 目录 | `SettingsWindow.cs` + `QuickPanelWindow.cs`（24h 柱图与 Top 3、AG 隐藏池过滤、Claude 过期引导、`pwsh`→`powershell.exe` 回退） | Windows CI |
 
-## 八、验证状态边界
+## 八、macOS v3.2.3 – v3.2.7 移植项（`win-v3.2.7-beta.1`, Build 35）
+
+| macOS 版本 | 移植内容 | 实现 | 验证方式 |
+| --- | --- | --- | --- |
+| v3.2.3 | 侧边栏额度卡片显示所有已追踪、且有 5 小时或周百分比的工具，单个模型的限额不顶替工具额度 | `ProviderQuotaState.SummaryWindows`、`MainWindow.BuildQuotaCard` | xUnit (`Pulse327Tests`) + UI 冒烟 |
+| v3.2.4 | 快速面板高度跟随卡片内容（220–620），按两个标签页中较高的一个计算 | `QuickPanelWindow.Fit` / `MeasureCards` | UI 冒烟 |
+| v3.2.5、v3.2.7 | 使用回顾、分享卡片和「单个会话占比」提示改用能区分的项目名，DeepSeek Harness 默认文件夹不算项目 | `ProjectFolder`、`ProjectSummary.Headline`、`SessionSummary.Headline` | xUnit |
+| v3.2.6 | 更换模型的建议只推荐有公开标价的模型，文案与 macOS 一致 | `PricingEngine.HasPublishedPrice` | xUnit |
+| — | 清除 Pulse 数据前先确认 | `InsightsPage.BuildClearDataDialog` | UI 冒烟 |
+
+v3.2.2（设置窗口内存）是 macOS 窗口的问题，Windows 关闭窗口时会释放，没有对应改动。
+
+### 仍与 macOS 不同
+
+以上各节的“对齐”以数据、计算和主要入口为准。下列界面功能 Windows 还没有，或比 macOS 简单：
+
+- 订阅和项目组没有编辑界面，Codex 账号备注不能编辑；DeepSeek 余额可以填 Key，但没有查询。
+- 没有单日 24 小时视图、按工具或公司的成本汇总、模型 × 推理强度分布。
+- 总览没有「最多模型 / 项目 / 会话」，明细表只列前 12–15 行，不能排序或搜索。
+- 「用量变化原因」不列项目；使用回顾页面没有排行，分享卡片不能隐藏费用或直接拷贝图片。
+
+---
+
+## 九、验证状态边界
 
 - **Mac 开发机限制**：本机为 `macOS arm64` 且仅安装 `.NET 8 Runtime`（无 .NET SDK / Windows 桌面）。
 - **真实 Windows x64 验证（v3.0.0-beta.1 已通过）**：GitHub Actions `windows-latest` CI Run `50582900280`（`19/19` xUnit 测试通过）及 Release Run `50583208893` 已产出并发布已签名的 `win-v3.0.0-beta.1` Pre-release（含 `2.6.2-beta.1 → 3.0.0-beta.1` **0.69 MB** 增量包，沿用 ECDSA 公钥指纹 `55E7AD4C7A98526A`，未影响 macOS `v3.0.0` Latest）。

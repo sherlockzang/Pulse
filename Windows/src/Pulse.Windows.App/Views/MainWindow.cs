@@ -30,7 +30,7 @@ public sealed class MainWindow : Window
     private readonly NavigationView _nav;
     private readonly ContentPresenter _pageHost = new();
     private readonly TextBlock _footerStatus = new() { FontSize = 11, Opacity = 0.72 };
-    private readonly TextBlock _quotaCardText = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
+    private readonly Button _quotaCard = new();
     private readonly StackPanel _rangeBar = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _quotasModeBar = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly List<Button> _presetButtons = [];
@@ -118,15 +118,11 @@ public sealed class MainWindow : Window
 
         // Sidebar footer: compact quota card + live status + version
         var footerPanel = new StackPanel { Spacing = 8, Padding = new Thickness(12, 8, 12, 12) };
-        var quotaBtn = new Button
-        {
-            Content = _quotaCardText,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(10, 8, 10, 8)
-        };
-        quotaBtn.Click += (_, _) => Navigate("quotas", null);
-        footerPanel.Children.Add(quotaBtn);
+        _quotaCard.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _quotaCard.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        _quotaCard.Padding = new Thickness(10, 8, 10, 8);
+        _quotaCard.Click += (_, _) => Navigate("quotas", null);
+        footerPanel.Children.Add(_quotaCard);
         footerPanel.Children.Add(_footerStatus);
         _nav.PaneFooter = footerPanel;
 
@@ -278,6 +274,7 @@ public sealed class MainWindow : Window
         return null;
     }
     public UIElement? PageHostContent => _pageHost.Content as UIElement;
+    public UIElement SidebarQuotaCard => _quotaCard;
     public void ForceRenderNow()
     {
         _renderDebounce.Stop();
@@ -643,6 +640,77 @@ public sealed class MainWindow : Window
         await File.WriteAllBytesAsync(file.Path, data);
     }
 
+    /// <summary>Every tracked tool with a 5-hour or weekly percentage, in the order set in Settings.</summary>
+    private UIElement BuildQuotaCard()
+    {
+        var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 34, MaxWidth = 46 });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 34, MaxWidth = 46 });
+
+        void Add(FrameworkElement cell, int column, int span = 1)
+        {
+            cell.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetRow(cell, grid.RowDefinitions.Count - 1);
+            Grid.SetColumn(cell, column);
+            Grid.SetColumnSpan(cell, span);
+            grid.Children.Add(cell);
+        }
+        static TextBlock Caption(string text, TextAlignment alignment = TextAlignment.Right) =>
+            new() { Text = text, FontSize = 10, Opacity = 0.72, TextAlignment = alignment, TextTrimming = TextTrimming.CharacterEllipsis };
+
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Add(Caption(PulseLocalization.L("剩余额度"), TextAlignment.Left), 0, 2);
+        Add(Caption(PulseLocalization.L("5 小时")), 2);
+        Add(Caption(PulseLocalization.L("周额度")), 3);
+
+        foreach (var provider in _state.TrackedQuotaProviders)
+        {
+            if (!_state.QuotaStates.TryGetValue(provider, out var quota)
+                || quota.SummaryWindows(_state.Preferences.AntigravityPinnedPoolId) is not { } summary) continue;
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Add(ProviderIconFactory.Create(provider, 14), 0);
+            var name = new TextBlock { Text = QuotaCardName(provider), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+            ToolTipService.SetToolTip(name, name.Text == provider.DisplayName() ? name.Text : $"{provider.DisplayName()} · {name.Text}");
+            Add(name, 1);
+            Add(QuotaNumber(quota, summary.Session), 2);
+            Add(QuotaNumber(quota, summary.Weekly), 3);
+        }
+        return grid.RowDefinitions.Count > 1 ? grid : new TextBlock { Text = "点击查看实时配额", FontSize = 11, TextWrapping = TextWrapping.Wrap };
+    }
+
+    private string QuotaCardName(ProviderId provider)
+    {
+        switch (provider)
+        {
+            case ProviderId.Codex when _state.CodexAccounts.Accounts.Count > 1 && _state.SelectedCodexAccountId is { } selected:
+                var account = _state.CodexAccounts.Accounts.FirstOrDefault(a => a.Id == selected);
+                return account is null ? "Codex" : $"Codex · {account.DisplayName(_state.Preferences.CodexAccountNotes)}";
+            case ProviderId.Antigravity:
+                return _state.Preferences.AntigravityPinnedPoolId switch { "3p" => "Claude / GPT", "argon" => "Argon", _ => "AG · Gemini" };
+            default:
+                return provider.DisplayName();
+        }
+    }
+
+    private static TextBlock QuotaNumber(ProviderQuotaState quota, QuotaWindowSnapshot? window)
+    {
+        var text = new TextBlock { Text = "—", FontSize = 11, FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Right, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (window?.EffectiveRemainingPercent is not { } left)
+        {
+            text.Opacity = 0.72;
+            return text;
+        }
+        // A window that has already reset says nothing about the current one.
+        var ended = window.ResetsAt is { } reset && reset <= DateTimeOffset.Now;
+        text.Text = ended ? PulseLocalization.L("待刷新") : $"{left:F0}%";
+        text.Foreground = PulseColors.Brush(PulseColors.QuotaStatus(100 - left, isStale: ended || quota.HasRefreshIssue));
+        if (window.ResetsAt is { } time)
+            ToolTipService.SetToolTip(text, (ended ? text.Text + " · " : "") + PulseLocalization.L("重置 %@", time.ToLocalTime().ToString("MM-dd HH:mm")));
+        return text;
+    }
+
     private void RenderCurrentPage()
     {
         if (_isClosed) return;
@@ -671,22 +739,7 @@ public sealed class MainWindow : Window
             _noticeBar.IsOpen = false;
         }
 
-        // Compact sidebar quota summary (Codex + Antigravity Gemini/Claude-GPT)
-        var lines = new List<string>();
-        foreach (var pid in new[] { ProviderId.Codex, ProviderId.Antigravity })
-        {
-            if (!_state.QuotaStates.TryGetValue(pid, out var st) || st.DisplayWindows.Count == 0) continue;
-            var w5 = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "session");
-            var ww = st.DisplayWindows.FirstOrDefault(w => w.WindowId == "weekly");
-            var label = pid.Abbreviation();
-            if (pid == ProviderId.Codex && _state.CodexAccounts.Accounts.Count > 1 && _state.SelectedCodexAccountId is { } selId)
-            {
-                var acct = _state.CodexAccounts.Accounts.FirstOrDefault(a => a.Id == selId);
-                if (acct is not null) label = $"Codex({acct.DisplayName(_state.Preferences.CodexAccountNotes)})";
-            }
-            lines.Add($"{label}  5h:{(w5?.EffectiveRemainingPercent is { } p5 ? $"{p5:F0}%" : "—")}  周:{(ww?.EffectiveRemainingPercent is { } pw ? $"{pw:F0}%" : "—")}");
-        }
-        _quotaCardText.Text = lines.Count > 0 ? string.Join("\n", lines) : "点击查看实时配额";
+        _quotaCard.Content = BuildQuotaCard();
         _footerStatus.Text = $"{(_state.IsRefreshing ? "正在同步…" : $"更新于 {(_state.LastUpdatedAt?.ToLocalTime().ToString("HH:mm") ?? "—")}")} · v{_state.Updater.CurrentVersion}";
 
         // Highlight active date preset (5 compact segments)

@@ -204,11 +204,9 @@ public sealed record UsageAdvice(
             {
                 found.Add(new UsageAdvice(
                     UsageAdviceKind.ExpensiveModel,
-                    PulseLocalization.L("%@ 占本期费用的 %@%", alt.Model, $"{share * 100:F0}"),
-                    PulseLocalization.L("同样的 Token 换成同公司更便宜的 %@，估算可从 %@ 降至 %@。",
-                        alt.Other,
-                        PulseDateHelpers.FormatCurrency(alt.Usd, currency, rates),
-                        PulseDateHelpers.FormatCurrency(alt.OtherUsd, currency, rates)),
+                    PulseLocalization.L("%@ 占估算费用的 %@，为 %@", alt.Model, $"{share * 100:F0}%", PulseDateHelpers.FormatCurrency(alt.Usd, currency, rates)),
+                    PulseLocalization.L("同样的用量换成你也在用的 %@，按标价约 %@。两个模型能力不同，简单的任务可以考虑换过去。",
+                        alt.Other, PulseDateHelpers.FormatCurrency(alt.OtherUsd, currency, rates)),
                     "costs", alt.Model));
             }
         }
@@ -264,11 +262,11 @@ public sealed record UsageAdvice(
                 "sessions", "largeCalls"));
         }
 
-        if (report.Sessions.Count >= 4 && report.Sessions[0] is { } top && top.TotalTokens >= total * 0.25)
+        if (report.Sessions.Count >= 4 && report.Sessions.MaxBy(s => s.TotalTokens) is { } top && top.TotalTokens >= total * 0.25)
         {
             found.Add(new UsageAdvice(UsageAdviceKind.DominantSession,
                 PulseLocalization.L("单个会话占本期 %@%", $"{(double)top.TotalTokens / total * 100:F0}"),
-                PulseLocalization.L("%@ 的一个会话消耗了 %@ Token。", top.ProjectDisplayName, PulseDateHelpers.FormatCompactTokens(top.TotalTokens, unit)),
+                PulseLocalization.L("%@ 的一个会话消耗了 %@ Token。", top.Headline, PulseDateHelpers.FormatCompactTokens(top.TotalTokens, unit)),
                 "sessions", top.Id));
         }
 
