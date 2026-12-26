@@ -8,7 +8,7 @@ struct AlertTests {
     private let day = 86_400.0
 
     private func makeStore() throws -> PulseSQLiteStore {
-        try PulseSQLiteStore(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent("alerts-\(UUID().uuidString).sqlite"))
+        try PulseSQLiteStore(databaseURL: testFolder.appendingPathComponent("alerts-\(UUID().uuidString).sqlite"))
     }
 
     private func window(_ remaining: Double, reset: TimeInterval, minutes: Int = 300, provider: ProviderID = .codex, at offset: TimeInterval = 0) -> QuotaWindowSnapshot {

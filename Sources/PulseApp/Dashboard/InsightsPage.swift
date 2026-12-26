@@ -216,7 +216,8 @@ extension DashboardView {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(width: 160, alignment: .leading)
-            Text(state.health.errorText ?? state.health.detailText ?? L("运行正常"))
+            Text(state.health.errorText ?? state.health.detailText
+                 ?? (state.health.status == .normal ? L("运行正常") : state.health.lastAttemptAt == nil ? L("尚未检测") : "—"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

@@ -33,7 +33,7 @@ struct TodayCard: View {
                                 Text(TrendColumns.name(model.modelId)).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 6)
                                 Text(PulseDateHelpers.formatCompactTokens(model.totalTokens, unitStyle: unit))
-                                Text(model.share < 0.005 ? "<1%" : model.share.formatted(.percent.precision(.fractionLength(0)))).foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
+                                Text(PulseDateHelpers.shareText(model.share)).foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
                             }
                         }
                     }

@@ -471,7 +471,12 @@ private struct ProviderCardView: View {
             } else if !pctWindows.isEmpty {
                 QuotaGrid(windows: pctWindows, valueMode: valueMode, appState: appState)
                     .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, appState.outlook(state) == nil ? 6 : 0)
+                if appState.outlook(state) != nil {
+                    QuotaOutlookLine(appState: appState, state: state).font(.caption)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 5)
+                }
 
                 if let billingWindow = billingWindow {
                     BillingRow(window: billingWindow, valueMode: valueMode, currency: currency, exchangeRate: exchangeRate)
@@ -666,7 +671,6 @@ private struct QuotaTile: View {
 
                 QuotaProgressTrack(fraction: fraction, target: ended ? nil : expectedFrac, tint: ended ? .secondary : UsagePalette.progressTint(usedPercent: used))
 
-                // Timing + Burn-rate forecast row
                 timingLine(now: now)
             }
             .padding(.horizontal, 10)
@@ -697,18 +701,10 @@ private struct QuotaTile: View {
                 window.windowMinutes == 300 ? L("重置 \(PulseDateHelpers.formatLocalClock(reset)) · \($0)")
                     : Localization.isEnglish ? L("\($0) 后重置") : L("重置 \($0)")
             } ?? L("已到重置时间，待确认")
-            VStack(alignment: .leading, spacing: 2) {
-                Label(resetText, systemImage: "clock")
-                    .help(Localization.stamp(reset))
-                if now < reset, let exhaustion = appState.forecast(window, now: now), exhaustion > now,
-                   let duration = CompactCountdown.text(until: exhaustion, from: now) {
-                    Label(L("估算 \(duration) 后用完"), systemImage: "hourglass")
-                        .foregroundStyle(UsagePalette.warning)
-                        .help(L("按本周期最近一小时内的有效采样估算，详见实时配额"))
-                }
-            }
-            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            .lineLimit(1).minimumScaleFactor(0.8)
+            Label(resetText, systemImage: "clock")
+                .help(Localization.stamp(reset))
+                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
         } else if window.provider == .antigravity {
             Label(L("暂无重置时间"), systemImage: "clock")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)

@@ -1055,17 +1055,21 @@ public actor PulseSQLiteStore {
         }
     }
 
-    /// Read only samples from this account, pool, source and reset cycle.
+    /// Reads only samples from this account, pool, source and reset cycle.
+    ///
+    /// A quota of a few hours goes by the last hour. One that lasts longer than a day goes by the last 24 hours, so that
+    /// a busy hour does not stand for a whole week and the night counts as well. It needs half a day of readings first.
     public func quotaPace(for window: QuotaWindowSnapshot) -> QuotaPace? {
         guard let db, window.provider != .customCredits,
               let reset = window.resetsAt, let used = window.usedPercent, used > 0, used < 100,
               let start = window.startsAt, start < window.capturedAt, reset > window.capturedAt else { return nil }
+        let long = window.lastsOverADay
         let sql = """
-        SELECT captured_at_epoch, used_percent, resets_at_epoch, source_kind
+        SELECT captured_at_epoch, used_percent, resets_at_epoch
         FROM quota_snapshots
         WHERE provider_id = ? AND account_hash = ? AND pool_id = ? AND window_id = ?
-        AND captured_at_epoch >= ? AND captured_at_epoch < ?
-        ORDER BY captured_at_epoch DESC LIMIT 240;
+        AND captured_at_epoch >= ? AND captured_at_epoch < ? AND source_kind = ?
+        ORDER BY captured_at_epoch DESC;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
@@ -1074,16 +1078,18 @@ public actor PulseSQLiteStore {
             bindText(stmt, Int32(i + 1), value)
         }
         let last = window.capturedAt.timeIntervalSince1970
-        sqlite3_bind_double(stmt, 5, max(start.timeIntervalSince1970, last - 3600))
+        sqlite3_bind_double(stmt, 5, max(start.timeIntervalSince1970, last - (long ? 86_400 : 3_600)))
         sqlite3_bind_double(stmt, 6, last)
+        bindText(stmt, 7, window.sourceKind)
         var earliest = last, low = used, changes = 0, samples = 1
         while sqlite3_step(stmt) == SQLITE_ROW {
             let at = sqlite3_column_double(stmt, 0)
+            // Usage only grows within a cycle, so a night without readings does not matter to a long quota.
             guard let previous = colOptionalDouble(stmt, 1), previous <= low, previous >= 0,
                   let epoch = colOptionalDouble(stmt, 2), abs(epoch - reset.timeIntervalSince1970) <= 60,
-                  colText(stmt, 3) == window.sourceKind, earliest - at <= 1200 else { break }
+                  long || earliest - at <= 1200 else { break }
             if previous < low {
-                if changes == 0 && last - earliest > 900 { return nil }
+                if !long && changes == 0 && last - earliest > 900 { return nil }
                 changes += 1
             }
             earliest = at
@@ -1091,7 +1097,7 @@ public actor PulseSQLiteStore {
             samples += 1
         }
         let elapsed = last - earliest
-        guard changes >= 2, elapsed >= 600 else { return nil }
+        guard long ? elapsed >= QuotaPace.longMinimum : changes >= 2 && elapsed >= 600 else { return nil }
         return QuotaPace(window: window, samples: samples, span: elapsed, change: used - low)
     }
 

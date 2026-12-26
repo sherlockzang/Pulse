@@ -14,7 +14,7 @@ private func event(_ id: String, _ time: String, provider: ProviderID = .codex, 
 }
 
 private func makeStore(_ events: [UsageEvent]) async throws -> PulseSQLiteStore {
-    let store = try PulseSQLiteStore(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent("analysis-\(UUID().uuidString).sqlite"))
+    let store = try PulseSQLiteStore(databaseURL: testFolder.appendingPathComponent("analysis-\(UUID().uuidString).sqlite"))
     try await store.upsertUsageEvents(events)
     return store
 }

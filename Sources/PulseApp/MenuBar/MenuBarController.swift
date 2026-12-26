@@ -233,6 +233,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private static let panelWidth: CGFloat = 392
     private static let panelScreenMargin: CGFloat = 32
     private static let panelMinHeight: CGFloat = 220
+    private static let panelMaxHeight: CGFloat = 820
 
     private let appState: PulseAppState
     private let openDashboard: @MainActor (DashboardPage?, ProviderID?) -> Void
@@ -414,7 +415,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
         let ui = PopoverUIState()
         popoverUI = ui
-        let heightLimit = min(760, max(160, screen.visibleFrame.height - Self.panelScreenMargin))
+        let heightLimit = min(Self.panelMaxHeight, max(160, screen.visibleFrame.height - Self.panelScreenMargin))
         let view = PopoverView(
             appState: appState, ui: ui, maxHeight: heightLimit,
             openDashboard: { [weak self] page, provider in
@@ -638,12 +639,8 @@ struct MenuBarPresentation {
 
     func accessibilitySummary() -> String {
         let now = Date()
-        func timing(_ w: QuotaWindowSnapshot, stale: Bool) -> String {
-            var text = w.resetsAt.map { " · " + L("重置 \(PulseDateHelpers.formatLocalClock($0, now: now))") } ?? ""
-            if !stale, let end = appState.forecast(w, now: now) {
-                text += " · " + L("预计 \(PulseDateHelpers.formatLocalClock(end, now: now)) 用尽")
-            }
-            return text
+        func timing(_ w: QuotaWindowSnapshot) -> String {
+            w.resetsAt.map { " · " + L("重置 \(PulseDateHelpers.formatLocalClock($0, now: now))") } ?? ""
         }
         let modeText = appState.preferences.valueMode == .remaining ? L("剩余") : L("已用")
         var chunks: [String] = ["Pulse"]
@@ -657,12 +654,13 @@ struct MenuBarPresentation {
                     var details = ["Codex · " + appState.codexName(account) + (!chosen.isEmpty ? "" : appState.codexFollowsDesktop ? L("（跟随）") : L("（固定）"))]
                     for w in state.displayWindows where w.poolId == "codex" || appState.preferences.menuBarMetricSelections[pid]?.contains(w.metricID) == true {
                         guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
-                        details.append("\(w.metricID.localizedTitle) \(modeText) \(quotaPercentage(value))" + timing(w, stale: state.requiresConfirmation(at: now)))
+                        details.append("\(w.metricID.localizedTitle) \(modeText) \(quotaPercentage(value))" + timing(w))
                     }
                     if let count = state.resetCardWindow?.activeResets(at: Date()).availableCount {
                         details.append(L("重置卡 \(count) 张"))
                     }
                     if state.requiresConfirmation(at: Date()) { details.append(L("待确认")) }
+                    if let outlook = appState.outlook(state, now: now) { details.append(outlook.text) }
                     chunks.append(details.joined(separator: " · "))
                 }
             } else if pid == .antigravity, let state = appState.quotaStates[pid], !state.windows.isEmpty {
@@ -671,12 +669,14 @@ struct MenuBarPresentation {
                     guard let value = appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent else { continue }
                     let stale = state.hasRefreshIssue || (w.resetsAt.map { $0 <= Date() } ?? false)
                     let amount = stale ? L("缓存待确认") : "\(modeText) \(PulseDateHelpers.percentNumber(value))%"
-                    chunks.append("\(pid.displayName) · \(w.poolText) \(w.windowText) \(amount)" + timing(w, stale: stale))
+                    chunks.append("\(pid.displayName) · \(w.poolText) \(w.windowText) \(amount)" + timing(w))
                 }
+                if let outlook = appState.outlook(state, now: now) { chunks.append("\(pid.displayName) · " + outlook.text) }
             } else if let w = appState.primaryWindow(for: pid),
                let pct = (appState.preferences.valueMode == .remaining ? w.remainingPercent : w.usedPercent) {
                 let stale = appState.quotaStates[pid]?.requiresConfirmation(at: now) == true
-                chunks.append("\(pid.displayName) \(modeText) \(quotaPercentage(pct))" + (stale ? L("（缓存，待确认）") : "") + timing(w, stale: stale))
+                chunks.append("\(pid.displayName) \(modeText) \(quotaPercentage(pct))" + (stale ? L("（缓存，待确认）") : "") + timing(w)
+                    + (appState.quotaStates[pid].flatMap { appState.outlook($0, now: now) }.map { " · " + $0.text } ?? ""))
             } else if let tok = appState.todaySummary.byProvider[pid]?.totalTokens, tok > 0 {
                 chunks.append(L("\(pid.displayName) 今日 \(PulseDateHelpers.formatCompactTokens(tok, unitStyle: appState.preferences.tokenUnitStyle))"))
             } else {

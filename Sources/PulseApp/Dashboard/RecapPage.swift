@@ -152,7 +152,7 @@ private struct RecapPage: View {
                             Text(name(item.name)).lineLimit(1).truncationMode(.middle).help(item.fullName)
                             Spacer(minLength: 6)
                             Text(amount(item.tokens)).fontWeight(.medium)
-                            Text(item.share.formatted(.percent.precision(.fractionLength(0)))).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                            Text(PulseDateHelpers.shareText(item.share)).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
                         }
                         ShareBar(share: item.share, color: PulseTheme.seriesColor(0))
                     }

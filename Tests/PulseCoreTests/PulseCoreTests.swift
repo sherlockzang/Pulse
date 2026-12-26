@@ -4,6 +4,14 @@ import Testing
 @testable import PulseCore
 @testable import PulseWidgetShared
 
+/// Holds the databases of one test run. They stay open until the end, so the folder is removed when the run exits.
+let testFolder: URL = {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-tests-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    atexit { try? FileManager.default.removeItem(at: testFolder) }
+    return url
+}()
+
 @Suite("PulseCore Verification Suite")
 struct PulseCoreTests {
     @Test("Filtering totals, all sessions, series, provider heatmap and selected exports agree")
@@ -163,7 +171,7 @@ struct PulseCoreTests {
     }
 
     private func makeTempDBURL() -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pulse-tests-\(UUID().uuidString)")
+        let dir = testFolder.appendingPathComponent(UUID().uuidString)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("pulse.sqlite")
     }

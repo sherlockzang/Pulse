@@ -136,6 +136,40 @@ enum PulseTheme {
     }
 }
 
+/// The sentence below or above the quotas of a tool. Hovering shows the pace of each quota.
+struct QuotaOutlookLine: View {
+    let appState: PulseAppState
+    let state: ProviderQuotaState
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { clock in
+            if let outlook = appState.outlook(state, now: clock.date) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: symbol(outlook.kind)).frame(width: 14).accessibilityHidden(true)
+                    ViewThatFits(in: .horizontal) {
+                        Text(outlook.text).lineLimit(1)
+                        Text(outlook.twoLines)
+                        Text(outlook.text).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .monospacedDigit()
+                }
+                .foregroundStyle(outlook.kind == .runsOut || outlook.kind == .usedUp ? UsagePalette.warning : Color.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(outlook.details)
+            }
+        }
+    }
+
+    private func symbol(_ kind: QuotaOutlook.Kind) -> String {
+        switch kind {
+        case .usedUp: "exclamationmark.circle"
+        case .runsOut: "hourglass"
+        case .lasts: "checkmark.circle"
+        case .unknown: "ellipsis.circle"
+        }
+    }
+}
+
 struct QuotaProgressTrack: View {
     let fraction: Double
     let target: Double?

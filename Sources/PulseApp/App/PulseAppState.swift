@@ -406,6 +406,12 @@ public final class PulseAppState {
         pace(w, now: now)?.exhaustion(at: now)
     }
 
+    /// One sentence on whether the quota of a tool or account lasts. `nil` while its readings wait for confirmation.
+    func outlook(_ state: ProviderQuotaState, now: Date = Date()) -> QuotaOutlook? {
+        guard isOnline, !state.requiresConfirmation(at: now) else { return nil }
+        return QuotaOutlook(windows: visibleQuotaWindows(state), now: now) { pace($0, now: now) }
+    }
+
     public private(set) var quotaStates: [ProviderID: ProviderQuotaState] = [:]
     public private(set) var todaySummary: TodayMenuSummary = .empty
     public private(set) var recent30dByProvider: [ProviderID: (tokens: Int64, sessions: Int)] = [:]

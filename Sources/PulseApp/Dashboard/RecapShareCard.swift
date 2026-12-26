@@ -227,7 +227,7 @@ struct RecapCard: View {
                     HStack {
                         Text(name(item.name)).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 6)
-                        Text(item.share.formatted(.percent.precision(.fractionLength(0)))).foregroundStyle(quiet)
+                        Text(PulseDateHelpers.shareText(item.share)).foregroundStyle(quiet)
                     }
                     .font(.system(size: 14, weight: .medium))
                     ShareBar(share: item.share, color: accent, track: faint)

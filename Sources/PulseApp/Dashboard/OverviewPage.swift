@@ -160,7 +160,7 @@ extension DashboardView {
                 Text(name).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
                 Text(PulseDateHelpers.formatCompactTokens(tokens, unitStyle: appState.preferences.tokenUnitStyle)).fontWeight(.medium)
-                Text(total > 0 ? (Double(tokens) / Double(total)).formatted(.percent.precision(.fractionLength(0))) : "—")
+                Text(total > 0 ? PulseDateHelpers.shareText(Double(tokens) / Double(total)) : "—")
                     .foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
             }
@@ -216,7 +216,7 @@ extension DashboardView {
                         HStack(spacing: 4) {
                             RoundedRectangle(cornerRadius: 2).fill(part.color).frame(width: 7, height: 7)
                             Text(part.name)
-                            Text(part.share > 0 && part.share < 0.005 ? "<1%" : part.share.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
+                            Text(PulseDateHelpers.shareText(part.share)).monospacedDigit()
                         }
                     }
                     Spacer(minLength: 0)
@@ -289,7 +289,7 @@ extension DashboardView {
                                     Text(TrendColumns.name(item.modelId)).lineLimit(1).truncationMode(.middle)
                                     Spacer(minLength: 4)
                                     Text(PulseDateHelpers.formatCompactTokens(item.totalTokens, unitStyle: unit)).fontWeight(.medium)
-                                    Text(item.share.formatted(.percent.precision(.fractionLength(0)))).foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
+                                    Text(PulseDateHelpers.shareText(item.share)).foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
                                 }
                                 .font(.callout).monospacedDigit()
                                 GeometryReader { geo in
@@ -448,16 +448,23 @@ extension DashboardView {
 
     private func shareCard(
         isSelected: Bool, isExpanded: Bool, tint: Color, title: String, tokens: Int64, share: Double?, models: Int, estimate: String,
-        badge: (text: String, color: Color)? = nil, @ViewBuilder icon: () -> some View, action: @escaping () -> Void
+        badge: (text: String, short: String, color: Color)? = nil, @ViewBuilder icon: () -> some View, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     icon().frame(width: 16, height: 16)
-                    Text(title).font(.callout.weight(.medium)).lineLimit(1)
-                    Spacer(minLength: 2)
-                    if let badge {
-                        Text(badge.text).font(.caption2.weight(.medium)).monospacedDigit().foregroundStyle(badge.color).fixedSize()
+                    // The name matters more than the word next to the percentage.
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(badge.map { [$0.text, $0.short] } ?? [""], id: \.self) { text in
+                            HStack(spacing: 6) {
+                                Text(title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
+                                Spacer(minLength: 2)
+                                if let badge {
+                                    Text(text).font(.caption2.weight(.medium)).monospacedDigit().foregroundStyle(badge.color).fixedSize()
+                                }
+                            }
+                        }
                     }
                     Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
@@ -490,13 +497,13 @@ extension DashboardView {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    func primaryQuotaBadge(for provider: ProviderID) -> (text: String, color: Color)? {
+    func primaryQuotaBadge(for provider: ProviderID) -> (text: String, short: String, color: Color)? {
         guard let w = appState.primaryWindow(for: provider),
               let rem = w.remainingPercent else { return nil }
-        let color = UsagePalette.valueTint(usedPercent: 100 - rem)
         if let reset = w.resetsAt, reset <= Date() { return nil }
-        if appState.quotaStates[provider]?.hasRefreshIssue == true { return (L("余 \(PulseDateHelpers.percentNumber(rem))%"), .secondary) }
-        return (L("余 \(PulseDateHelpers.percentNumber(rem))%"), color)
+        let unconfirmed = appState.quotaStates[provider]?.hasRefreshIssue == true
+        let left = PulseDateHelpers.percentNumber(rem) + "%"
+        return (L("余 \(left)"), left, unconfirmed ? .secondary : UsagePalette.valueTint(usedPercent: 100 - rem))
     }
 
     var zoomButton: some View {

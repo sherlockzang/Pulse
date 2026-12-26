@@ -138,6 +138,7 @@ extension DashboardView {
             if let message = state.health.errorText ?? (windows.isEmpty ? L("尚无额度记录") : nil) {
                 Text(message).font(.caption).foregroundStyle(PulseTheme.warmAmber).textSelection(.enabled)
             }
+            quotaOutlook(state)
             ForEach(Array(windows.quotaRows.enumerated()), id: \.offset) { _, row in
                 if row.count == 2 {
                     EqualCardPair {
@@ -208,6 +209,7 @@ extension DashboardView {
                 } else if pid == .customCredits {
                     GatewayRows(windows: windows, compact: false)
                 } else {
+                    quotaOutlook(state)
                     ForEach(Array(windows.quotaRows.enumerated()), id: \.offset) { _, row in
                         if row.count == 2 {
                             EqualCardPair {
@@ -327,6 +329,13 @@ extension DashboardView {
         return symbol + String(format: "%.2f", amount)
     }
 
+    @ViewBuilder
+    private func quotaOutlook(_ state: ProviderQuotaState) -> some View {
+        if appState.outlook(state) != nil {
+            QuotaOutlookLine(appState: appState, state: state).font(.callout.weight(.medium))
+        }
+    }
+
     func quotaWindowTile(_ w: QuotaWindowSnapshot) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             quotaContent(w, now: context.date)
@@ -390,10 +399,7 @@ extension DashboardView {
                     Label(w.sourceKind == "claude_desktop_history" ? L("桌面版记录不含重置时间") : L("暂无重置时间"), systemImage: "clock")
                 }
                 Spacer(minLength: 0)
-                if let exhaust = appState.forecast(w, now: now), let reset = w.resetsAt, exhaust < reset {
-                    Label(L("估算 \(CompactCountdown.text(until: exhaust, from: now) ?? L("很快")) 用完"), systemImage: "hourglass")
-                        .foregroundStyle(PulseTheme.warmAmber)
-                } else if w.usedPercent == nil {
+                if w.usedPercent == nil {
                     Text(PulseTheme.localizedQuotaSource(w.sourceKind))
                 }
             }
@@ -401,10 +407,10 @@ extension DashboardView {
             .minimumScaleFactor(0.85)
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-            if let used = w.usedPercent, used > 0, used < 100, let pace = appState.pace(w, now: now), pace.pointsPerHour > 0 {
-                Text(L("近 \(Int(pace.span / 60)) 分钟每小时消耗 \(pace.pointsPerHour.formatted(.number.precision(.fractionLength(0...1))))%")
-                     + (pace.exhaustion(at: now) == nil ? L("，按此速度可用到重置") : ""))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+            if let pace = appState.pace(w, now: now) {
+                Text(pace.summary(at: now))
+                    .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.85)
+                    .foregroundStyle(pace.exhaustion(at: now) == nil ? Color.secondary : PulseTheme.warmAmber)
                     .help(L("按同一账号、同一周期内 \(pace.samples) 次在线采样的首末差值估算，仅供参考"))
             }
         }

@@ -250,15 +250,15 @@ public enum ProviderHealthStatus: String, Codable, Sendable {
 // MARK: - Quota Models (strictly separate from usage events)
 
 public struct QuotaPace: Equatable, Sendable {
+    /// How much of its cycle a quota of more than a day has to show before its pace says anything.
+    public static let longMinimum: TimeInterval = 12 * 3600
+
     public let window: QuotaWindowSnapshot
     public let samples: Int
     public let span: TimeInterval
     public let change: Double
     public var pointsPerHour: Double { change * 3600 / span }
-    public func isFresh(at now: Date) -> Bool {
-        let age = now.timeIntervalSince(window.capturedAt)
-        return age >= 0 && age <= 900 && (window.resetsAt ?? .distantPast) > now
-    }
+    public func isFresh(at now: Date) -> Bool { window.isCurrent(at: now) }
     public func exhaustion(at now: Date) -> Date? {
         guard isFresh(at: now), let remaining = window.remainingPercent, let reset = window.resetsAt,
               remaining > 0, pointsPerHour.isFinite, pointsPerHour > 0 else { return nil }
@@ -385,6 +385,18 @@ public struct QuotaWindowSnapshot: Codable, Equatable, Identifiable, Sendable {
 
     public var isEmptyPool: Bool {
         !(provider == .customCredits && billingCurrency == "Credit") && remainingPercent == nil && usedPercent == nil && creditsRemaining == nil && creditsUSD == nil && billingUsed == nil
+    }
+
+    /// Read within the last 15 minutes, in a cycle that has not ended.
+    public func isCurrent(at now: Date) -> Bool {
+        let age = now.timeIntervalSince(capturedAt)
+        return age >= 0 && age <= 900 && (resetsAt ?? .distantPast) > now
+    }
+
+    /// A weekly or monthly quota, as opposed to one of a few hours.
+    var lastsOverADay: Bool {
+        guard let startsAt, let resetsAt else { return false }
+        return resetsAt.timeIntervalSince(startsAt) > 86_400
     }
 
     /// Even-pace expected fraction used (0...1) at the given moment.
@@ -2192,6 +2204,13 @@ public enum PulseDateHelpers {
         if value > 0 && value < 1 { return "<1" }
         if value > 99 && value < 100 { return ">99" }
         return String(Int(min(100, max(0, value)).rounded()))
+    }
+
+    /// A share from 0 to 1 as a whole percentage.
+    public static func shareText(_ share: Double) -> String {
+        if share > 0 && share < 0.005 { return "<1%" }
+        if share > 0.995 && share < 1 { return ">99%" }
+        return "\(Int((share * 100).rounded()))%"
     }
 
     public static func formatCompactTokens(_ tokens: Int64, unitStyle: TokenUnitStyle = .english) -> String {

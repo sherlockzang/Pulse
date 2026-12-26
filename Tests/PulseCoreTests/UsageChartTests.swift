@@ -95,4 +95,12 @@ struct UsageChartTests {
         let past = DateInterval(start: at("2026-11-01T00:00"), end: at("2026-11-08T00:00"))
         #expect(PulseDateHelpers.previousPeriod(of: past, now: now, calendar: cal) == DateInterval(start: at("2026-10-25T00:00"), end: at("2026-11-01T00:00")))
     }
+
+    @Test("A small share is never shown as nothing, nor a large one as everything")
+    func shareText() {
+        #expect(PulseDateHelpers.shareText(0.0028) == "<1%")
+        #expect(PulseDateHelpers.shareText(0.9972) == ">99%")
+        #expect(PulseDateHelpers.shareText(0) == "0%" && PulseDateHelpers.shareText(1) == "100%")
+        #expect(PulseDateHelpers.shareText(0.005) == "1%" && PulseDateHelpers.shareText(0.384) == "38%")
+    }
 }

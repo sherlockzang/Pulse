@@ -252,6 +252,11 @@ private struct CodexQuickRow: View {
                     if !main.isEmpty {
                         QuotaGrid(windows: main, valueMode: appState.preferences.valueMode, appState: appState)
                     }
+                    if appState.outlook(state) != nil {
+                        QuotaOutlookLine(appState: appState, state: state).font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 6)
+                    }
                     if let message = state.health.errorText ?? (main.isEmpty ? L("尚无额度记录") : nil) {
                         Text(message).font(.caption).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
