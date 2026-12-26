@@ -204,7 +204,7 @@ struct CodexQuickAccounts: View {
                     Spacer(minLength: 0)
                     CodexAccountPicker(appState: appState, compact: true)
                 }
-                .padding(.trailing, 32)
+                .padding(.leading, 14).padding(.trailing, 32)
                 .frame(height: 27)
 
                 ForEach(appState.codexDirectory.accounts) { account in
