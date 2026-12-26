@@ -1395,6 +1395,7 @@
 "已同步 %@/%@ 个账号。" = "%@ of %@ {2|account|accounts} synced.";
 "赠送 %@ · 充值 %@" = "Granted %@ · Topped up %@";
 "按目前速度，%@几分钟内就会用完，比重置早 %@" = "At this pace, the %@ runs out within minutes, %@ before it resets";
+"按目前速度，%@现在可能已经用完，等下次刷新确认" = "At this pace, the %@ may be used up by now. The next refresh will tell";
 "按目前速度，%@大约%@ 用完，比重置早 %@" = "At this pace, the %@ runs out around %@, %@ before it resets";
 "%@已用完，%@ 重置" = "The %@ is used up until %@";
 "按目前速度，%@预计可以用到重置" = "At this pace, the %@ should last until the reset";
@@ -1408,6 +1409,7 @@
 "按同一账号、同一周期内的采样估算，仅供参考" = "Estimated from readings of the same account and period, for reference only";
 "近 %@没有消耗，可用到重置" = "No use over the last %@, lasts until the reset";
 "近 %@每小时消耗 %@%，可用到重置" = "%2$@% per hour over the last %1$@, lasts until the reset";
+"近 %@每小时消耗 %@%，现在可能已用完" = "%2$@% per hour over the last %1$@, may be used up by now";
 "近 %@每小时消耗 %@%，约%@ 用完" = "%2$@% per hour over the last %1$@, runs out around %3$@";
 "%@周额度" = "%@weekly limit";
 "%@5 小时额度" = "%@5-hour limit";

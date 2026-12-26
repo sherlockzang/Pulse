@@ -43,7 +43,9 @@ public struct QuotaOutlook: Equatable, Sendable {
         if let first, let reset = first.window.resetsAt {
             kind = .runsOut
             let quota = name(first.window)
-            if first.end.timeIntervalSince(now) < 600 {
+            if first.end <= now {
+                text = L("按目前速度，\(quota)现在可能已经用完，等下次刷新确认")
+            } else if first.end.timeIntervalSince(now) < 600 {
                 text = L("按目前速度，\(quota)几分钟内就会用完，比重置早 \(QuotaTime.length(from: first.end, to: reset))")
             } else {
                 let end = QuotaTime.rounded(first.end, from: now, calendar: calendar)
@@ -94,6 +96,7 @@ extension QuotaPace {
         guard pointsPerHour > 0 else { return L("近 \(period)没有消耗，可用到重置") }
         let rate = pointsPerHour.formatted(.number.precision(.fractionLength(0...1)))
         guard let end = exhaustion(at: now) else { return L("近 \(period)每小时消耗 \(rate)%，可用到重置") }
+        guard end > now else { return L("近 \(period)每小时消耗 \(rate)%，现在可能已用完") }
         let moment = QuotaTime.moment(QuotaTime.rounded(end, from: now, calendar: calendar), now: now, calendar: calendar)
         return L("近 \(period)每小时消耗 \(rate)%，约\(moment) 用完")
     }

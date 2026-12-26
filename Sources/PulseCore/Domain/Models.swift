@@ -259,11 +259,12 @@ public struct QuotaPace: Equatable, Sendable {
     public let change: Double
     public var pointsPerHour: Double { change * 3600 / span }
     public func isFresh(at now: Date) -> Bool { window.isCurrent(at: now) }
+    /// When the quota runs out if it does so before its reset. This can already have passed since the reading.
     public func exhaustion(at now: Date) -> Date? {
         guard isFresh(at: now), let remaining = window.remainingPercent, let reset = window.resetsAt,
               remaining > 0, pointsPerHour.isFinite, pointsPerHour > 0 else { return nil }
         let end = window.capturedAt.addingTimeInterval(remaining * 3600 / pointsPerHour)
-        return end > now && end < reset ? end : nil
+        return end < reset ? end : nil
     }
 }
 

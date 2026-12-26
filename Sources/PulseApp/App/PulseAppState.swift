@@ -1584,7 +1584,7 @@ public final class PulseAppState {
                         remainingPercent: w.remainingPercent,
                         usedPercent: w.usedPercent,
                         resetsAt: w.resetsAt,
-                        runsOutAt: forecast(w),
+                        runsOutAt: forecast(w).flatMap { $0 > Date() ? $0 : nil },
                         creditsRemaining: w.creditsRemaining,
                         creditsUSD: w.creditsUSD,
                         resetsAvailableCount: w.resetsAvailableCount,

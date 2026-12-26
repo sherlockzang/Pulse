@@ -126,6 +126,17 @@ struct QuotaOutlookTests {
         #expect(later?.text == "按目前速度，周额度大约明天 10:00 用完，比重置早 2 天 12 小时")
     }
 
+    @Test("An estimate that has passed before the next reading does not turn into good news")
+    func passed() throws {
+        let last = window("session", used: 99, resetIn: 3, age: 120)
+        let pace = QuotaPace(window: last, samples: 6, span: 3_600, change: 60)
+        #expect(try #require(pace.exhaustion(at: now)) < now)
+        let found = QuotaOutlook(windows: [last], now: now, calendar: calendar) { _ in pace }
+        #expect(found?.kind == .runsOut && found?.text == "按目前速度，5 小时额度现在可能已经用完，等下次刷新确认")
+        #expect(pace.summary(at: now, calendar: calendar) == "近 60 分钟每小时消耗 60%，现在可能已用完")
+        #expect(pace.exhaustion(at: now.addingTimeInterval(800)) == nil)
+    }
+
     @Test("A quota that is almost gone has no made-up clock time")
     func soon() {
         #expect(outlook([(window("session", used: 98, resetIn: 1), 30)])?.text == "按目前速度，5 小时额度几分钟内就会用完，比重置早 57 分钟")
