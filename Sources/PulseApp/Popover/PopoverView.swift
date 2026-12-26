@@ -218,7 +218,7 @@ struct PopoverView: View {
                             .buttonStyle(.plain)
                             .help(expanded ? L("收起工具详情") : L("在此展开工具详情"))
                             .accessibilityHint(L("在菜单面板内展开或收起"))
-                            .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 6).padding(.trailing, 8) }
+                            .overlay(alignment: .topTrailing) { quickActions(provider).padding(.top, 11).padding(.trailing, 8) }
                             .overlay(alignment: .bottomLeading) {
                                 if offersOnlineQuery {
                                     Button(Self.onlineQueryLink) { appState.settingsDestination = .sources; openSettings() }
