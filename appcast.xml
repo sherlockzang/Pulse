@@ -6,6 +6,33 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.2.8</title>
+      <pubDate>Sat, 26 Dec 2026 13:28:18 +0000</pubDate>
+      <sparkle:version>36</sparkle:version>
+      <sparkle:shortVersionString>3.2.8</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.8</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.2.8 · 额度一句话</strong></p>
+        <ul>
+          <li><strong>新增</strong>：面板和「实时配额」用一句话说明额度会不会在重置前用完、大约何时用完、比重置早多久。估不出时直接说明。</li>
+          <li><strong>改进</strong>：周额度的速度改看最近 24 小时，不再把忙碌的一小时当成整周的速度，误报会减少。提醒也用同一套速度。</li>
+          <li><strong>修复</strong>：5 小时额度的估算不再因为在线额度和本机日志交替记录而中断，相应的提醒可能比以前多。</li>
+          <li><strong>修复</strong>：不到 1% 的占比显示「&lt;1%」，未连接的工具不再显示「运行正常」。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li><strong>New</strong>: the panel and the Quotas page say in one sentence whether a quota runs out before its reset, about when, and how long before. If there is no telling, they say so.</li>
+          <li><strong>Improved</strong>: the pace of a weekly quota comes from the last 24 hours, so one busy hour no longer stands for the whole week. Alerts use the same pace.</li>
+          <li><strong>Fixed</strong>: online readings and local log records no longer interrupt the estimate for a five-hour quota, so you may see more alerts about it.</li>
+          <li><strong>Fixed</strong>: shares below 1% show “&lt;1%”, and a tool that is not connected is no longer described as running normally.</li>
+        </ul>
+        <p>从 3.2.6 或更早版本更新时，还包括 3.2.7 的项目名改进。<br>Coming from 3.2.6 or earlier, you also get the project names of 3.2.7.</p>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.2.8/Pulse-3.2.8.zip" length="4986467" type="application/octet-stream" sparkle:edSignature="4KmFveIvO5aoV9XMNnLiEuITTbSOuEG87jt2CT1vGoo5dRJvYESfUbxNu+OVMWK9x9najXu4Z1IW5T1D3z6PAg=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.2.7</title>
       <pubDate>Fri, 25 Dec 2026 09:15:08 +0000</pubDate>
       <sparkle:version>35</sparkle:version>
@@ -425,6 +452,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: arP/ZeLsumS9D16hFZo0TqsINowPoppS97elfzOqbz6U1PwStQ56SF+uJZxSzcIMpO9yc6ztau3woNdAltiqDQ==
-length: 33638
+edSignature: LW6qApqkXlbbKyAYEMvQo3IKEtBqBrhHa3Ns1oOdtDptmNiUTtJ8jpjivQ1Tv+BP0vP8f8JdoS4bQ6wDH7IQAw==
+length: 36173
 -->
