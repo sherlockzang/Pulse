@@ -6,6 +6,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <description>Pulse macOS Native App Updates</description>
     <language>zh-Hans</language>
     <item>
+      <title>Pulse 3.2.9</title>
+      <pubDate>Sat, 26 Dec 2026 14:09:02 +0000</pubDate>
+      <sparkle:version>37</sparkle:version>
+      <sparkle:shortVersionString>3.2.9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.9</link>
+      <description><![CDATA[<div>
+        <p><strong>Pulse 3.2.9 · 额度预测文案</strong></p>
+        <ul>
+          <li><strong>改进</strong>：额度预测的说法更简洁，例如「周额度预计周一 16:00 用尽，较重置提前 1 天 13 小时」「各项额度预计可用至重置」「数据不足，暂无法预测」。计算方式不变。</li>
+          <li><strong>改进</strong>：面板里较长的一句不再从词中间换行。</li>
+        </ul>
+        <p><strong>What’s new</strong></p>
+        <ul>
+          <li><strong>Improved</strong>: the Chinese wording of the quota forecast is more concise. The English text and the calculation are unchanged.</li>
+        </ul>
+        <p>从 3.2.7 或更早版本更新时，还包括 3.2.8 的额度用尽预测：说明额度能否用至重置、预计何时用尽。<br>Coming from 3.2.7 or earlier, you also get the quota forecast of 3.2.8, which says whether a quota lasts until its reset and about when it runs out.</p>
+        <p>Apple Silicon · macOS 26+ · 未经 Apple 公证 / Not notarized by Apple</p>
+      </div>]]></description>
+      <enclosure url="https://github.com/sherlockzang/Pulse/releases/download/v3.2.9/Pulse-3.2.9.zip" length="4986047" type="application/octet-stream" sparkle:edSignature="49Mlq0W6mM41f1qQvQZ0uAuTmw7JDDMuAIksg5i5cYlumn8sYPWus9Uilo9jtjTveBMLhuWsy4eljWzruSYcCw=="></enclosure>
+    </item>
+    <item>
       <title>Pulse 3.2.8</title>
       <pubDate>Sat, 26 Dec 2026 13:28:18 +0000</pubDate>
       <sparkle:version>36</sparkle:version>
@@ -13,7 +35,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
       <link>https://github.com/sherlockzang/Pulse/releases/tag/v3.2.8</link>
       <description><![CDATA[<div>
-        <p><strong>Pulse 3.2.8 · 额度一句话</strong></p>
+        <p><strong>Pulse 3.2.8 · 额度用尽预测</strong></p>
         <ul>
           <li><strong>新增</strong>：面板和「实时配额」用一句话说明额度会不会在重置前用完、大约何时用完、比重置早多久。估不出时直接说明。</li>
           <li><strong>改进</strong>：周额度的速度改看最近 24 小时，不再把忙碌的一小时当成整周的速度，误报会减少。提醒也用同一套速度。</li>
@@ -452,6 +474,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: LW6qApqkXlbbKyAYEMvQo3IKEtBqBrhHa3Ns1oOdtDptmNiUTtJ8jpjivQ1Tv+BP0vP8f8JdoS4bQ6wDH7IQAw==
-length: 36173
+edSignature: BB03ik9P2yUVTez5nDdB4gZB7xxfUWzL2Nwq4dwQypAO56H/2xm7Wl7hPClEEid2FtMD9x3kzSWQbm97k5n7DA==
+length: 37956
 -->
