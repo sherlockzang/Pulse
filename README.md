@@ -33,7 +33,7 @@ Click the menu bar icon to check your remaining Codex (multi-account supported) 
 | Claude Code | 统计本机和 Claude Desktop 中的会话用量，查看额度并注明记录时间。在线查询默认关闭。 | Track usage from local and Claude Desktop sessions, and see quotas with the time they were recorded. Online queries are off by default. |
 | Antigravity | 分别查看 Gemini 和 Claude / GPT 的额度与重置时间。 | See separate quota windows and reset times for Gemini and Claude / GPT. |
 | DeepSeek | 查看今日用量、近 30 天用量及 API 费用估算。 | Check today’s usage, 30-day totals, and estimated API costs. |
-| 额度预测 · Quota outlook | 用一句话说明按目前速度额度能不能用到重置，大约何时用完。 | One sentence on whether a quota lasts until it resets at the current pace, and about when it runs out. |
+| 额度预测 · Quota outlook | 按近期消耗速度预测额度能否用至重置，以及预计何时用尽。 | One sentence on whether a quota lasts until it resets at the current pace, and about when it runs out. |
 | 分析 · Analytics | 按工具、模型、项目或会话筛选，查看热力图，导出 CSV 或 JSON。 | Filter by tool, model, project, or session. Explore the heatmap and export CSV or JSON. |
 | 费用 · Costs | 对比 API 估算、实际账单和订阅月费。金额前的 `≥` 表示只计入已定价的用量。 | Compare API estimates, recorded charges, and subscriptions. A `≥` marks a lower bound when some usage lacks pricing. |
 | 成本模拟 · Cost simulator | 查看同样的 Token 换成其他模型要多少钱。 | See what the same tokens would cost with other models. |
@@ -50,7 +50,7 @@ Click the menu bar icon to check your remaining Codex (multi-account supported) 
 
 Select a heatmap day for its hourly and model breakdown, zoom from months to half hours, or select a project's session count. Local time ranges include the start and exclude the end. Costs are API estimates. Missing observations stay unknown.
 
-[3.2.8 额度一句话 · Quota outlook in one sentence](Docs/releases/3.2.8.md) · [3.2.7 洞察与回顾的项目名 · Project names in insights and recaps](Docs/releases/3.2.7.md) · [3.2.6 更换模型的建议 · Model suggestion](Docs/releases/3.2.6.md) · [3.2.5 最多项目与会话的名字 · Top project and session names](Docs/releases/3.2.5.md) · [3.2.4 菜单栏面板高度 · Menu bar panel height](Docs/releases/3.2.4.md) · [3.2.3 侧边栏额度卡片 · Sidebar quota card](Docs/releases/3.2.3.md) · [3.2.2 设置窗口内存修复 · Settings memory fix](Docs/releases/3.2.2.md) · [3.2.1 Codex 用量修复 · Codex usage fix](Docs/releases/3.2.1.md) · [3.2.0 提醒、回顾、成本模拟与英文界面 · Alerts, recaps, cost simulator, and English](Docs/releases/3.2.0.md) · [3.1.4 常驻菜单栏修复 · Menu bar persistence fix](Docs/releases/3.1.4.md) · [3.1.3 工具栏修复 · Toolbar fix](Docs/releases/3.1.3.md) · [3.1.2 工具栏精简 · Toolbar cleanup](Docs/releases/3.1.2.md) · [3.1.1 自定义时段保留 · Persistent custom range](Docs/releases/3.1.1.md) · [3.1.0 原生 UI 重构 · Native UI refresh](Docs/releases/3.1.0.md) · [3.0.2 菜单栏密度 · Menu bar density](Docs/releases/3.0.2.md) · [3.0.1 快览修复 · Panel fix](Docs/releases/3.0.1.md) · [3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
+[3.2.9 额度预测文案 · Forecast wording](Docs/releases/3.2.9.md) · [3.2.8 额度用尽预测 · Quota forecast](Docs/releases/3.2.8.md) · [3.2.7 洞察与回顾的项目名 · Project names in insights and recaps](Docs/releases/3.2.7.md) · [3.2.6 更换模型的建议 · Model suggestion](Docs/releases/3.2.6.md) · [3.2.5 最多项目与会话的名字 · Top project and session names](Docs/releases/3.2.5.md) · [3.2.4 菜单栏面板高度 · Menu bar panel height](Docs/releases/3.2.4.md) · [3.2.3 侧边栏额度卡片 · Sidebar quota card](Docs/releases/3.2.3.md) · [3.2.2 设置窗口内存修复 · Settings memory fix](Docs/releases/3.2.2.md) · [3.2.1 Codex 用量修复 · Codex usage fix](Docs/releases/3.2.1.md) · [3.2.0 提醒、回顾、成本模拟与英文界面 · Alerts, recaps, cost simulator, and English](Docs/releases/3.2.0.md) · [3.1.4 常驻菜单栏修复 · Menu bar persistence fix](Docs/releases/3.1.4.md) · [3.1.3 工具栏修复 · Toolbar fix](Docs/releases/3.1.3.md) · [3.1.2 工具栏精简 · Toolbar cleanup](Docs/releases/3.1.2.md) · [3.1.1 自定义时段保留 · Persistent custom range](Docs/releases/3.1.1.md) · [3.1.0 原生 UI 重构 · Native UI refresh](Docs/releases/3.1.0.md) · [3.0.2 菜单栏密度 · Menu bar density](Docs/releases/3.0.2.md) · [3.0.1 快览修复 · Panel fix](Docs/releases/3.0.1.md) · [3.0 变更记录与安装说明 · Release notes](Docs/releases/3.0.0.md) · [数据口径与兼容性 · Data and compatibility](Docs/14-Pulse-3.0.md)
 
 ## 多账号 · Multiple accounts
 
@@ -64,7 +64,7 @@ Pulse recognizes the default Codex login and connected AI Switcher desktop profi
 
 - **首次安装 · First install**　从 [Releases](https://github.com/sherlockzang/Pulse/releases/latest) 下载 DMG，打开后将 Pulse 拖至「应用程序」。<br>Download the DMG, open it, and drag Pulse to Applications.
 - **已有用户 · Existing users**　在「设置 → 软件更新」检查更新，下载后选择安装并重新启动。<br>Open **Settings → Software Update** in Pulse, check for updates, then install and relaunch.
-- **签名 · Signing**　3.2.8 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.2.8 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
+- **签名 · Signing**　3.2.9 使用本地临时签名，未经 Apple 公证。macOS 可能阻止首次打开。应用内更新包另有 Sparkle EdDSA 签名。<br>Version 3.2.9 is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. In-app update archives carry a separate Sparkle EdDSA signature.
 
 ### Windows (Beta)
 

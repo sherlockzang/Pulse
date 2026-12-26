@@ -17,7 +17,8 @@ public struct QuotaOutlook: Equatable, Sendable {
 
     static func breakLate(_ text: String) -> String {
         let end = text.lastIndex(of: "，").map(text.index(after:)) ?? text.range(of: ", ", options: .backwards)?.upperBound
-        // A comma near the start would leave a short first line.
+            ?? text.range(of: "预计可用至重置")?.lowerBound
+        // A break near the start would leave a short first line.
         guard let end, text.distance(from: text.startIndex, to: end) * 2 > text.count else { return text }
         return text[..<end].trimmingCharacters(in: .whitespaces) + "\n" + text[end...]
     }
@@ -44,18 +45,18 @@ public struct QuotaOutlook: Equatable, Sendable {
             kind = .runsOut
             let quota = name(first.window)
             if first.end <= now {
-                text = L("按目前速度，\(quota)现在可能已经用完，等下次刷新确认")
+                text = L("\(quota)可能已用尽，待刷新确认")
             } else if first.end.timeIntervalSince(now) < 600 {
-                text = L("按目前速度，\(quota)几分钟内就会用完，比重置早 \(QuotaTime.length(from: first.end, to: reset))")
+                text = L("\(quota)预计 10 分钟内用尽，较重置提前 \(QuotaTime.length(from: first.end, to: reset))")
             } else {
                 let end = QuotaTime.rounded(first.end, from: now, calendar: calendar)
                 let early = QuotaTime.length(from: end, to: reset, coarse: QuotaTime.isCoarse(first.end, from: now))
-                text = L("按目前速度，\(quota)大约\(QuotaTime.moment(end, now: now, calendar: calendar)) 用完，比重置早 \(early)")
+                text = L("\(quota)预计\(QuotaTime.moment(end, now: now, calendar: calendar)) 用尽，较重置提前 \(early)")
             }
         } else if let blocked = usedUp.filter({ $0.poolId == usedUp[0].poolId }).max(by: { ($0.resetsAt ?? now) < ($1.resetsAt ?? now) }),
                   let reset = blocked.resetsAt {
             kind = .usedUp
-            text = L("\(name(blocked))已用完，\(QuotaTime.moment(reset, now: now, calendar: calendar)) 重置")
+            text = L("\(name(blocked))已用尽，\(QuotaTime.moment(reset, now: now, calendar: calendar)) 重置")
         } else if paces.contains(where: { $0.pointsPerHour > 0 }) || !paces.isEmpty && unclear.isEmpty {
             kind = .lasts
             func list(_ windows: [QuotaWindowSnapshot]) -> String {
@@ -63,18 +64,18 @@ public struct QuotaOutlook: Equatable, Sendable {
                 return Localization.isEnglish ? names.formatted(.list(type: .and).locale(Localization.locale)) : names.joined(separator: "、")
             }
             if !unclear.isEmpty {
-                text = L("按目前速度，\(list(paces.map(\.window)))预计可以用到重置，\(list(unclear))暂时估不出")
+                text = L("\(list(paces.map(\.window)))预计可用至重置，\(list(unclear))数据不足")
             } else if paces.count < quotas.count {
-                text = L("按目前速度，\(list(paces.map(\.window)))预计可以用到重置")
+                text = L("\(list(paces.map(\.window)))预计可用至重置")
             } else {
-                text = paces.count == 1 ? L("按目前速度，预计可以用到重置") : L("按目前速度，各项额度预计都能用到重置")
+                text = paces.count == 1 ? L("额度预计可用至重置") : L("各项额度预计可用至重置")
             }
         } else if !active.isEmpty {
             kind = .unknown
-            text = L("用量记录还不够，暂时估不出什么时候用完")
+            text = L("数据不足，暂无法预测")
         } else if quotas.contains(where: { ($0.usedPercent ?? 0) > 0 }), quotas.allSatisfy({ $0.resetsAt == nil }) {
             kind = .unknown
-            text = L("没有重置时间，估不出能不能用到重置")
+            text = L("缺少重置时间，无法预测")
         } else {
             return nil
         }
@@ -82,8 +83,8 @@ public struct QuotaOutlook: Equatable, Sendable {
         let lines = active.map { window in
             if let pace = pace(window) { return L("\(name(window))：\(pace.summary(at: now, calendar: calendar))") }
             return window.lastsOverADay
-                ? L("\(name(window))：本周期的记录满 \(Int(QuotaPace.longMinimum / 3_600)) 小时后才能估算")
-                : L("\(name(window))：最近一小时的用量变化还不够")
+                ? L("\(name(window))：本周期数据满 \(Int(QuotaPace.longMinimum / 3_600)) 小时后可预测")
+                : L("\(name(window))：近一小时用量变化不足")
         }
         details = (lines + (paces.isEmpty ? [] : [L("按同一账号、同一周期内的采样估算，仅供参考")])).joined(separator: "\n")
     }
@@ -93,12 +94,12 @@ extension QuotaPace {
     /// The pace in numbers and where it leads.
     public func summary(at now: Date, calendar: Calendar = .current) -> String {
         let period = span < 2 * 3_600 ? L("\(Int(span / 60)) 分钟") : L("\(Int(span / 3_600)) 小时")
-        guard pointsPerHour > 0 else { return L("近 \(period)没有消耗，可用到重置") }
+        guard pointsPerHour > 0 else { return L("近 \(period)无消耗，预计可用至重置") }
         let rate = pointsPerHour.formatted(.number.precision(.fractionLength(0...1)))
-        guard let end = exhaustion(at: now) else { return L("近 \(period)每小时消耗 \(rate)%，可用到重置") }
-        guard end > now else { return L("近 \(period)每小时消耗 \(rate)%，现在可能已用完") }
+        guard let end = exhaustion(at: now) else { return L("近 \(period)平均 \(rate)%/小时，预计可用至重置") }
+        guard end > now else { return L("近 \(period)平均 \(rate)%/小时，可能已用尽") }
         let moment = QuotaTime.moment(QuotaTime.rounded(end, from: now, calendar: calendar), now: now, calendar: calendar)
-        return L("近 \(period)每小时消耗 \(rate)%，约\(moment) 用完")
+        return L("近 \(period)平均 \(rate)%/小时，预计\(moment) 用尽")
     }
 }
 

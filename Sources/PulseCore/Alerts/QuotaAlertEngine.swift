@@ -73,7 +73,7 @@ public struct QuotaAlertEngine: Sendable {
                 toldLow = true
                 let title = low == .low5
                     ? L("\(snap.provider.displayName) 额度告急（剩余 \(left)%）") : L("\(snap.provider.displayName) 额度偏低（剩余 \(left)%）")
-                let body = snap.resetsAt == nil ? L("\(place)即将用完。")
+                let body = snap.resetsAt == nil ? L("\(place)即将用尽。")
                     : endText.map { L("\(place)按当前速度约 \($0) 后用尽，\(reset) 重置。") } ?? L("\(place)将于 \(reset) 重置。")
                 alerts.append(payload(low, snap, title: title, body: body))
             }

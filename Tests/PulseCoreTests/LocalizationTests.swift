@@ -12,7 +12,7 @@ struct LocalizationTests {
     func englishIsComplete() throws {
         // Not shown to people, or the same in both languages.
         let untranslated: Set<String> = ["语言 / Language", "简体中文", "%@月", "%@年", "。", "%@%.2f亿", "%@%.1f万", "%@%@亿", "%@%@万",
-                                         " 在线额度：", "状态栏 hook"]
+                                         " 在线额度：", "状态栏 hook", "预计可用至重置"]
         var missing: [String] = [], mismatched: [String] = [], found = 0
         let files = try #require(FileManager.default.enumerator(at: Self.root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "swift" {
